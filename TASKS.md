@@ -12,7 +12,7 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
-| F-1 | Propose tensor/shape/stride/dtype core interfaces (ADR 0002) | open | open | — |
+| F-1 | Propose tensor/shape/stride/dtype core interfaces (ADR 0002) | forge/greg | review | — |
 | F-2 | Implement shape, stride, dtype handling + unit tests | open | open | F-1 |
 | F-3 | Memory allocation strategy (CPU, aligned buffers) | open | open | F-1 |
 | F-4 | Element-wise ops (add, mul, sigmoid, silu) + numerical tests | open | open | F-2, F-3 |

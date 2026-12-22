@@ -13,8 +13,8 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
 | F-1 | Propose tensor/shape/stride/dtype core interfaces (ADR 0002) | forge/greg | done | — |
-| F-2 | Implement shape, stride, dtype handling + unit tests | forge/greg | review | F-1 |
-| F-3 | Memory allocation strategy (CPU, aligned buffers) | forge/greg | review | F-1 |
+| F-2 | Implement shape, stride, dtype handling + unit tests | forge/greg | done | F-1 |
+| F-3 | Memory allocation strategy (CPU, aligned buffers) | forge/greg | done | F-1 |
 | F-4 | Element-wise ops (add, mul, sigmoid, silu) + numerical tests | open | open | F-2, F-3 |
 | F-5 | Matrix multiplication (naive reference first) + numerical tests | open | open | F-2, F-3 |
 | F-6 | Softmax + RMSNorm kernels + numerical tests | open | open | F-4 |
@@ -35,3 +35,5 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 - [x] F-1 — Propose tensor/shape/stride/dtype core interfaces, ADR 0002 (forge/greg)
 - [x] I-2 — Enable GoogleTest fetch in CMake, wire first test target (forge/hugo)
 - [x] F-8 — clang-format config + formatting pass standard (forge/hugo)
+- [x] F-2 — Implement shape, stride, dtype handling + unit tests (forge/greg)
+- [x] F-3 — Memory allocation strategy (CPU, aligned buffers) (forge/greg)

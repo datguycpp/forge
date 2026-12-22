@@ -26,7 +26,7 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
 | I-1 | Bootstrap repo, docs, build+CI skeleton | forge/bob | done | — |
-| I-2 | Enable GoogleTest fetch in CMake, wire first test target | open | open | F-1 |
+| I-2 | Enable GoogleTest fetch in CMake, wire first test target | forge/hugo | review | — |
 | I-3 | GitHub Actions: add sanitizer build (ASan/UBSan) | open | open | I-2 |
 
 ## Completed

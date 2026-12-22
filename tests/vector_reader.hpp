@@ -10,6 +10,7 @@
 // Single-writer rule: the only writer of these files is tools/gen_vectors.py.
 // Hostile-format tests mutate bytes of generator-produced files in memory.
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +29,11 @@
 #include "fixtures.hpp"
 
 namespace forge::testing {
+
+// §4 encodes all integers and payloads explicitly little-endian; this reader
+// memcpy's native-endian, so the host assumption is a compile-time fact.
+static_assert(std::endian::native == std::endian::little,
+              "vector format v1 is little-endian; add byte-swapping to port");
 
 inline constexpr char kVectorMagic[4] = {'F', 'R', 'G', 'V'};
 inline constexpr std::uint32_t kVectorFormatVersion = 1;

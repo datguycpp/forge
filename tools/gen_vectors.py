@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""ADR 0003 §4 vector generator — the single writer of tests/vectors/*.frgv.
+
+Format v1 (packed, little-endian, no padding):
+  magic "FRGV" | format_version u32 | criterion_revision u32 | checksum u64
+  (zeroed in the hashed image) | seed u64 | generator str | numpy_version str
+  | op str | row str | row_dtype u32 | reduction_class u32 | n_inputs u32
+  | n_outputs u32 | per-tensor blocks (inputs, then references):
+      name str | kind u32 | dtype u32 | rank u32 | sizes u64[rank]
+      | strides u64[rank] | byte_len u64 | payload_offset u64
+  | payloads: inputs F32 LE, references F64 LE, concatenated in block order.
+
+checksum = FNV-1a 64(header bytes with the checksum field zeroed
+                     || payloads concatenated in declared block order)
+
+Reference protocol (ADR 0003 §4): draw in F64, cast to F32 bits, then
+ref = op(x32.astype(f64)) — never the pre-cast draws. The independent F32
+mirror must PASS the row before a file is written (row re-certification), so
+an unsatisfiable tolerance fails at generation with the row named.
+
+Failure reports are field-identical with the C++ helper (fixtures.hpp).
+Usage: python3 tools/gen_vectors.py [--case NAME]   (default: regenerate all)
+"""
+
+import argparse
+import struct
+import sys
+from pathlib import Path
+
+import numpy as np
+
+FNV_OFFSET = 14695981039346656037
+FNV_PRIME = 1099511628211
+MASK = (1 << 64) - 1
+
+FORMAT_VERSION = 1
+CRITERION_REVISION = 1
+GENERATOR_NAME = "forge-gen 1.0"
+NUMPY_VERSION = np.__version__
+
+# ADR 0003 §2 rows (criterion revision 1) — same constants as fixtures.hpp.
+ROWS = {
+    "elementwise": dict(atol_scale=1e-6, rtol=1e-5, policy="undeclared"),
+    "silu": dict(atol_scale=1e-6, rtol=1e-5, policy="declared"),
+    "softmax": dict(atol_scale=4e-6, rtol=1e-5, policy="undeclared"),
+    "rmsnorm": dict(atol_scale=4e-6, rtol=1e-5, policy="undeclared"),
+    "matmul": dict(atol_scale=2e-5, rtol=1e-5, policy="undeclared"),
+}
+
+# Kernel op-order notes the mirrors must honour (ops.hpp, in-tree):
+# softmax max-shifts first; rmsnorm computes the mean as sum(x^2)*(1/depth)
+# (multiply, not divide); matmul mirror is deliberately independent
+# (certification proves some correct F32 order satisfies the row).
+
+
+def fnv1a64(data: bytes) -> int:
+    h = FNV_OFFSET
+    for b in data:
+        h ^= b
+        h = (h * FNV_PRIME) & MASK
+    return h
+
+
+# --- F64 reference implementations (operate on float64) ----------------------
+
+def ref_add(a, b):
+    return a + b
+
+
+def ref_mul(a, b):
+    return a * b
+
+
+def ref_sigmoid(x):
+    return 1.0 / (1.0 + np.exp(-x))
+
+
+def ref_silu(x):
+    return x / (1.0 + np.exp(-x))
+
+
+def ref_softmax(x):
+    m = np.max(x, axis=-1, keepdims=True)
+    e = np.exp(x - m)
+    return e / np.sum(e, axis=-1, keepdims=True)
+
+
+def ref_rmsnorm(x, eps):
+    depth = x.shape[-1]
+    return x / np.sqrt(np.sum(x * x, axis=-1, keepdims=True) / depth + eps)
+
+
+def ref_matmul(a, b):
+    return a @ b
+
+
+# --- independent F32 certification mirrors (correct F32 implementations) -----
+
+def m32_add(a, b):
+    return a + b
+
+
+def m32_mul(a, b):
+    return a * b
+
+
+def m32_sigmoid(x):
+    return np.float32(1.0) / (np.float32(1.0) + np.exp(-x))
+
+
+def m32_silu(x):
+    return x / (np.float32(1.0) + np.exp(-x))
+
+
+def m32_softmax(x):
+    m = np.max(x, axis=-1, keepdims=True)
+    e = np.exp(x - m)
+    s = np.sum(e, axis=-1, keepdims=True, dtype=np.float32)
+    return e / s
+
+
+def m32_rmsnorm(x, eps):
+    depth = np.float32(x.shape[-1])
+    acc = np.sum(x * x, axis=-1, keepdims=True, dtype=np.float32)
+    denom = np.sqrt(acc * (np.float32(1.0) / depth) + eps)
+    return x / denom
+
+
+def m32_matmul(a, b):
+    return a @ b
+
+
+# --- criterion (field-identical failure report with fixtures.hpp) ------------
+
+def classify(v):
+    if np.isnan(v):
+        return "nan"
+    if np.isposinf(v):
+        return "+inf"
+    if np.isneginf(v):
+        return "-inf"
+    return "finite"
+
+
+def evaluate(op, got64, ref64, row_name, row=None):
+    """ADR 0003 §3. Returns (pass, report). Both sides must be F64.
+    `row_name` is the display name; `row` overrides the constants lookup
+    (used by the dyadic sentinel, whose row is not an enforcement row)."""
+    if row is None:
+        row = ROWS[row_name]
+    got64 = np.ravel(got64)
+    ref64 = np.ravel(ref64)
+    n = ref64.size
+    if got64.size != n:
+        return False, (f"op={op} row={row_name} "
+                       f"criterion_revision={CRITERION_REVISION}: "
+                       f"element count mismatch got={got64.size} "
+                       f"reference={n}")
+    if n == 0:
+        return True, ""  # vacuous pass, scale := 0
+
+    cls = np.zeros(n, dtype=bool)  # True = identity non-finite pair
+    for i in range(n):
+        gk, rk = classify(got64.flat[i]), classify(ref64.flat[i])
+        if gk == "finite" and rk == "finite":
+            continue
+        if row["policy"] == "undeclared":
+            got_side = gk != "finite"
+            return False, (f"op={op} row={row_name} "
+                           f"criterion_revision={CRITERION_REVISION}: "
+                           f"non-finite at idx={i} "
+                           f"side={'got' if got_side else 'reference'} "
+                           f"kind={gk if got_side else rk}")
+        if gk != rk:
+            return False, (f"op={op} row={row_name} "
+                           f"criterion_revision={CRITERION_REVISION}: "
+                           f"non-finite mismatch at idx={i} got={gk} "
+                           f"reference={rk}")
+        cls[i] = True
+
+    finite = ~cls
+    scale = np.max(np.abs(ref64[finite])) if finite.any() else 0.0
+    atol = row["atol_scale"] * scale
+    d = np.abs(got64 - ref64)
+    bound = atol + row["rtol"] * np.abs(ref64)
+    ok = d <= bound  # tie is <=: exactly at the bound passes
+    ok[cls] = True   # identity pairs pass
+    if np.all(ok):
+        return True, ""
+    slack = d - bound
+    slack[cls] = -np.inf
+    worst = int(np.argmax(slack))  # first index on ties
+    return False, (f"op={op} row={row_name} "
+                   f"criterion_revision={CRITERION_REVISION}: "
+                   f"worst element idx={worst} |d|={d[worst]:.17g} "
+                   f"bound={bound[worst]:.17g} "
+                   f"(slack={slack[worst]:.6g}) scale={scale:.17g} "
+                   f"atol={atol:.17g} rtol={row['rtol']}")
+
+
+def certify(op, mirror_out32, ref64, row_name):
+    """Row re-certification: an independent F32 mirror must pass the row."""
+    got64 = mirror_out32.astype(np.float64)
+    ok, report = evaluate(op, got64, ref64, row_name)
+    if not ok:
+        raise RuntimeError(
+            f"row '{row_name}' is unsatisfiable for op '{op}': {report}")
+
+
+# --- encoding ----------------------------------------------------------------
+
+def u32(v):
+    return struct.pack("<I", v)
+
+
+def u64(v):
+    return struct.pack("<Q", v)
+
+
+def s(text: str) -> bytes:
+    raw = text.encode("utf-8")
+    return u32(len(raw)) + raw
+
+
+def f32_bytes(a):
+    return np.ascontiguousarray(a, dtype="<f4").tobytes()
+
+
+def f64_bytes(a):
+    return np.ascontiguousarray(a, dtype="<f8").tobytes()
+
+
+def build_file(op, row_name, seed, inputs, refs, reduction_class):
+    """inputs: list of (name, float32 array); refs: list of (name, f64 array)."""
+    blocks = []
+    payloads = []
+    for name, arr in inputs:
+        blocks.append(("in:" + name, 0, 0, arr.shape, arr))  # kind 0, F32
+    for name, arr in refs:
+        blocks.append(("ref:" + name, 1, 1, arr.shape, arr))  # kind 1, F64
+
+    # Header with the checksum field zeroed, then payloads laid out so that
+    # their concatenation is contiguous after the header (the declared
+    # payload order equals the file order for well-formed files).
+    header = bytearray()
+    header += b"FRGV"
+    header += u32(FORMAT_VERSION)
+    header += u32(CRITERION_REVISION)
+    header += b"\x00" * 8  # checksum field, zeroed in the hashed image
+    header += u64(seed)
+    header += s(GENERATOR_NAME)
+    header += s(NUMPY_VERSION)
+    header += s(op)
+    header += s(row_name)
+    header += u32(0)  # row dtype: F32
+    header += u32(reduction_class)
+    header += u32(len(inputs))
+    header += u32(len(refs))
+
+    blocks_section = bytearray()
+    offset = None  # filled after we know the total header length
+    metas = []
+    # Compute header length first: header + block table, then payloads.
+    fixed = len(header)
+    table_len = 0
+    for name, kind, dtype, shape, _arr in blocks:
+        # name str + kind/dtype/rank u32 x3 + sizes+strides u64 x 2*rank
+        # + byte_len u64 + payload_offset u64
+        table_len += len(s(name)) + 4 * 3 + 8 * len(shape) * 2 + 8 + 8
+    payload_base = fixed + table_len
+    body = bytearray()
+    running = payload_base
+    for name, kind, dtype, shape, arr in blocks:
+        data = f32_bytes(arr) if dtype == 0 else f64_bytes(arr)
+        strides = np.empty(len(shape), dtype=np.int64)
+        st = 1
+        for i in range(len(shape) - 1, -1, -1):
+            strides[i] = st
+            st *= shape[i]
+        metas.append((name, kind, dtype, list(shape), list(strides),
+                      arr.size, len(data), running))
+        body += data
+        running += len(data)
+    assert running == payload_base + len(body), (
+        "payload base estimate does not match actual layout")
+
+    for name, kind, dtype, shape, strides, numel, blen, off in metas:
+        blocks_section += s(name)
+        blocks_section += u32(kind)
+        blocks_section += u32(dtype)
+        blocks_section += u32(len(shape))
+        for d in shape:
+            blocks_section += u64(int(d))
+        for st in strides:
+            blocks_section += u64(int(st) & MASK)
+        blocks_section += u64(blen)
+        blocks_section += u64(off)
+
+    full_header = bytes(header + blocks_section)
+    h = FNV_OFFSET
+    h = fnv1a64_cont(full_header, h)
+    for _name, _kind, _dtype, _shape, _strides, _numel, blen, off in metas:
+        h = fnv1a64_cont(body[off - payload_base:off - payload_base + blen], h)
+
+    checksum = struct.pack("<Q", h & MASK)
+    # Splice the real checksum into the field at bytes [12, 20).
+    out = bytearray(full_header)
+    out[12:20] = checksum
+    out += body
+    return bytes(out)
+
+
+def fnv1a64_cont(data: bytes, h: int) -> int:
+    for b in data:
+        h ^= b
+        h = (h * FNV_PRIME) & MASK
+    return h
+
+
+# --- case definitions --------------------------------------------------------
+
+def drawn(rng, shape):
+    return rng.standard_normal(shape).astype(np.float32)
+
+
+CASES = []
+
+
+def case(name, op, row, seed, reduction, build):
+    CASES.append(dict(name=name, op=op, row=row, seed=seed,
+                      reduction=reduction, build=build))
+
+
+# elementwise row: add / mul / sigmoid
+case("add_small", "add", "elementwise", 101, 0,
+     lambda rng: dict(
+         inputs=[("a", drawn(rng, (2, 3))), ("b", drawn(rng, (2, 3)))],
+         refs=[("out", None)]))
+def _build_add_exact_zero(rng):
+    a = drawn(rng, (2, 3))
+    return dict(inputs=[("a", a), ("b", -a)], refs=[("out", None)])
+
+
+case("add_exact_zero", "add", "elementwise", 102, 0, _build_add_exact_zero)
+case("add_1elem", "add", "elementwise", 103, 0,
+     lambda rng: dict(
+         inputs=[("a", drawn(rng, (1,))), ("b", drawn(rng, (1,)))],
+         refs=[("out", None)]))
+case("add_scalar", "add", "elementwise", 104, 0,
+     lambda rng: dict(
+         inputs=[("a", drawn(rng, ())), ("b", drawn(rng, ()))],
+         refs=[("out", None)]))
+case("add_empty", "add", "elementwise", 105, 0,
+     lambda rng: dict(
+         inputs=[("a", np.zeros((2, 0, 3), np.float32)),
+                 ("b", np.zeros((2, 0, 3), np.float32))],
+         refs=[("out", None)]))
+case("mul_small", "mul", "elementwise", 106, 0,
+     lambda rng: dict(
+         inputs=[("a", drawn(rng, (4,))), ("b", drawn(rng, (4,)))],
+         refs=[("out", None)]))
+case("mul_exact_zero", "mul", "elementwise", 107, 0,
+     lambda rng: dict(
+         inputs=[("a", drawn(rng, (4,))), ("b", np.zeros((4,), np.float32))],
+         refs=[("out", None)]))
+case("mul_empty", "mul", "elementwise", 108, 0,
+     lambda rng: dict(
+         inputs=[("a", np.zeros((2, 0), np.float32)),
+                 ("b", np.zeros((2, 0), np.float32))],
+         refs=[("out", None)]))
+case("sigmoid_small", "sigmoid", "elementwise", 109, 0,
+     lambda rng: dict(
+         inputs=[("x", drawn(rng, (3, 2)))], refs=[("out", None)]))
+case("sigmoid_empty", "sigmoid", "elementwise", 110, 0,
+     lambda rng: dict(
+         inputs=[("x", np.zeros((0,), np.float32))], refs=[("out", None)]))
+case("silu_small", "silu", "silu", 111, 0,
+     lambda rng: dict(
+         inputs=[("x", drawn(rng, (4,)))], refs=[("out", None)]))
+case("silu_regime_edge", "silu", "silu", 0, 0,
+     lambda rng: dict(
+         inputs=[("x", np.array([-88.0, -87.5, +100.0, +50.0, 0.0, -1.0],
+                                np.float32))],
+         refs=[("out", None)]))  # inside the -x < 88.72 bound + exact extremes
+case("softmax_small", "softmax", "softmax", 112, 1,
+     lambda rng: dict(
+         inputs=[("x", drawn(rng, (2, 3)))], refs=[("out", None)]))
+case("softmax_equal_rows", "softmax", "softmax", 113, 1,
+     lambda rng: dict(
+         inputs=[("x", np.tile(np.float32(1.25), (2, 3)))],
+         refs=[("out", None)]))  # every row: exact halves... thirds
+case("softmax_1row", "softmax", "softmax", 114, 1,
+     lambda rng: dict(
+         inputs=[("x", drawn(rng, (1, 4)))], refs=[("out", None)]))
+case("softmax_empty_rows", "softmax", "softmax", 115, 1,
+     lambda rng: dict(
+         inputs=[("x", np.zeros((0, 3), np.float32))], refs=[("out", None)]))
+case("rmsnorm_small", "rmsnorm", "rmsnorm", 116, 1,
+     lambda rng: dict(
+         inputs=[("x", drawn(rng, (2, 4))),
+                 ("eps", np.array(np.float32(1e-6)))],
+         refs=[("out", None)]))
+case("rmsnorm_all_zero", "rmsnorm", "rmsnorm", 117, 1,
+     lambda rng: dict(
+         inputs=[("x", np.zeros((2, 3), np.float32)),
+                 ("eps", np.array(np.float32(1e-6)))],
+         refs=[("out", None)]))  # exact-zero reference, zero tolerance budget
+case("rmsnorm_1elem", "rmsnorm", "rmsnorm", 118, 1,
+     lambda rng: dict(
+         inputs=[("x", drawn(rng, (1, 1))),
+                 ("eps", np.array(np.float32(1e-6)))],
+         refs=[("out", None)]))
+case("rmsnorm_empty", "rmsnorm", "rmsnorm", 119, 1,
+     lambda rng: dict(
+         inputs=[("x", np.zeros((2, 0), np.float32)),
+                 ("eps", np.array(np.float32(1e-6)))],
+         refs=[("out", None)]))
+case("matmul_small", "matmul", "matmul", 120, 2,
+     lambda rng: dict(
+         inputs=[("a", drawn(rng, (3, 4))), ("b", drawn(rng, (4, 2)))],
+         refs=[("out", None)]))
+case("matmul_k0", "matmul", "matmul", 121, 2,
+     lambda rng: dict(
+         inputs=[("a", np.zeros((2, 0), np.float32)),
+                 ("b", np.zeros((0, 3), np.float32))],
+         refs=[("out", None)]))  # K=0: out is exactly zero (garbage-out case)
+case("matmul_1x1", "matmul", "matmul", 122, 2,
+     lambda rng: dict(
+         inputs=[("a", drawn(rng, (1, 1))), ("b", drawn(rng, (1, 1)))],
+         refs=[("out", None)]))
+
+
+REFS = {
+    "add": lambda ins: ref_add(ins["a"], ins["b"]),
+    "mul": lambda ins: ref_mul(ins["a"], ins["b"]),
+    "sigmoid": lambda ins: ref_sigmoid(ins["x"]),
+    "silu": lambda ins: ref_silu(ins["x"]),
+    "softmax": lambda ins: ref_softmax(ins["x"]),
+    "rmsnorm": lambda ins: ref_rmsnorm(ins["x"],
+                                       np.float64(ins["eps"].item())),
+    "matmul": lambda ins: ref_matmul(ins["a"], ins["b"]),
+}
+
+MIRRORS = {
+    "add": lambda ins: m32_add(ins["a"], ins["b"]),
+    "mul": lambda ins: m32_mul(ins["a"], ins["b"]),
+    "sigmoid": lambda ins: m32_sigmoid(ins["x"]),
+    "silu": lambda ins: m32_silu(ins["x"]),
+    "softmax": lambda ins: m32_softmax(ins["x"]),
+    "rmsnorm": lambda ins: m32_rmsnorm(ins["x"], np.float32(ins["eps"].item())),
+    "matmul": lambda ins: m32_matmul(ins["a"], ins["b"]),
+}
+
+
+def generate(spec):
+    rng = np.random.default_rng(spec["seed"])
+    built = spec["build"](rng)
+    inputs = [(n, np.asarray(a, dtype=np.float32)) for n, a in built["inputs"]]
+    ins = {n: a for n, a in inputs}
+
+    # silu regime bound: value comparison only while -x < 88.72 (ADR §2).
+    if spec["op"] == "silu" and ins["x"].size:
+        assert np.all(-ins["x"].astype(np.float64) < 88.72), (
+            "silu case violates its regime bound -x < 88.72")
+
+    ref = np.asarray(REFS[spec["op"]](ins), dtype=np.float64)
+    inputs = [(n, a) for n, a in inputs]
+    certify(spec["op"], MIRRORS[spec["op"]](ins), ref, spec["row"])
+    return build_file(spec["op"], spec["row"], spec["seed"], inputs,
+                      [("out", ref)], spec["reduction"])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--case", help="regenerate a single case by name")
+    ap.add_argument("--out-dir", default="tests/vectors")
+    args = ap.parse_args()
+
+    # Python-side drift guard (ADR 0003 §3): the dyadic sentinel, engineered
+    # so every verdict is rounding-free. Runs on every generation.
+    sentinel_selftest()
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    targets = CASES if args.case is None else [c for c in CASES
+                                               if c["name"] == args.case]
+    if not targets:
+        sys.exit(f"unknown case: {args.case}")
+    for spec in targets:
+        blob = generate(spec)
+        path = out_dir / f"{spec['name']}.frgv"
+        path.write_bytes(blob)
+        print(f"wrote {path} ({len(blob)} bytes, op={spec['op']}, "
+              f"row={spec['row']}, seed={spec['seed']})")
+
+
+def sentinel_selftest():
+    """Dyadic sentinel on the Python criterion: at-bound passes (tie <=),
+    one ULP inside passes, one ULP outside fails. Dyadic refs and
+    power-of-two constants make the bound exactly representable, so the
+    verdicts are rounding-free — a drift guard for the criterion itself."""
+    scale_ref = 1.0            # max|ref| (all-ones); dyadic
+    atol_scale = 2.0 ** -8
+    rtol = 2.0 ** -8
+    atol = atol_scale * scale_ref           # 2^-8
+    bound = atol + rtol * 1.0               # 2^-8 + 2^-8 = 2^-7, dyadic
+    assert bound * (1 << 52) == int(bound * (1 << 52)), "bound not dyadic"
+    row = dict(atol_scale=atol_scale, rtol=rtol, policy="undeclared")
+    ref = np.array([1.0, 1.0, 1.0])
+    inside = 1.0 + bound - 2.0 ** -52
+    outside = 1.0 + bound + 2.0 ** -52
+    at_bound = 1.0 + bound
+    got_pass = np.array([at_bound, inside, 1.0])
+    ok, _ = evaluate("sentinel", got_pass, ref, "sentinel", row)
+    assert ok, "sentinel: at-bound and inside elements must pass"
+    got_fail = np.array([1.0, 1.0, outside])
+    ok, report = evaluate("sentinel", got_fail, ref, "sentinel", row)
+    assert not ok and "worst element" in report, (
+        "sentinel: the outside element must fail the criterion")
+    print(f"sentinel selftest ok (bound={bound!r})")
+
+
+if __name__ == "__main__":
+    main()

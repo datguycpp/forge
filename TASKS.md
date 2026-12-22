@@ -18,7 +18,7 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 | F-4 | Element-wise ops (add, mul, sigmoid, silu) + numerical tests | forge/hugo | done | F-2, F-3 |
 | F-5 | Matrix multiplication (naive reference first) + numerical tests | forge/greg | done | F-2, F-3 |
 | F-6 | Softmax + RMSNorm kernels + numerical tests | forge/hugo | done | F-4 |
-| F-7 | Numerical validation harness (C++ vs PyTorch/NumPy) | walter (structure), tessa (criterion) | in-progress | F-1 |
+| F-7 | Numerical validation harness (C++ vs PyTorch/NumPy) | walter (structure), tessa (criterion), hugo (implementation) | in-progress | F-1 |
 | F-8 | clang-format config + formatting pass standard | forge/hugo | done | — |
 
 ## Infrastructure

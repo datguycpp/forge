@@ -47,13 +47,18 @@ if(FORGE_BUILD_TESTS)
   add_executable(forge_core_tests
     tests/core/allocator_test.cpp
     tests/core/dtype_test.cpp
+    tests/core/fixtures_test.cpp
     tests/core/ops_elementwise_test.cpp
-    tests/core/ops_softmax_rmsnorm_test.cpp
     tests/core/ops_matmul_test.cpp
+    tests/core/ops_softmax_rmsnorm_test.cpp
     tests/core/shape_test.cpp
     tests/core/tensor_test.cpp
+    tests/core/vector_test.cpp
   )
   target_link_libraries(forge_core_tests PRIVATE forge::core GTest::gtest_main)
+  target_include_directories(forge_core_tests PRIVATE tests)
+  target_compile_definitions(forge_core_tests
+    PRIVATE FORGE_VECTORS_DIR="${CMAKE_SOURCE_DIR}/tests/vectors")
   gtest_discover_tests(forge_core_tests)
 endif()
 

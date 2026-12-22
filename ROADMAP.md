@@ -3,20 +3,27 @@
 Direction, not a schedule. A milestone is complete only when its exit criteria
 are verified by tests or measurements — never merely because code was written.
 
-## Phase 1: Foundations — IN PROGRESS
+## Phase 1: Foundations — DONE (2026-12-22, main `df42a29`, 100 tests)
 
 Build a reliable tensor computation library.
 
 - [x] Repository established, docs scaffolded, build/CI skeleton
-- [ ] Tensor abstraction: shape, stride, dtype system
-- [ ] Memory allocation strategy
-- [ ] Basic tensor operations (element-wise, softmax, RMSNorm primitives)
-- [ ] Matrix multiplication
-- [ ] Numerical validation harness (C++ results vs PyTorch reference)
-- [ ] Automated tests in CI
+- [x] Tensor abstraction: shape, stride, dtype system (F-2, ADR 0002)
+- [x] Memory allocation strategy (F-3, injectable `Allocator` seam)
+- [x] Basic tensor operations (element-wise, softmax, RMSNorm primitives — F-4, F-6)
+- [x] Matrix multiplication (F-5, naive i-j-k reference)
+- [x] Numerical validation harness (C++ results vs F64 NumPy references;
+  hermetic vector files per ADR 0003 — PyTorch comparison arrives at Phase 3
+  for model-level forward passes)
+- [x] Automated tests in CI (ubuntu/macos/sanitizers/format; 100 tests green)
 
-**Exit criteria:** A reliable tensor computation library with numerical tests
-against trusted references, running in CI.
+Exit criteria verified per the Phase 1 exit checklist
+(`docs/phase-1-exit-checklist.md`): tensor computation library with numerical
+tests against F64 references, running in CI, plus the I-4 benchmark baseline
+(`docs/benchmarks/2026-12-22-m1-baseline.md`).
+
+**Exit criteria:** ~~A reliable tensor computation library with numerical tests
+against trusted references, running in CI.~~ Met.
 
 ## Phase 2: Transformer implementation — PLANNED
 

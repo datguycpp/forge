@@ -16,7 +16,7 @@ Each row carries: key (op, dtype, reduction-depth class); `atol_scale`; `rtol`; 
 
 | Row | Ops | Reduction class | `atol_scale` | Measured floor vs F64 cast-bit reference | Margin |
 |---|---|---|---|---|---|
-| elementwise | add, mul, sigmoid, silu, scale | none | 1e-6 | ≤ 8.8e-08 (add 3.9e-08, mul 4.5e-08, sigmoid 8.8e-08, silu 3.6e-08; scale: single multiply, same class) | ~11x |
+| elementwise | add, mul, sigmoid, silu, scale | none | 1e-6 | ≤ 8.8e-08 (add 3.9e-08, mul 4.5e-08, sigmoid 8.8e-08, silu 3.6e-08; scale 3.0e-08 — 0 when alpha is dyadic, d = 4^k; d = 128 (alpha = 1/sqrt(128)) is the operative non-dyadic case; single multiply) | ~11x |
 | softmax/rmsnorm | softmax, rmsnorm | shallow reduction | 4e-6 | ≤ 1.9e-07 (softmax 1.9e-07, rmsnorm 9.7e-08) | ~21x |
 | matmul | matmul | deep reduction | 2e-5 | ≤ 8e-07 across K=64…16384, summation-order spread included | 85x → 6.1x (naive kernel, K=64→16384) |
 
@@ -26,7 +26,7 @@ Per-op non-finite and regime declarations (populating the row fields):
 
 - **silu — declared.** `silu(+Inf) = +Inf` (identity-comparable in F32 and F64), `silu(−Inf) = NaN` (the −Inf/Inf indeterminate; the F64 reference produces the same NaN), `silu(NaN) = NaN`. The row declares actual naive-kernel behaviour rather than forcing a saturation branch for inputs inference never feeds. Value comparison is regime-bound: valid only while `−x < 88.72` (the F32 `exp` overflow boundary, ln(F32max)). Below it the F32 kernel correctly saturates to −0 while the F64 reference keeps a tiny finite value (at x=−100: kernel −0, ref −3.72e-42, a ~9e4x row failure); the positive extreme is safe (at x=+100 both precisions return exactly x). The regime bound governs **value** comparison only: declared non-finite inputs compare by kind+position identity and are exempt from the bound, while finite inputs beyond the bound remain forbidden — the two row fields interact, not contradict (`ops.hpp` states the same rule; `silu_nonfinite.frgv` is the in-tree witness).
 - **sigmoid — undeclared, by record.** Saturates to finite 1/0 for every input including ±Inf, so the undeclared guard (§3) cannot trip on it.
-- **add/mul — declared overflow semantics, benign rows stay undeclared.** F32 overflow from finite inputs emits ±Inf per IEEE-754; no benign-regime row reaches it — the regime field bounds the inputs. Extreme-magnitude cases are §7-scoped with their own reference protocol.
+- **add/mul — declared overflow semantics, benign rows stay undeclared.** F32 overflow from finite inputs emits ±Inf per IEEE-754; no benign-regime row reaches it — the regime field bounds the inputs. Extreme-magnitude cases are §7-scoped with their own reference protocol. `scale` is structurally `mul` and carries the same F32 overflow semantics; M2's `alpha = 1/sqrt(d) <= 1` makes overflow unreachable in-regime (`|x*alpha| <= |x|`), and `alpha > 1` or extreme-magnitude cases are §7-scoped with the same protocol.
 - **softmax/rmsnorm — undeclared in M1.** Declared non-finite handling (e.g. softmax under −inf masking) is future row material, declared per-op when such a case enters the suite.
 
 Authority split: the constexpr row table in `tests/fixtures.hpp` (§5) is canonical for *enforcement*; this ADR carries the schema and the derivation above. Every row cites its criterion revision; a revision bump forces a regeneration review (§4). The post-F-5 addendum (FORGE's own measured matmul margin) has been folded above; the derivation ends on in-tree kernel numbers, measured and independently reproduced.

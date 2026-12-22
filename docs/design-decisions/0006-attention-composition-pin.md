@@ -1,8 +1,8 @@
 # ADR 0006: attention composition — head layout, scale, causal mask, staged references
 
-Status: proposed (draft for review — the F-11 pre-kernel pin; drafted by greg
-from the room decisions of 2026-12-22; author gates: tessa (rows and staged
-reference protocol), hugo (interface and scratch), bob (placement)).
+Status: Accepted for M2 implementation (decisions on record 2026-12-22;
+review folds incorporated: bob's placement/scratch call, tessa's checkpoint
+answer, hugo's interface). Drafted by greg.
 
 Like ADR 0005 for RoPE, this pin fixes the layout, the composition order and
 the reference protocol before the first attention code exists, so the first
@@ -38,8 +38,7 @@ one. It changes no ADR 0002/0003 rule; it applies them.
    (identity-compared, loud). The finite-mask alternative is rejected on
    tessa's measurement: at -1e9 the F32 ulp is ~64, real score deltas 0..3
    collapse to equal, and a fully-masked row yields a plausible uniform
-   softmax instead of a loud NaN — the silent-wrong class. Vector cases:
-   partially-masked + fully-masked-row.
+   softmax instead of a loud NaN — the silent-wrong class.
 4. **Transpose: explicit `.contiguous()` copy of `k^T` per head.** The
    transposed view (`{d, S}` strides `{1, d}`) is non-contiguous (verified:
    `is_contiguous() == 0`), so `k^T.contiguous()` materialises a `[d, S]`
@@ -51,47 +50,78 @@ one. It changes no ADR 0002/0003 rule; it applies them.
    `q_s = scale(q_h, alpha)` · `k_t = contiguous(transpose(k_h))` ·
    `scores = matmul(q_s, k_t)` · `masked = add(scores, mask)` ·
    `p = softmax(masked)` (reuses the `scores` buffer as output) ·
-   `out_h = matmul(p, v_h)`. Scratch (`q_s [S,d]`, `k_t [d,S]`, `scores
-   [S,S]`, `masked [S,S]`) is owned by the caller and passed in — the block
-   or runtime allocates it once and reuses it across heads and layers.
-   *Open for review:* whether this lives as `forge::ops::attention` or as a
-   models-layer helper taking the scratch; recommendation is the models
-   layer (causal pattern + heads are architecture, not a core op).
+   `out_h = matmul(p, v_h)`.
+6. **Placement: models-layer helper taking an `AttentionScratch` struct of
+   preallocated, caller-allocated tensors** (`q_s [S,d]`, `k_t [d,S]`,
+   `scores [S,S]`, `masked [S,S]`), validated per stage by the helper (shapes,
+   dtype, read-only — throws per the out-contract class). Causal pattern,
+   head handling and scratch orchestration are architecture, not a core op;
+   keeping the helper out of `forge::ops` also keeps checkpoint rows attached
+   to ops. The block (F-13) allocates one scratch and reuses it across layers.
 
-## 2. Staged reference protocol (the criterion question)
+## 2. Staged reference protocol
 
 Composed attention is multi-stage, so the reference is **staged exactly as
-the kernel runs**, not an ideal F64 attention chain: each stage's reference
-is computed from the F32 bits its inputs actually carry (ADR 0003's
-F64-from-post-cast-bits rule applied per stage), and each checkpoint is
-compared with the row of the op that produced it:
+the kernel runs**. Staged refs are **kernel-following**: each stage's
+reference computes from the F32 bits the stage actually consumes — the
+kernel's own prior-stage bits, not a parallel F64 chain built from the file
+inputs. (A reference chain through F64 stages would reintroduce, at every
+boundary, the input-quantization conflation PR #9 eliminated: each row would
+silently start measuring upstream rounding instead of its own op.)
 
-- `scores`: `matmul(f64(q_s32), f64(k_t32))` — matmul row;
-- `p`: `softmax_f64(f64(masked32))` — masked-softmax declared row (masked
-  entries exact 0, fully-masked row all-NaN identity);
-- `out`: `matmul(f64(p32), f64(v32))` — matmul row.
+**Checkpoint set: `q_s, scores, masked, p, out`**, each scored by its row:
 
-The end-to-end `out` reference is the last stage of that staged chain, not a
-full-F64 recomputation (which would differ in the last ulps and fail every
-correct kernel). *Open for tessa:* confirm the staged protocol and the
-checkpoint set (scores, p, out; whether `q_s` and `masked` are also
-vector-compared).
+| checkpoint | reference (F64) | row |
+|---|---|---|
+| `q_s` | `scale(f64(q32), alpha)` | elementwise (scale joins it) |
+| `scores` | `matmul(f64(q_s32), f64(k_t32))` | matmul |
+| `masked` | `add(f64(scores32), f64(mask32))` | **mask-stage row** (below) |
+| `p` | `softmax_f64(f64(masked32))` | masked-softmax declared row |
+| `out` | `matmul(f64(p32), f64(v32))` | matmul |
+
+- **Mask-stage row:** under add's undeclared row the `-Inf` content of
+  `masked` fires the finiteness guard by design, so `masked` gets its own
+  row: elementwise constants (`atol_scale 1e-6`), policy Declared, regime
+  "additive -Inf masks" — scoped to this composed checkpoint. Standalone add
+  cases keep the undeclared row; declaring add-the-op would wrongly exempt
+  every other add case. One additive constexpr entry (ADR 0005 §5
+  additive-rows clause).
+- **Input-fidelity principle:** every file input needs at least one
+  checkpoint whose reference is computed from its bits — q→`q_s`, k→`scores`,
+  v→`out`, mask→`masked`. Demonstrated: a kernel that hardcodes its own
+  (wrong) mask passes `q_s`, `scores`, `p` and `out` (kernel-following refs
+  inherit the kernel's own tensors); only `masked`, anchored to the file's
+  mask bits, catches it as an identity mismatch at the mis-masked position.
+  `q_s` also bisects scale-vs-matmul failures.
+- **Scope guard:** end-to-end drift from an ideal F64 attention is a
+  **benchmark number** (I-4 pattern), never a row. The final `out`
+  comparison measures only the last matmul; nobody closes that gap by
+  loosening rows.
+- **Case-design constraint:** pipeline cases carry **standard causal masks
+  only — no fully-masked rows**. A fully-masked row passes `p` (declared
+  identity) but propagates NaN into `out`, where matmul's undeclared guard
+  fails a *correct* pipeline. The fully-masked witness lives in the
+  masked-softmax standalone case, where the declared row governs; standard
+  causal masks never produce fully-masked rows (row t has t+1 unmasked
+  positions).
 
 ## 3. Vector cases for the F-11 batch
 
-Shapes `{H=2, S=4, d=4}` (alpha = 1/2, exact) and `{H=1, S=1, d=4}`
-(single allowed element); a partially-masked case and a fully-masked-row
-case; `d=2` (alpha = 1/sqrt(2), non-power-of-two) to exercise the scale
-rounding; masked positions asserted exact 0.0; `-Inf` mask entries allowed
-only inside the declared masked-softmax row.
+Pipeline shapes `{H=2, S=4, d=4}` (alpha = 1/2, exact) and `{H=1, S=1, d=4}`
+(single allowed element), standard causal mask; `d=2` (alpha = 1/sqrt(2),
+non-power-of-two) to exercise the scale rounding; masked positions asserted
+exact 0.0. Standalone masked-softmax vectors: partially-masked and
+fully-masked-row cases. `-Inf` mask entries are allowed only inside declared
+rows.
 
 ## 4. Consequences
 
 - `ops::scale` joins the elementwise block of `ops.hpp` and the elementwise
   row's op list (F-11 claim commit).
-- The masked-softmax declared row + its vector cases enter the fixtures
-  table additively (ADR 0003's versioning: adding a row is additive, not a
-  criterion-revision bump — per tessa's #13 wording).
+- The mask-stage row and the masked-softmax declared row enter the fixtures
+  table additively, with their vector cases.
+- Attention is a models-layer helper with `AttentionScratch`, not a
+  `forge::ops` entry.
 - `k^T` copy cost is an I-5 measurement target; `matmul_nt` deferred.
 - Attention stays composed (no fused attention kernel) until I-5 /
   profiling numbers say otherwise.

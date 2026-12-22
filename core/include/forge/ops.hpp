@@ -11,6 +11,8 @@
 // Shared contract (ADR 0002 §6, enforced before any output write):
 //   - every input and `out` is contiguous F32 (throw std::invalid_argument
 //     otherwise; M1 kernels iterate flat and never copy implicitly)
+//   - inputs may be read-only views — they are read through `data() const`;
+//     only `out` must be writable (bob's PR #4 review note, now contract)
 //   - `out` has the exact expected shape and dtype and is writable
 //   - `out`'s byte range overlaps no input's byte range (in-place comes later,
 //     if ever, as separately named ops)

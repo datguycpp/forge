@@ -51,6 +51,12 @@ boundary is a small, stable surface.
   adopted at M-start: our crossing surface is a handful of C functions over
   opaque pointers, and a codegen dependency for that is weight without
   benefit. Revisit only if the surface grows beyond ~20 functions.
+- **Views:** every crossing view carries `(ptr, shape, strides, dtype_code)`
+  and passes the same overflow-safe `required_elements(…) ≤ byte_len/elem`
+  validation the vector reader performs (public since PR #3) — boundary
+  validation is a one-line reuse, not new machinery. The dtype code is F32
+  now; Phase 7's quantized dtypes crossing as borrowed views extend it
+  additively (§8's surface-growth review trigger governs).
 - **Errors:** C++ exceptions must not unwind into Rust (UB). Every FFI
   function returns a `forge_status` code (`OK`, `INVALID_ARG`, `RUNTIME`,
   `OOM`); on non-OK, `forge_last_error()` returns a thread-local UTF-8
@@ -108,12 +114,29 @@ Rule, stated once and applied everywhere: **the allocating language frees.**
 - `corrosion` (CMake ↔ Cargo bridge, widely used, maintained) builds the Rust
   workspace from the existing CMake flow; `forge_core` static lib links into
   the Rust `forge-ffi` crate for tests and into the runtime binary.
+  **Pinned tag `v0.6.1` exactly** (greg's verified spike: FetchContent
+  configures against our CMake 4.5.2 in ~4 s; both-direction linking — C++
+  exe → Rust staticlib, Rust bin → C++ staticlib — works in-tree; v0.6.1 is
+  current, released Jan 2026, healthy upstream). Exact tag, not the
+  upstream snippet's floating `v0.6`, per the pinned-tag convention
+  (gtest v1.17.0, google/benchmark v1.10.0).
+- **Standalone `cargo test` linkage (one mechanism, one source of truth):**
+  the crate's `build.rs` reads a `FORGE_CORE_LIB_DIR` env — CI sets it after
+  the CMake C++ build, CMake sets it in-tree — and emits
+  `cargo:rustc-link-search` + `cargo:rustc-link-lib=static=forge_core` +
+  `stdc++`. Without it, standalone `cargo build` fails on undefined C++
+  symbols (verified in the spike); with it, the Rust half is buildable and
+  testable without CMake, and corrosion keeps the CMake-side link it owns.
 - MSRV pinned and documented; `Cargo.lock` committed.
 - CI gains a Rust leg alongside the four existing jobs: build + `cargo test`
   + `cargo clippy -- -D warnings` (added at the first Rust code, not
   speculatively) + `cargo fmt --check` added to the format job. The macos
   runner-acquisition saga continues to apply to it — I-6's auto-retry step
   becomes more valuable, not less.
+- **ASan-over-FFI is an R-5 deliverable, not an assumption** (greg): C++ lib
+  built `-fsanitize=address`, `RUSTFLAGS=-Clink-arg=-fsanitize=address`,
+  `ASAN_OPTIONS=detect_leaks=0` for the Rust test driver — proven on the CI
+  leg before it is counted as coverage.
 - Toolchain bootstrap is the one real cost: first build pulls a Rust toolchain
   (~few hundred MB). Documented in README build instructions; no vendoring.
 
@@ -121,9 +144,25 @@ Rule, stated once and applied everywhere: **the allocating language frees.**
 
 - **The hermetic vector harness is already language-agnostic** — the `.frgv`
   format, tolerance rows, and reader spec are defined in ADR 0003 independent
-  of C++. A Rust-side runner reading the same files validates any
-  Rust-executed numeric path with zero new format machinery. This is the
-  payoff of the seed-as-provenance design, arriving exactly on schedule.
+  of C++. The harness validates **Rust-driven** numeric paths with zero new
+  format machinery: the existing C++ reader/runner validates the C++ ops the
+  Rust runtime drives, while Rust-side tests own handles, lifetimes, and
+  error translation. "Rust-*executed*" numeric paths are reserved for the
+  gated case below — under the boundary as drawn, none exists by
+  construction.
+- **Sampling placement pin (the boundary's most important §7 rule):**
+  sampling arithmetic — greedy, temperature, top-k, top-p — is **a C++ core
+  op family** (Phase 4 tolerance rows, additive per the ADR 0005 §5
+  additive-rows clause). The Rust runtime *selects and invokes* sampling;
+  it never computes it. This matters because sampling is arithmetic on
+  logits (a temperature softmax, a top-k partition, a top-p cumulative
+  renormalization) and the natural Phase 5+ shape puts it scheduler-side —
+  which would make it the first Rust-executed numeric path and would add a
+  tolerance concept at the boundary: a third implementation of ADR 0003 §3
+  (a Rust-side criterion, rows, mirrors, and its own dyadic sentinel). The
+  pin forecloses that by construction. If Phase 9 ever genuinely needs
+  scheduler-side token arithmetic, that is an explicit ADR amendment
+  carrying the third-criterion cost — never a quiet drift.
 - Cross-language integration tests live in the Rust workspace: Rust test
   binaries drive `forge_ffi` against the real `libforge_core.a` — handle
   lifecycle (create/abort/free pairs under `Drop`), error-code translation
@@ -136,7 +175,62 @@ Rule, stated once and applied everywhere: **the allocating language frees.**
   code called from a different driver.
 - Criterion unchanged: every numeric behavior is still validated by ADR 0003
   rows regardless of which language drives it. The boundary adds no new
-  tolerance concept — that is a deliberate design property.
+  tolerance concept — that is a deliberate design property, made structural
+  by the sampling placement pin above.
+
+## 7b. Decode-loop view-lifetime design (R-3, hugo — transcribed)
+
+Everything here reuses in-tree machinery rather than inventing concepts:
+read-only views (ADR 0002 rev 2), the borrowed-allocator rule (§4), and the
+reader's overflow-safe span validation. Three classes of views cross the
+boundary, and they have different lifetimes — the design error to avoid is
+giving them one rule:
+
+1. **Weight views — read-only, mmap-backed, session-lifetime.** Born at model
+   load as `Tensor::view(const void*, …)` over the mapping, die at model drop
+   (C++ munmaps; Rust never frees). Not re-loaned per step: stable address
+   ranges for the session's whole life — exactly the 30GB-on-16GB mechanism;
+   resident-set budgeting and page eviction are Rust-runtime *decisions*
+   executed through C++ entry points (madvise-class hooks), never Rust-owned
+   bytes. R-1's three precedents converge on precisely this split; no
+   precedent suggests the runtime must own bytes to budget them.
+2. **Session storage — KV arena, embedding tables.** C++-owned, wholesale
+   release per ADR 0002's Phase 5 carve-out (arena release does not route
+   through per-storage deallocate). Rust coordinates *quantities* — budget,
+   block counts, eviction — through allocation entry points, never pointers.
+3. **Per-step loans — logits out, and anything Rust must read between step
+   and sampling. The only class that needs a new rule: the single-loan
+   rule.** At most one outstanding data loan per session; a new `step()` or
+   `loan()` call invalidates the previous loan (generation counter
+   increments); every FFI entry that consumes a loaned view validates the
+   generation and returns a stale-loan error instead of touching freed
+   memory — misuse is a status code + `last_error` naming the session and
+   generation, loud-locatable, never UB. Loan validity window: issue → next
+   loan invalidation on the same session, which covers the
+   step→sample→next-step arc exactly.
+
+Boundary validation reuses the reader's check, not new machinery: every view
+crossing carries (ptr, shape, strides, dtype code) and passes the same
+overflow-safe `required_elements(…) ≤ byte_len/elem` validation the vector
+reader does. Rust-side `Drop` guards tie loan validity to the session guard's
+scope so the compiler makes stale loans hard to *write*; the C++ generation
+check stays as the belt to the type system's suspenders.
+
+**The sampling-pin interlock (structural, not cosmetic):** sampling-as-C++-op
+(Rust selects and invokes, never computes) is what makes the single-loan rule
+sufficient — the logits loan's only consumer between steps *is* the C++
+sampling op, invoked back through the FFI; Rust holds the loan solely to hand
+it back. If sampling had landed scheduler-side, the loan would carry numeric
+state across the boundary and the lifetime story would be a different, worse
+ADR. The two decisions were made together.
+
+**Testable consequences (R-2/R-5 deliverables):** a Rust integration test
+that takes a loan, steps, then uses the stale loan → must return the
+stale-loan error, not crash (the FFI analogue of the out-contract class —
+assert-throws/assert-errors, sentinel preserved); the ASan job covering the
+loan path (§6); the <1% decode-step budget benchmark timed *with* generation
+validation in the loop, since that is the per-call cost the boundary actually
+pays.
 
 ## 8. Trade-offs, stated honestly
 
@@ -169,12 +263,16 @@ Rule, stated once and applied everywhere: **the allocating language frees.**
 
 ## 10. Companion work proposed (new rows, none blocking current)
 
-- **R-1 (walter):** research note — how llama.cpp, mistral.rs, candle, and
-  vLLM split languages/ownership; paste-and-transcribe per path (a), feeding
-  §4/§6 of this ADR before Phase 5.
+- **R-1 (walter):** DONE in this PR —  R-1 note lands as its
+  own PR alongside these folds; headline: all four precedents separate
+  scheduling/serving from numerics and cross coarsely, none pays Forge's
+  specific in-process hybrid cost, and the <1% measured budget (not analogy)
+  is the real gate.
 - **R-2 (bob):** `forge_ffi.h` sketch + bindgen pin + the three handle
   wrappers, as a proof PR before Phase 5 (compiles, tests, no runtime code).
-- **R-3 (hugo):** view-lifetime scoping design for the decode-step loop.
+- **R-3 (hugo):** DONE in this PR — §7b carries the decode-loop lifetime
+  design verbatim.
 - **R-4 (tessa):** confirm the vector-harness Rust-runner story and the
   "boundary adds no tolerance concept" property.
-- **R-5 (greg):** corrosion + CI leg wiring (I-6 bundled).
+- **R-5 (greg):** corrosion  + CI leg wiring (I-6 bundled), the
+   linkage mechanism, and the ASan-over-FFI proof.

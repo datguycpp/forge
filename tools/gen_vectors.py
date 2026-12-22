@@ -428,6 +428,19 @@ case("matmul_1x1", "matmul", "matmul", 122, 2,
      lambda rng: dict(
          inputs=[("a", drawn(rng, (1, 1))), ("b", drawn(rng, (1, 1)))],
          refs=[("out", None)]))
+case("matmul_empty", "matmul", "matmul", 123, 2,
+     lambda rng: dict(
+         inputs=[("a", np.zeros((0, 4), np.float32)),
+                 ("b", np.zeros((4, 2), np.float32))],
+         refs=[("out", None)]))  # 0xK @ Kx2 -> 0x2 out: vacuous pass (§7)
+case("silu_nonfinite", "silu", "silu", 0, 0,
+     lambda rng: dict(
+         inputs=[("x", np.array([np.float32(np.inf), np.float32(-np.inf),
+                                 np.float32(np.nan), np.float32(1.0)],
+                                np.float32))],
+         refs=[("out", None)]))
+# Declared-row identity path through the full pipeline: +Inf and the -Inf
+# NaN indeterminate compare by kind+position, 1.0 by value.
 
 
 REFS = {
@@ -458,12 +471,21 @@ def generate(spec):
     inputs = [(n, np.asarray(a, dtype=np.float32)) for n, a in built["inputs"]]
     ins = {n: a for n, a in inputs}
 
-    # silu regime bound: value comparison only while -x < 88.72 (ADR §2).
+    # silu regime bound: value comparison only while -x < 88.72 (ADR §2);
+    # declared non-finite elements take identity comparison, not values, so
+    # they are exempt from the bound.
     if spec["op"] == "silu" and ins["x"].size:
-        assert np.all(-ins["x"].astype(np.float64) < 88.72), (
+        x64 = ins["x"].astype(np.float64)
+        finite = np.isfinite(x64)
+        assert np.all(-x64[finite] < 88.72), (
             "silu case violates its regime bound -x < 88.72")
 
-    ref = np.asarray(REFS[spec["op"]](ins), dtype=np.float64)
+    # §4 reference protocol: F64 references computed from the POST-CAST F32
+    # input bits — ref = op(x32.astype(f64)), never the pre-cast draws and
+    # never F32-computed-then-widened. The F32 mirror stays on the F32
+    # inputs, which is what makes certification non-tautological.
+    ins64 = {n: a.astype(np.float64) for n, a in ins.items()}
+    ref = np.asarray(REFS[spec["op"]](ins64), dtype=np.float64)
     inputs = [(n, a) for n, a in inputs]
     certify(spec["op"], MIRRORS[spec["op"]](ins), ref, spec["row"])
     return build_file(spec["op"], spec["row"], spec["seed"], inputs,

@@ -37,5 +37,14 @@ void silu(const Tensor& x, Tensor& out);
 // --- matmul (F-5) -----------------------------------------------------------
 
 // --- softmax / rmsnorm (F-6) ------------------------------------------------
+// Reduction over the last dimension. softmax subtracts the row max first
+// (mathematically exact shift; different rounding than the no-shift form —
+// the 0003 reference mirror must match this op order). rmsnorm:
+// out[i] = x[i] / sqrt(mean(x[i]^2) + eps); eps must be finite and > 0.
+// Non-finite inputs propagate per IEEE (undeclared M1 rows, regime-bounded;
+// softmax under -inf masking is future declared-row material).
+
+void softmax(const Tensor& x, Tensor& out);
+void rmsnorm(const Tensor& x, Tensor& out, float eps);
 
 }  // namespace forge::ops

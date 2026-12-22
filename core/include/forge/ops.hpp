@@ -41,6 +41,9 @@ void silu(const Tensor& x, Tensor& out);
 // (mathematically exact shift; different rounding than the no-shift form —
 // the 0003 reference mirror must match this op order). rmsnorm:
 // out[i] = x[i] / sqrt(mean(x[i]^2) + eps); eps must be finite and > 0.
+// The mean is computed as sum(x[i]^2) * (1/depth) — a multiply, not a
+// division; the 0003 F32 mirror must match this op order (it can differ by
+// an ulp from the textbook form; bob's PR #5 review).
 // Non-finite inputs propagate per IEEE (undeclared M1 rows, regime-bounded;
 // softmax under -inf masking is future declared-row material).
 

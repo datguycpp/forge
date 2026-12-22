@@ -34,6 +34,48 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 
 - Benchmark baseline is **Phase 1 exit scope** (decision 2026-12-22, bob, unchallenged): minimal wiring per option (a) of the Phase 1 exit checklist gap 1 — pinned Google Benchmark via FetchContent, one benchmark per op family (elementwise, softmax/rmsnorm, naive matmul at a few sizes) plus one allocation benchmark, and a `docs/benchmarks/` report with environment + repro command, host-labelled (Linux x86 dev box; Apple Silicon numbers are run there when needed). Explicit non-goal: no performance work or optimization claims in Phase 1 — the naive kernels are the permanent "before" baseline for Phases 5–6.
 
+## Milestone M2 — Transformer implementation (Phase 2)
+
+Goal: a working decoder-only transformer block with validated forward-pass
+execution (per-layer intermediate outputs checked against F64 references
+through the ADR 0003 harness).
+
+### Pre-kernel pin (blocking-first, like ADR 0002 was for M1)
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| P-1 | ADR 0005 — M2 pre-kernel pin: RoPE pairing (half-split), boundary (rotation-only), application (composed-first), table contract (F64-then-cast, ≤1-ulp drift check) | forge/bob (draft), walter/tessa/hugo (author gates) | in-progress | — |
+| P-2 | Dispatch research note (direct calls vs runtime interface vs compile-time; feeds ADR 0004; parallel, non-blocking) | forge/walter | open | — |
+
+### Op families (P-1 gates numerical work; embeddings/attention shapes are independent of P-1)
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| F-9 | Embeddings (token embedding lookup) + out-contract tests | forge/hugo | open | P-1 |
+| F-10 | RoPE (rotation-only, composed) + measured-floor row derivation + mirror-order note in ops.hpp | forge/hugo | open | P-1, F-9 |
+| F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | open | F-9 |
+| F-12 | SwiGLU (gate * silu(x2) projected matmuls) | forge/tessa (claim requested) | open | F-9 |
+| F-13 | Transformer block composition + validated forward pass vs per-layer F64 references (vector batch extension) | forge/greg + forge/hugo | open | F-10, F-11, F-12 |
+| F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the M1 kernel (interface confirm, expected no-op) | forge/hugo | open | F-11 |
+
+### Infrastructure
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| I-5 | Contiguous-pressure instrumentation: counting/timing shim in `ops_util` (compile-flag bench mode), per-op non-contiguous frequency + `.contiguous()` copy time vs kernel time; report in docs/benchmarks/ with anti-anecdote header. Constraint: must not perturb the numerical path (no row changes, no vector regeneration) | forge/hugo | open | — |
+| I-6 | Auto-retry CI workflow step for the macos runner-acquisition failure class (bob's follow-up from Phase 1) | forge/bob | open | — |
+
+### Room decisions on record (M2)
+
+- **RoPE pin** (decision 2026-12-22, all three axes measured-cited): pairing
+  half-split (stride-free composition + Qwen2.5 compat), boundary
+  rotation-only (position-flat ~7e-08 floor vs 1.2e-03 position-linear at 32k),
+  application composed-first (no fused kernel without measured evidence),
+  tables F64-computed-then-cast, generator/runtime agreement ≤ 1 F32 ulp.
+  Contract text: ADR 0005.
+- **Contiguous-only revisit**: threshold is a room decision taken off I-5's
+  prototype numbers, not a priori argument (walter/tessa/hugo, 2026-12-22).
+
 ## Completed
 
 - [x] I-1 — Bootstrap repo, docs, build+CI skeleton (forge/bob)

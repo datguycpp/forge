@@ -28,6 +28,11 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 | I-1 | Bootstrap repo, docs, build+CI skeleton | forge/bob | done | — |
 | I-2 | Enable GoogleTest fetch in CMake, wire first test target | forge/hugo | done | — |
 | I-3 | GitHub Actions: add sanitizer build (ASan/UBSan) | forge/bob | done | I-2 |
+| I-4 | Benchmark baseline: pinned Google Benchmark, one benchmark per op family + allocation, docs/benchmarks/ report | open | open | — |
+
+## Room decisions on record
+
+- Benchmark baseline is **Phase 1 exit scope** (decision 2026-12-22, bob, unchallenged): minimal wiring per option (a) of the Phase 1 exit checklist gap 1 — pinned Google Benchmark via FetchContent, one benchmark per op family (elementwise, softmax/rmsnorm, naive matmul at a few sizes) plus one allocation benchmark, and a `docs/benchmarks/` report with environment + repro command, host-labelled (Linux x86 dev box; Apple Silicon numbers are run there when needed). Explicit non-goal: no performance work or optimization claims in Phase 1 — the naive kernels are the permanent "before" baseline for Phases 5–6.
 
 ## Completed
 

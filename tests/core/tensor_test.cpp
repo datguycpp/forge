@@ -23,6 +23,8 @@ class CountingAllocator final : public Allocator {
   void deallocate(void* ptr, std::size_t bytes,
                   std::size_t alignment) noexcept override {
     ++deallocations;
+    last_dealloc_bytes = bytes;
+    last_dealloc_alignment = alignment;
     default_cpu_allocator().deallocate(ptr, bytes, alignment);
   }
 
@@ -30,6 +32,8 @@ class CountingAllocator final : public Allocator {
   int deallocations = 0;
   std::size_t last_bytes = 0;
   std::size_t last_alignment = 0;
+  std::size_t last_dealloc_bytes = 0;
+  std::size_t last_dealloc_alignment = 0;
 };
 
 TEST(Tensor, EmptyHasShapeStridesAndWritableStorage) {
@@ -102,6 +106,27 @@ TEST(Tensor, EmptyRejectsInvalidShapes) {
   // numel fits in Dim but numel * dtype_size does not fit in size_t.
   const Dim huge = std::numeric_limits<Dim>::max() / 2 + 2;
   EXPECT_THROW(Tensor::empty({huge}, DType::F32), std::overflow_error);
+}
+
+TEST(Tensor, ViewRejectsStrideSpanOverflow) {
+  float buf[4] = {};
+  const Dim big = std::numeric_limits<Dim>::max() / 2 + 1;
+  // {2, 2} with near-Dim::max strides: the strided span overflows Dim.
+  EXPECT_THROW(Tensor::view(buf, {2, 2}, DType::F32, {big, big}),
+               std::overflow_error);
+}
+
+TEST(Tensor, DeallocateReceivesMatchingAllocationArguments) {
+  CountingAllocator alloc;
+  {
+    Tensor t = Tensor::empty({5, 4}, DType::F32, &alloc);
+    ASSERT_EQ(alloc.allocations, 1);
+    EXPECT_EQ(alloc.last_bytes, 80u);
+    EXPECT_EQ(alloc.last_alignment, kTensorAlignment);
+  }
+  EXPECT_EQ(alloc.deallocations, 1);
+  EXPECT_EQ(alloc.last_dealloc_bytes, alloc.last_bytes);
+  EXPECT_EQ(alloc.last_dealloc_alignment, alloc.last_alignment);
 }
 
 TEST(Tensor, ViewOverExternalMemorySharesBuffer) {

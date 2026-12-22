@@ -38,6 +38,8 @@ class Tensor {
                      std::vector<Dim> strides = {},
                      Device device = Device::CPU);
 
+  // Note: a literal `nullptr` is ambiguous between the two view overloads
+  // (compile error); pass a typed pointer.
   DType dtype() const { return dtype_; }
   Device device() const;
   std::span<const Dim> sizes() const { return sizes_; }

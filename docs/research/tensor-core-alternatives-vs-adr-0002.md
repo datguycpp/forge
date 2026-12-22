@@ -57,4 +57,4 @@ Forge's tensor is PyTorch's ownership model (one refcounted-storage-backed handl
 - PyTorch, `c10/core/TensorImpl.h` (main): https://github.com/pytorch/pytorch/blob/main/c10/core/TensorImpl.h — "low-level representation of a tensor" doc comment; `sizes_and_strides_`, `storage_offset_`, `numel_`, `key_set_`; intrusive refcounting.
 - PyTorch, `c10/core/StorageImpl.h` (main): https://github.com/pytorch/pytorch/blob/main/c10/core/StorageImpl.h — unique-ownership invariant; `data_ptr_`, `size_bytes_`, `Allocator* allocator_`.
 - ggml, `include/ggml.h` (master): https://github.com/ggml-org/ggml/blob/master/include/ggml.h — `struct ggml_tensor` (`type`, `buffer`, `ne[4]`, `nb[4]`, `op`, `src[]`, `view_src`/`view_offs`, `data`); `enum ggml_type`.
-- Forge ADR 0002 rev 2 (`docs/design-decisions/0002-tensor-core-interfaces.md`, merged fb-block): §§1–6 as amended on PR #1. Forge ADR 0003 §2 kernel-order re-measure rule.
+- Forge ADR 0002 rev 2 (`docs/design-decisions/0002-tensor-core-interfaces.md`): §§1–6 as merged to main. Forge ADR 0003 §2 kernel-order re-measure rule.

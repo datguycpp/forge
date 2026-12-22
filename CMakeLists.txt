@@ -15,5 +15,22 @@ endif()
 
 enable_testing()
 
-# Test framework and per-subsystem targets are added as code lands.
+# --- Tests (I-2) ------------------------------------------------------------
+if(FORGE_BUILD_TESTS)
+  include(FetchContent)
+  # Pinned tag, never a moving ref: reproducible CI. Bump deliberately.
+  FetchContent_Declare(
+    googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG        v1.17.0
+  )
+  set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(googletest)
+
+  add_executable(forge_platform_test tests/platform_test.cpp)
+  target_link_libraries(forge_platform_test PRIVATE GTest::gtest_main)
+  include(GoogleTest)
+  gtest_discover_tests(forge_platform_test)
+endif()
+
 # core/ models/ formats/ runtime/ accelerators/ server/ lab/ tests/

@@ -263,16 +263,18 @@ pays.
 
 ## 10. Companion work proposed (new rows, none blocking current)
 
-- **R-1 (walter):** DONE in this PR —  R-1 note lands as its
-  own PR alongside these folds; headline: all four precedents separate
+- **R-1 (walter):** DONE this round — the R-1 note lands as its own PR
+  alongside these folds; headline: all four precedents separate
   scheduling/serving from numerics and cross coarsely, none pays Forge's
   specific in-process hybrid cost, and the <1% measured budget (not analogy)
   is the real gate.
 - **R-2 (bob):** `forge_ffi.h` sketch + bindgen pin + the three handle
-  wrappers, as a proof PR before Phase 5 (compiles, tests, no runtime code).
+  wrappers (model/session/view), as a proof PR before Phase 5 (compiles,
+  tests, no runtime code). Absorbs the §7b testable consequences: the
+  stale-loan integration test and view-lifetime scoping.
 - **R-3 (hugo):** DONE in this PR — §7b carries the decode-loop lifetime
   design verbatim.
 - **R-4 (tessa):** confirm the vector-harness Rust-runner story and the
   "boundary adds no tolerance concept" property.
-- **R-5 (greg):** corrosion  + CI leg wiring (I-6 bundled), the
-   linkage mechanism, and the ASan-over-FFI proof.
+- **R-5 (greg):** corrosion `v0.6.1` + CI leg wiring (I-6 bundled), the
+  `FORGE_CORE_LIB_DIR` linkage mechanism, and the ASan-over-FFI proof.

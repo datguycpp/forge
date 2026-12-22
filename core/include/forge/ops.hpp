@@ -39,6 +39,13 @@ void mul(const Tensor& a, const Tensor& b, Tensor& out);
 void sigmoid(const Tensor& x, Tensor& out);
 void silu(const Tensor& x, Tensor& out);
 
+// scale: out = alpha * x (F-11, ADR 0006 §1.2). `alpha` is an F32 scalar at
+// the op boundary; the ADR 0003 F64 reference multiplies by its cast bits
+// (the rmsnorm-eps precedent; vectors carry alpha as a rank-0 block). Joins
+// the elementwise row (single-multiply rounding). Non-finite propagate per
+// IEEE.
+void scale(const Tensor& x, float alpha, Tensor& out);
+
 // --- matmul (F-5) -----------------------------------------------------------
 // 2-D only: out[M, N] = a[M, K] @ b[K, N], row-major contiguous F32. Each
 // output element is one ascending-k F32 accumulator (naive i-j-k, no blocking

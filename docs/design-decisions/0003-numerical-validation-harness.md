@@ -16,7 +16,7 @@ Each row carries: key (op, dtype, reduction-depth class); `atol_scale`; `rtol`; 
 
 | Row | Ops | Reduction class | `atol_scale` | Measured floor vs F64 cast-bit reference | Margin |
 |---|---|---|---|---|---|
-| elementwise | add, mul, sigmoid, silu | none | 1e-6 | ≤ 8.8e-08 (add 3.9e-08, mul 4.5e-08, sigmoid 8.8e-08, silu 3.6e-08) | ~11x |
+| elementwise | add, mul, sigmoid, silu, scale | none | 1e-6 | ≤ 8.8e-08 (add 3.9e-08, mul 4.5e-08, sigmoid 8.8e-08, silu 3.6e-08; scale: single multiply, same class) | ~11x |
 | softmax/rmsnorm | softmax, rmsnorm | shallow reduction | 4e-6 | ≤ 1.9e-07 (softmax 1.9e-07, rmsnorm 9.7e-08) | ~21x |
 | matmul | matmul | deep reduction | 2e-5 | ≤ 8e-07 across K=64…16384, summation-order spread included | 85x → 6.1x (naive kernel, K=64→16384) |
 

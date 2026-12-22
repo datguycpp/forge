@@ -1,0 +1,8 @@
+# R-5 (ADR 0007 §6): pinned Rust toolchain for the FFI crate and the future
+# runtime workspace. Exact version, never a moving channel — the same rule
+# as the pinned FetchContent tags (gtest v1.17.0, google/benchmark v1.10.0,
+# corrosion v0.6.1).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

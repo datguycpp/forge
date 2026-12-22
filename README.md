@@ -42,6 +42,20 @@ cmake --build build
 ctest --test-dir build
 ```
 
+### Rust FFI crate (R-5, ADR 0007 §6)
+
+The Rust side (`ffi/rust/forge-ffi`) builds standalone with cargo against the
+C++ archives built by CMake, located through `FORGE_CORE_LIB_DIR` (see the
+crate's `build.rs`). The toolchain is pinned in `rust-toolchain.toml` (rustup
+honors it; CI uses the same pin).
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel --target forge_ffi
+FORGE_CORE_LIB_DIR=$PWD/build cargo test --locked \
+  --manifest-path ffi/rust/forge-ffi/Cargo.toml
+```
+
 ## Development environment
 
 Initial target: Apple Silicon Mac (24 GB unified memory). Portable by design;

@@ -71,10 +71,11 @@ batch incl. `matmul_empty` and `silu_nonfinite`):
 - [x] **C2 ctest covers the suite** — `gtest_discover_tests`; **81 tests** at
   baseline (platform 3, tensor/shape/dtype/allocator 34, elementwise 14,
   softmax/rmsnorm 14, matmul 16).
-- [x] **C3 `main` green across all four jobs at the exit commit.** Baseline
-  runs for `fbbe6a2`/`6ad8c15`/`3395f4b` are queued at the time of writing;
-  runner-acquisition failures are retried per CONTRIBUTING, not treated as
-  code failures.
+- [x] **C3 `main` green across all four jobs at the exit commit.** Verified at
+  exit: on the I-4 re-measure run (`ae1aae1`), ubuntu, format, sanitizers, and
+  macos are green — the earlier reds on `8600ce6`/`b03597a` were macos
+  runner-acquisition cancels (documented non-code failure class, retried per
+  CONTRIBUTING).
 - [x] **C4 Sanitizer leg green over the full suite *including* the B2–B4
   fixtures** once they land.
 

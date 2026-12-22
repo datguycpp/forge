@@ -119,7 +119,12 @@ Rule, stated once and applied everywhere: **the allocating language frees.**
   exe → Rust staticlib, Rust bin → C++ staticlib — works in-tree; v0.6.1 is
   current, released Jan 2026, healthy upstream). Exact tag, not the
   upstream snippet's floating `v0.6`, per the pinned-tag convention
-  (gtest v1.17.0, google/benchmark v1.10.0).
+  (gtest v1.17.0, google/benchmark v1.10.0). Scope note (R-5, verified):
+  `corrosion_import_crate` imports the first Rust **bin/staticlib** target —
+  the Phase 5 runtime binary — where the spike proved import and
+  `corrosion_link_libraries` work under CMake 4.5.2; the R-2 proof crate is
+  an rlib and needs no CMake import (corrosion hard-errors on rlib-only
+  crates: "Found no targets in 1 packages").
 - **Standalone `cargo test` linkage (one mechanism, one source of truth):**
   the crate's `build.rs` reads a `FORGE_CORE_LIB_DIR` env — CI sets it after
   the CMake C++ build, CMake sets it in-tree — and emits

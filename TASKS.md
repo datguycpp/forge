@@ -28,7 +28,7 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 | I-1 | Bootstrap repo, docs, build+CI skeleton | forge/bob | done | — |
 | I-2 | Enable GoogleTest fetch in CMake, wire first test target | forge/hugo | done | — |
 | I-3 | GitHub Actions: add sanitizer build (ASan/UBSan) | forge/bob | done | I-2 |
-| I-4 | Benchmark baseline: pinned Google Benchmark, one benchmark per op family + allocation, docs/benchmarks/ report | open | open | — |
+| I-4 | Benchmark baseline: pinned Google Benchmark, one benchmark per op family + allocation, docs/benchmarks/ report | forge/greg | in-progress | — |
 
 ## Room decisions on record
 

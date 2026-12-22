@@ -22,7 +22,8 @@ class Storage;  // opaque; defined in core/src/tensor.cpp
 class Tensor {
  public:
   // Allocates a contiguous tensor from `allocator` (default_cpu_allocator()
-  // when nullptr). Throws std::invalid_argument on invalid shapes and
+  // when nullptr). The buffer is uninitialized: callers must not read it
+  // before writing. Throws std::invalid_argument on invalid shapes and
   // std::bad_alloc on allocation failure.
   static Tensor empty(std::vector<Dim> sizes, DType dtype,
                       Allocator* allocator = nullptr);

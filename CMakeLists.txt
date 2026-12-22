@@ -15,6 +15,14 @@ endif()
 
 enable_testing()
 
+# --- Core library (F-2/F-3) -------------------------------------------------
+add_library(forge_core STATIC
+  core/src/tensor.cpp
+  core/src/cpu/allocator.cpp
+)
+target_include_directories(forge_core PUBLIC core/include)
+add_library(forge::core ALIAS forge_core)
+
 # --- Tests (I-2) ------------------------------------------------------------
 if(FORGE_BUILD_TESTS)
   include(FetchContent)
@@ -31,6 +39,16 @@ if(FORGE_BUILD_TESTS)
   target_link_libraries(forge_platform_test PRIVATE GTest::gtest_main)
   include(GoogleTest)
   gtest_discover_tests(forge_platform_test)
+
+  # --- Core tests (F-2/F-3)
+  add_executable(forge_core_tests
+    tests/core/allocator_test.cpp
+    tests/core/dtype_test.cpp
+    tests/core/shape_test.cpp
+    tests/core/tensor_test.cpp
+  )
+  target_link_libraries(forge_core_tests PRIVATE forge::core GTest::gtest_main)
+  gtest_discover_tests(forge_core_tests)
 endif()
 
 # core/ models/ formats/ runtime/ accelerators/ server/ lab/ tests/

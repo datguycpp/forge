@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(FORGE_BUILD_TESTS "Build FORGE tests" ON)
+option(FORGE_BUILD_BENCHMARKS "Build FORGE benchmarks (I-4)" ON)
 option(FORGE_ENABLE_SANITIZERS "Build with ASan/UBSan in Debug" OFF)
 
 if(FORGE_ENABLE_SANITIZERS)
@@ -60,6 +61,59 @@ if(FORGE_BUILD_TESTS)
   target_compile_definitions(forge_core_tests
     PRIVATE FORGE_VECTORS_DIR="${CMAKE_SOURCE_DIR}/tests/vectors")
   gtest_discover_tests(forge_core_tests)
+endif()
+
+# --- Benchmarks (I-4) --------------------------------------------------------
+# M1 baseline: the naive kernels measured as the permanent "before" for
+# Phases 5-6. No optimization claims live here (see docs/benchmarks/).
+if(FORGE_BUILD_BENCHMARKS)
+  include(FetchContent)
+  # Pinned tag, never a moving ref: reproducible baselines. Bump deliberately.
+  FetchContent_Declare(
+    google_benchmark
+    GIT_REPOSITORY https://github.com/google/benchmark.git
+    GIT_TAG        v1.10.0
+  )
+  set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(google_benchmark)
+
+  # Run header fields (I-4): git SHA, compiler, build type and flags. Host/OS
+  # are read at runtime by the benchmark binary.
+  set(FORGE_GIT_SHA "unknown")
+  find_package(Git QUIET)
+  if(GIT_FOUND)
+    execute_process(
+      COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
+      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+      OUTPUT_VARIABLE FORGE_GIT_SHA
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+      RESULT_VARIABLE FORGE_GIT_RESULT
+    )
+    if(NOT FORGE_GIT_RESULT EQUAL 0)
+      set(FORGE_GIT_SHA "unknown")
+    endif()
+  endif()
+  if(CMAKE_BUILD_TYPE)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" FORGE_BT_UPPER)
+    set(FORGE_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
+    set(FORGE_BUILD_FLAGS "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${FORGE_BT_UPPER}}")
+  else()
+    set(FORGE_BUILD_TYPE "unset")
+    set(FORGE_BUILD_FLAGS "${CMAKE_CXX_FLAGS}")
+  endif()
+  string(STRIP "${FORGE_BUILD_FLAGS}" FORGE_BUILD_FLAGS)
+
+  add_executable(forge_bench lab/ops_bench.cpp)
+  target_link_libraries(forge_bench PRIVATE forge::core benchmark::benchmark)
+  target_compile_definitions(
+    forge_bench PRIVATE
+    FORGE_GIT_SHA="${FORGE_GIT_SHA}"
+    FORGE_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
+    FORGE_BUILD_TYPE="${FORGE_BUILD_TYPE}"
+    FORGE_BUILD_FLAGS="${FORGE_BUILD_FLAGS}"
+  )
 endif()
 
 # core/ models/ formats/ runtime/ accelerators/ server/ lab/ tests/

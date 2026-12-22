@@ -18,9 +18,9 @@ Each row carries: key (op, dtype, reduction-depth class); `atol_scale`; `rtol`; 
 |---|---|---|---|---|---|
 | elementwise | add, mul, sigmoid, silu | none | 1e-6 | ≤ 8.8e-08 (add 3.9e-08, mul 4.5e-08, sigmoid 8.8e-08, silu 3.6e-08) | ~11x |
 | softmax/rmsnorm | softmax, rmsnorm | shallow reduction | 4e-6 | ≤ 1.9e-07 (softmax 1.9e-07, rmsnorm 9.7e-08) | ~21x |
-| matmul | matmul | deep reduction | 2e-5 | ≤ 8e-07 across K=64…16384, summation-order spread included | ~25x |
+| matmul | matmul | deep reduction | 2e-5 | ≤ 8e-07 across K=64…16384, summation-order spread included | 85x → 6.1x (naive kernel, K=64→16384) |
 
-Floors measured in the benign N(0,1) regime against F64 references computed from post-cast F32 input bits (§4). Scale-tied `atol` keeps the matmul bound K-flat in this regime (`max|ref|` grows with the entries), so one matmul row covers M1's depth range; depth-class keys stay in the schema for regimes where that stops holding. These rows are sanity bands, not precision meters: logic bugs deviate at O(scale) and miss by orders of magnitude.
+Floors measured in the benign N(0,1) regime against F64 references computed from post-cast F32 input bits (§4). Scale-tied `atol` keeps the bound K-flat for blocked/pairwise summation orders (`max|ref|` grows with the entries; BLAS-order floor flat at ~3e-7…8e-7 across K=64…16384). FORGE's naive i-j-k kernel uses single ascending-k accumulation, whose normalized error grows ~√K: measured on N(0,1) 256×K@K×256 against an F64 reference, 3.18e-07 (K=64) → 4.06e-06 (K=16384), margin 85x → 6.1x, zero failures — independently reproduced at 95x → 6.2x. The matmul row's regime is therefore **K ≤ 16384 (validated)**; by √K extrapolation the margin reaches ~1 near K ≈ 6×10⁵, far past M1's model dims, but the bound is now explicit rather than implicit. Depth-class keys stay in the schema for regimes where scale-tying stops holding. These kernel margins measure FORGE-order headroom; the generator's independent certification mirror (§4) remains the proof that *some* correct F32 implementation satisfies the row — the two claims coexist without contradiction. These rows are sanity bands, not precision meters: logic bugs deviate at O(scale) and miss by orders of magnitude.
 
 Per-op non-finite and regime declarations (populating the row fields):
 
@@ -29,7 +29,7 @@ Per-op non-finite and regime declarations (populating the row fields):
 - **add/mul — declared overflow semantics, benign rows stay undeclared.** F32 overflow from finite inputs emits ±Inf per IEEE-754; no benign-regime row reaches it — the regime field bounds the inputs. Extreme-magnitude cases are §7-scoped with their own reference protocol.
 - **softmax/rmsnorm — undeclared in M1.** Declared non-finite handling (e.g. softmax under −inf masking) is future row material, declared per-op when such a case enters the suite.
 
-Authority split: the constexpr row table in `tests/fixtures.hpp` (§5) is canonical for *enforcement*; this ADR carries the schema and the derivation above. Every row cites its criterion revision; a revision bump forces a regeneration review (§4). Post-F-5 addendum (non-blocking): append FORGE's own measured matmul margin once the naive kernel lands, so the derivation ends on in-tree numbers.
+Authority split: the constexpr row table in `tests/fixtures.hpp` (§5) is canonical for *enforcement*; this ADR carries the schema and the derivation above. Every row cites its criterion revision; a revision bump forces a regeneration review (§4). The post-F-5 addendum (FORGE's own measured matmul margin) has been folded above; the derivation ends on in-tree kernel numbers, measured and independently reproduced.
 
 ## 3. Criterion
 

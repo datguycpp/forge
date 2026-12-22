@@ -21,8 +21,9 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
   sanitizers:
-    # Placeholder while the test suite is empty; becomes meaningful as
-    # FORGE_ENABLE_SANITIZERS builds gain targets.
+    # R-5: also the ASan-over-FFI leg — the Rust FFI crate's integration
+    # tests run against the sanitized C++ archives so the boundary surface
+    # (handles, loan generations, view validation) is exercised under ASan.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,11 +33,49 @@ jobs:
         run: cmake --build build-san --parallel
       - name: Test (sanitized)
         run: ctest --test-dir build-san --output-on-failure
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        run: rustup show
+      - name: cargo test under ASan/UBSan (FFI surface, R-5)
+        working-directory: ffi/rust/forge-ffi
+        env:
+          FORGE_CORE_LIB_DIR: ${{ github.workspace }}/build-san
+          RUSTFLAGS: "-C link-arg=-fsanitize=address,undefined -C link-arg=-fno-omit-frame-pointer -C link-arg=-lasan -C link-arg=-lubsan"
+          ASAN_OPTIONS: detect_leaks=0
+        # -lasan/-lubsan are passed explicitly because Rust links with
+        # -nodefaultlibs (gcc's -fsanitize alone does not add them there);
+        # LD_PRELOAD puts the ASan runtime first, as the instrumented
+        # C++ static archives require ("ASan runtime does not come first").
+        run: LD_PRELOAD=$(gcc -print-file-name=libasan.so) cargo test --locked
+
+  rust:
+    # R-5: standalone cargo build/test of the Rust FFI crate. The C++ core and
+    # FFI layer are built first; the crate's build.rs links libforge_ffi.a
+    # and libforge_core.a from FORGE_CORE_LIB_DIR (ADR 0007 §6).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build C++ core + FFI layer
+        run: cmake --build build --parallel --target forge_ffi
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        run: rustup show
+      - name: cargo test (standalone, FORGE_CORE_LIB_DIR linkage)
+        working-directory: ffi/rust/forge-ffi
+        env:
+          FORGE_CORE_LIB_DIR: ${{ github.workspace }}/build
+        run: cargo test --locked
+      - name: cargo clippy
+        working-directory: ffi/rust/forge-ffi
+        env:
+          FORGE_CORE_LIB_DIR: ${{ github.workspace }}/build
+        run: cargo clippy --locked --all-targets -- -D warnings
 
   format:
     # F-8: exact pip pin — clang-format output churns across versions and an
     # unpinned check will randomly redden main. Bump together with
-    # .clang-format's version comment.
+    # .clang-format's version comment. R-5 adds the Rust formatter check;
+    # the toolchain comes from rust-toolchain.toml (rustup honors it).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,3 +83,7 @@ jobs:
         run: python3 -m pip install clang-format==23.1.8
       - name: Check formatting
         run: git ls-files '*.cpp' '*.hpp' '*.cc' '*.hh' '*.h' | xargs -r clang-format --dry-run --Werror
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        run: rustup show
+      - name: Check Rust formatting
+        run: cargo fmt --check --manifest-path ffi/rust/forge-ffi/Cargo.toml

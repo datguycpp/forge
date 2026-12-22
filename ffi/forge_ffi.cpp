@@ -62,7 +62,10 @@ bool view_fits(const forge_view_t& v, std::string& why) {
   return true;
 }
 
+struct SessionState;
+
 struct Loan {
+  SessionState* session;  // borrowed: valid while the session is alive
   uint64_t generation;
   bool consumed;
 };
@@ -70,7 +73,10 @@ struct Loan {
 struct SessionState {
   // Stub: the proof exercises loan generations and view validation only.
   uint64_t generation = 1;
-  std::unique_ptr<Loan> outstanding;
+  // Loan objects live for the session's lifetime: a stale handle must stay
+  // dereferenceable so consume() can return the stale-loan status instead
+  // of reading freed memory (ASan-over-FFI finding, R-5).
+  std::vector<std::unique_ptr<Loan>> loans;
 };
 
 struct ModelState {
@@ -153,10 +159,11 @@ forge_status forge_loan_take(forge_session_t* session, const forge_view_t* view,
   }
   try {
     s->generation += 1;
-    s->outstanding = std::make_unique<Loan>();
-    s->outstanding->generation = s->generation;
-    s->outstanding->consumed = false;
-    *out = reinterpret_cast<forge_loan_t*>(s->outstanding.get());
+    s->loans.push_back(std::make_unique<Loan>());
+    s->loans.back()->session = s;
+    s->loans.back()->generation = s->generation;
+    s->loans.back()->consumed = false;
+    *out = reinterpret_cast<forge_loan_t*>(s->loans.back().get());
     g_last_error.clear();
     return FORGE_OK;
   } catch (const std::bad_alloc&) {
@@ -177,6 +184,13 @@ forge_status forge_loan_consume(forge_loan_t* loan) {
     set_error(os.str());
     return FORGE_STALE_LOAN;
   }
+  if (l->generation != l->session->generation) {
+    std::ostringstream os;
+    os << "stale loan: generation " << l->generation
+       << " invalidated (session generation " << l->session->generation << ")";
+    set_error(os.str());
+    return FORGE_STALE_LOAN;
+  }
   l->consumed = true;
   g_last_error.clear();
   return FORGE_OK;
@@ -188,8 +202,7 @@ forge_status forge_session_step(forge_session_t* session) {
     return FORGE_INVALID_ARG;
   }
   SessionState* s = reinterpret_cast<SessionState*>(session);
-  s->generation += 1;  // any outstanding loan is now invalid
-  s->outstanding.reset();
+  s->generation += 1;  // any outstanding loan is now invalid (not freed)
   g_last_error.clear();
   return FORGE_OK;
 }

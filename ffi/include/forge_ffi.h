@@ -42,12 +42,12 @@ typedef struct forge_session_t forge_session_t;
 // Phase 7 quantized dtypes extend this table). Lifetime: a view is valid
 // only for the call it is passed to, unless taken as a loan (below).
 typedef struct forge_view_t {
-  float* data;            // borrowed; never freed by the caller of _take
-  const int64_t* shape;   // borrowed, rank entries
-  const int64_t* strides; // borrowed, rank entries (elements, not bytes)
+  float* data;             // borrowed; never freed by the caller of _take
+  const int64_t* shape;    // borrowed, rank entries
+  const int64_t* strides;  // borrowed, rank entries (elements, not bytes)
   uint32_t dtype_code;
   uint32_t rank;
-  uint64_t byte_len;      // allocation length of data, in bytes
+  uint64_t byte_len;  // allocation length of data, in bytes
 } forge_view_t;
 
 // An outstanding per-step loan. Opaque; validity is checked by the C++

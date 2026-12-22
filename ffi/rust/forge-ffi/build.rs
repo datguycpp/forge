@@ -30,5 +30,15 @@ fn main() {
     println!("cargo:rustc-link-lib=static=forge_ffi");
     println!("cargo:rustc-link-lib=static=forge_core");
     println!("cargo:rustc-link-lib=stdc++");
+    // Re-link when the C++ archives change, not just when the env var does
+    // (local incremental correctness; CI builds fresh).
+    println!(
+        "cargo:rerun-if-changed={}",
+        dir.join("libforge_ffi.a").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        dir.join("libforge_core.a").display()
+    );
     println!("cargo:rerun-if-env-changed=FORGE_CORE_LIB_DIR");
 }

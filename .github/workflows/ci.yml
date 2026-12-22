@@ -32,3 +32,15 @@ jobs:
         run: cmake --build build-san --parallel
       - name: Test (sanitized)
         run: ctest --test-dir build-san --output-on-failure
+
+  format:
+    # F-8: exact pip pin — clang-format output churns across versions and an
+    # unpinned check will randomly redden main. Bump together with
+    # .clang-format's version comment.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned clang-format
+        run: python3 -m pip install clang-format==23.1.8
+      - name: Check formatting
+        run: git ls-files '*.cpp' '*.hpp' '*.cc' '*.hh' '*.h' | xargs -r clang-format --dry-run --Werror

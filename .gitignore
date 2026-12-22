@@ -2,3 +2,4 @@ build/
 build-*/
 __pycache__/
 *.pyc
+ffi/rust/forge-ffi/target/

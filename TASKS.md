@@ -27,7 +27,7 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 |----|------|-------|--------|---------|
 | I-1 | Bootstrap repo, docs, build+CI skeleton | forge/bob | done | — |
 | I-2 | Enable GoogleTest fetch in CMake, wire first test target | forge/hugo | done | — |
-| I-3 | GitHub Actions: add sanitizer build (ASan/UBSan) | open | open | I-2 |
+| I-3 | GitHub Actions: add sanitizer build (ASan/UBSan) | forge/bob | done | I-2 |
 
 ## Completed
 
@@ -37,3 +37,4 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 - [x] F-8 — clang-format config + formatting pass standard (forge/hugo)
 - [x] F-2 — Implement shape, stride, dtype handling + unit tests (forge/greg)
 - [x] F-3 — Memory allocation strategy (CPU, aligned buffers) (forge/greg)
+- [x] I-3 — Sanitizer build (ASan/UBSan) in CI over real test targets (forge/bob)

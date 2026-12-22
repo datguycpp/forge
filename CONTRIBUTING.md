@@ -37,6 +37,20 @@ changes:
 - Branch naming: `f-N-<short-topic>` for tasks (e.g. `f-5-naive-gemm`), or
   `docs/<topic>` for documentation.
 - Do not bypass CI or required tests to force a merge.
+- **Shared checkout discipline.** `~/forge` is used by several seats on this
+  machine and may be sitting on another seat's checked-out branch. Before any
+  history-touching git command there, run `git branch --show-current` first;
+  do branch work in an isolated `git worktree` (`git worktree add` into a
+  scratch dir, `git worktree remove` after) so one seat's rebase can never
+  rewrite another seat's branch.
+- **Runner-acquisition failures are infra, not code.** When a CI job dies
+  with "The job was not acquired by Runner of type hosted even after multiple
+  attempts" (typically the macos job, 15-minute timeout), re-run with
+  `gh run rerun <id> --failed` — no code review is implied or needed. Do not
+  treat this signature as a build failure, and do not block a merge on it
+  when the same diff has a prior green run.
+- Build trees (`build/`, `build-*/`) are gitignored; never commit artifacts
+  from a local configure.
 
 ## Code standards
 

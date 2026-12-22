@@ -28,6 +28,11 @@ namespace forge::ops {
 // NaN (x/(1+exp(-x)) = -Inf/Inf, the 0×∞ indeterminate of the naive
 // formulation — scipy's x*expit(x) agrees). Ops that can emit non-finite
 // values from finite inputs need a declared non-finite row in ADR 0003.
+// silu row contract (ADR 0003 §2 interaction): the -88.72 regime bound
+// governs VALUE comparison only — declared non-finite inputs compare by
+// kind+position identity and are exempt from the bound; finite inputs
+// beyond the bound remain forbidden (the ~9e4x divergence regime). The
+// in-tree witness is tests/vectors/silu_nonfinite.frgv.
 
 void add(const Tensor& a, const Tensor& b, Tensor& out);
 void mul(const Tensor& a, const Tensor& b, Tensor& out);

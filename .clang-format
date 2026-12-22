@@ -1,0 +1,4 @@
+# F-8: single source of formatting truth. Keep the version in sync with the
+# pin in .github/workflows/ci.yml — clang-format output churns between major
+# versions, so local checks must use the same series as CI.
+BasedOnStyle: Google

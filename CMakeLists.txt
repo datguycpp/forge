@@ -27,6 +27,14 @@ add_library(forge_core STATIC
 target_include_directories(forge_core PUBLIC core/include)
 add_library(forge::core ALIAS forge_core)
 
+# --- FFI boundary (R-2 proof, ADR 0007) ---------------------------------------
+# The C ABI translation layer. Static, links the core, consumed by the Rust
+# crate in ffi/rust/forge-ffi (cargo-side linkage via FORGE_CORE_LIB_DIR, see
+# that crate's build.rs). CI wiring is R-5.
+add_library(forge_ffi STATIC ffi/forge_ffi.cpp)
+target_include_directories(forge_ffi PUBLIC ffi/include)
+target_link_libraries(forge_ffi PUBLIC forge::core)
+
 # --- Tests (I-2) ------------------------------------------------------------
 if(FORGE_BUILD_TESTS)
   include(FetchContent)

@@ -1,0 +1,11 @@
+[package]
+name = "forge-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "Safe Rust wrappers over FORGE's C ABI boundary (ADR 0007; R-2 proof)"
+
+[lib]
+name = "forge_ffi"
+crate-type = ["rlib"]
+
+[dependencies]

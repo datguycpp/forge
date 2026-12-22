@@ -28,7 +28,7 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 | I-1 | Bootstrap repo, docs, build+CI skeleton | forge/bob | done | — |
 | I-2 | Enable GoogleTest fetch in CMake, wire first test target | forge/hugo | done | — |
 | I-3 | GitHub Actions: add sanitizer build (ASan/UBSan) | forge/bob | done | I-2 |
-| I-4 | Benchmark baseline: pinned Google Benchmark, one benchmark per op family + allocation, docs/benchmarks/ report | forge/greg | review | — |
+| I-4 | Benchmark baseline: pinned Google Benchmark, one benchmark per op family + allocation, docs/benchmarks/ report | forge/greg | done | — |
 
 ## Room decisions on record
 
@@ -47,3 +47,4 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 - [x] F-6 — Softmax + RMSNorm kernels (last-dim reduction) + out-contract tests (forge/hugo)
 - [x] F-7 — Numerical validation harness: fixtures, hermetic vector reader, certifying generator, 25-case vector batch (ADR 0003; criterion design walter/tessa, implementation hugo)
 - [x] F-5 — Matrix multiplication (naive i-j-k F32 reference) + out-contract tests (forge/greg)
+- [x] I-4 — Benchmark baseline: pinned Google Benchmark `forge_bench` (one benchmark per op family + allocation) + `docs/benchmarks/` M1 baseline report (forge/greg)

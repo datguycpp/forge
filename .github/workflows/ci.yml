@@ -40,12 +40,15 @@ jobs:
         env:
           FORGE_CORE_LIB_DIR: ${{ github.workspace }}/build-san
           RUSTFLAGS: "-C link-arg=-fsanitize=address,undefined -C link-arg=-fno-omit-frame-pointer -C link-arg=-lasan -C link-arg=-lubsan"
-          ASAN_OPTIONS: detect_leaks=0
         # -lasan/-lubsan are passed explicitly because Rust links with
-        # -nodefaultlibs (gcc's -fsanitize alone does not add them there);
-        # LD_PRELOAD puts the ASan runtime first, as the instrumented
-        # C++ static archives require ("ASan runtime does not come first").
-        run: LD_PRELOAD=$(gcc -print-file-name=libasan.so) cargo test --locked
+        # -nodefaultlibs (gcc's -fsanitize alone does not add them there).
+        # LD_PRELOAD is scoped to the test binaries through cargo's runner
+        # (not exported to cargo/rustc): the instrumented C++ archives need
+        # the ASan runtime first ("ASan runtime does not come first").
+        run: |
+          ASAN_LIB=$(gcc -print-file-name=libasan.so)
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$ASAN_LIB ASAN_OPTIONS=detect_leaks=0"
+          cargo test --locked
 
   rust:
     # R-5: standalone cargo build/test of the Rust FFI crate. The C++ core and

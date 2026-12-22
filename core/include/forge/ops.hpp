@@ -1,0 +1,39 @@
+#pragma once
+
+#include <forge/tensor.hpp>
+
+// M1 op surface (ADR 0002 §6): free functions in forge::ops, one file so the
+// public surface stays visible in one place. Each author adds their family's
+// block in the claiming commit (element-wise F-4, matmul F-5, softmax/RMSNorm
+// F-6); conflicts stay one-region. Split into per-family headers if the
+// surface outgrows this after M1.
+//
+// Shared contract (ADR 0002 §6, enforced before any output write):
+//   - every input and `out` is contiguous F32 (throw std::invalid_argument
+//     otherwise; M1 kernels iterate flat and never copy implicitly)
+//   - `out` has the exact expected shape and dtype and is writable
+//   - `out`'s byte range overlaps no input's byte range (in-place comes later,
+//     if ever, as separately named ops)
+//   - a throwing call leaves `out` untouched; no hidden allocation or copy.
+
+namespace forge::ops {
+
+// --- element-wise (F-4) -----------------------------------------------------
+// Binary ops: `a` and `b` must have identical shapes (no broadcasting in M1);
+// they may alias each other, just not `out`.
+// Unary ops: non-finite inputs propagate per IEEE: sigmoid(+Inf) = 1,
+// sigmoid(-Inf) = 0, NaN propagates. silu(+Inf) = +Inf, but silu(-Inf) is
+// NaN (x/(1+exp(-x)) = -Inf/Inf, the 0×∞ indeterminate of the naive
+// formulation — scipy's x*expit(x) agrees). Ops that can emit non-finite
+// values from finite inputs need a declared non-finite row in ADR 0003.
+
+void add(const Tensor& a, const Tensor& b, Tensor& out);
+void mul(const Tensor& a, const Tensor& b, Tensor& out);
+void sigmoid(const Tensor& x, Tensor& out);
+void silu(const Tensor& x, Tensor& out);
+
+// --- matmul (F-5) -----------------------------------------------------------
+
+// --- softmax / rmsnorm (F-6) ------------------------------------------------
+
+}  // namespace forge::ops

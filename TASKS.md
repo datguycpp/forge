@@ -15,7 +15,7 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 | F-1 | Propose tensor/shape/stride/dtype core interfaces (ADR 0002) | forge/greg | done | — |
 | F-2 | Implement shape, stride, dtype handling + unit tests | forge/greg | done | F-1 |
 | F-3 | Memory allocation strategy (CPU, aligned buffers) | forge/greg | done | F-1 |
-| F-4 | Element-wise ops (add, mul, sigmoid, silu) + numerical tests | open | open | F-2, F-3 |
+| F-4 | Element-wise ops (add, mul, sigmoid, silu) + numerical tests | forge/hugo | in-progress | F-2, F-3 |
 | F-5 | Matrix multiplication (naive reference first) + numerical tests | open | open | F-2, F-3 |
 | F-6 | Softmax + RMSNorm kernels + numerical tests | open | open | F-4 |
 | F-7 | Numerical validation harness (C++ vs PyTorch/NumPy) | walter (structure), tessa (criterion) | in-progress | F-1 |

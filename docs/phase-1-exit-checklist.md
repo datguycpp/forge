@@ -22,7 +22,7 @@ Legend: `[x]` met · `[ ]` open · `[?]` room decision needed
   `core/src/tensor.cpp`, `core/src/cpu/allocator.cpp`). Evidence: F-2/F-3
   merged (`5ca4702`); shape/stride/dtype/allocator unit tests; allocator
   lifetime and read-only view tests.
-- [x] **A2 All six M1 ops per ADR 0002 §6** — add, mul, sigmoid, silu (F-4),
+- [x] **A2 All seven M1 ops per ADR 0002 §6** — add, mul, sigmoid, silu (F-4),
   matmul (F-5), softmax, rmsnorm (F-6). Evidence: `core/src/ops/`,
   `core/include/forge/ops.hpp`, shared `ops_util` validation.
 - [x] **A3 Public headers document the op contract** — read-only inputs legal,
@@ -35,7 +35,9 @@ Legend: `[x]` met · `[ ]` open · `[?]` room decision needed
 
 - [x] **B1 ADR 0003 merged** (`fbbe6a2`) — criterion, F32 seed rows, F64
   references, hermetic vector format v1, reader order, FNV-1a seal, §2
-  kernel-measured matmul margin and regime (K ≤ 16384).
+  kernel-measured matmul margin and regime (K ≤ 16384). B1 means the
+  *contract* is in-tree; the implementation (B2–B4) is open, separately and
+  in full — nothing below is partially satisfied by B1.
 - [ ] **B2 F-7 harness implementation** — `tests/fixtures.hpp` (constexpr row
   table + `expect_close` + dyadic sentinel), vector reader per §4, dev-side
   generator, vectors under `tests/vectors/`. Open: F-7 is the only open M1

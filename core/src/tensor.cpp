@@ -51,28 +51,6 @@ class Storage {
   bool read_only_;
 };
 
-namespace {
-
-// Elements needed to address every valid index of a strided tensor: the
-// largest offset + 1. `strides` must be non-negative. Throws
-// std::overflow_error if the span does not fit in Dim.
-Dim required_elements(const std::vector<Dim>& sizes,
-                      const std::vector<Dim>& strides) {
-  if (numel(sizes) == 0) return 0;
-  constexpr Dim kMax = std::numeric_limits<Dim>::max();
-  Dim span = 1;
-  for (std::size_t i = 0; i < sizes.size(); ++i) {
-    const Dim extent = sizes[i] - 1;
-    if (strides[i] != 0 && extent > (kMax - span) / strides[i]) {
-      throw std::overflow_error("Tensor::view: strided span overflows Dim");
-    }
-    span += extent * strides[i];
-  }
-  return span;
-}
-
-}  // namespace
-
 Tensor::Tensor(std::shared_ptr<Storage> storage, std::size_t byte_offset,
                DType dtype, std::vector<Dim> sizes, std::vector<Dim> strides)
     : storage_(std::move(storage)),
@@ -120,18 +98,9 @@ Tensor Tensor::make_view(void* data, std::vector<Dim> sizes, DType dtype,
   if (strides.empty()) {
     strides = row_major_strides(sizes);
   } else {
-    if (strides.size() != sizes.size()) {
-      throw std::invalid_argument(
-          "Tensor::view: strides rank does not match sizes rank");
-    }
-    for (const Dim s : strides) {
-      if (s < 0) {
-        throw std::invalid_argument(
-            "Tensor::view: negative strides are not supported");
-      }
-    }
-    (void)required_elements(sizes, strides);  // overflow check only; the
-                                              // caller's buffer size is unknown
+    // Rank, negative-stride and overflow checks only: the caller's buffer
+    // size is unknown, so the span cannot be checked against it.
+    (void)required_elements(sizes, strides);
   }
   auto storage = std::make_shared<Storage>(data, device, read_only);
   return Tensor(std::move(storage), 0, dtype, std::move(sizes),

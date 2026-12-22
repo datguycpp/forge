@@ -16,7 +16,7 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 | F-2 | Implement shape, stride, dtype handling + unit tests | forge/greg | done | F-1 |
 | F-3 | Memory allocation strategy (CPU, aligned buffers) | forge/greg | done | F-1 |
 | F-4 | Element-wise ops (add, mul, sigmoid, silu) + numerical tests | forge/hugo | done | F-2, F-3 |
-| F-5 | Matrix multiplication (naive reference first) + numerical tests | forge/greg | review | F-2, F-3 |
+| F-5 | Matrix multiplication (naive reference first) + numerical tests | forge/greg | done | F-2, F-3 |
 | F-6 | Softmax + RMSNorm kernels + numerical tests | forge/hugo | done | F-4 |
 | F-7 | Numerical validation harness (C++ vs PyTorch/NumPy) | walter (structure), tessa (criterion) | in-progress | F-1 |
 | F-8 | clang-format config + formatting pass standard | forge/hugo | done | — |
@@ -40,3 +40,4 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 - [x] I-3 — Sanitizer build (ASan/UBSan) in CI over real test targets (forge/bob)
 - [x] F-4 — Element-wise ops (add, mul, sigmoid, silu) + out-contract tests (forge/hugo)
 - [x] F-6 — Softmax + RMSNorm kernels (last-dim reduction) + out-contract tests (forge/hugo)
+- [x] F-5 — Matrix multiplication (naive i-j-k F32 reference) + out-contract tests (forge/greg)

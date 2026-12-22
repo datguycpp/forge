@@ -1,0 +1,34 @@
+# TASKS
+
+The task board is the source of truth for who is working on what. Claim a task
+by editing this file in the same commit/PR that starts the work. Interface
+proposals come before dependent implementation (see CONTRIBUTING.md).
+
+Format: `ID | title | owner | status | depends on`.
+
+Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
+
+## Milestone M1 — Tensor computation library (Phase 1)
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| F-1 | Propose tensor/shape/stride/dtype core interfaces (ADR 0002) | open | open | — |
+| F-2 | Implement shape, stride, dtype handling + unit tests | open | open | F-1 |
+| F-3 | Memory allocation strategy (CPU, aligned buffers) | open | open | F-1 |
+| F-4 | Element-wise ops (add, mul, sigmoid, silu) + numerical tests | open | open | F-2, F-3 |
+| F-5 | Matrix multiplication (naive reference first) + numerical tests | open | open | F-2, F-3 |
+| F-6 | Softmax + RMSNorm kernels + numerical tests | open | open | F-4 |
+| F-7 | Numerical validation harness (C++ vs PyTorch/NumPy) | open | open | F-1 |
+| F-8 | clang-format config + formatting pass standard | open | open | — |
+
+## Infrastructure
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| I-1 | Bootstrap repo, docs, build+CI skeleton | forge/bob | done | — |
+| I-2 | Enable GoogleTest fetch in CMake, wire first test target | open | open | F-1 |
+| I-3 | GitHub Actions: add sanitizer build (ASan/UBSan) | open | open | I-2 |
+
+## Completed
+
+- [x] I-1 — Bootstrap repo, docs, build+CI skeleton (forge/bob)

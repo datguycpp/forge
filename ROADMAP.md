@@ -1,0 +1,81 @@
+# ROADMAP
+
+Direction, not a schedule. A milestone is complete only when its exit criteria
+are verified by tests or measurements — never merely because code was written.
+
+## Phase 1: Foundations — IN PROGRESS
+
+Build a reliable tensor computation library.
+
+- [x] Repository established, docs scaffolded, build/CI skeleton
+- [ ] Tensor abstraction: shape, stride, dtype system
+- [ ] Memory allocation strategy
+- [ ] Basic tensor operations (element-wise, softmax, RMSNorm primitives)
+- [ ] Matrix multiplication
+- [ ] Numerical validation harness (C++ results vs PyTorch reference)
+- [ ] Automated tests in CI
+
+**Exit criteria:** A reliable tensor computation library with numerical tests
+against trusted references, running in CI.
+
+## Phase 2: Transformer implementation — PLANNED
+
+Embeddings, RMSNorm, RoPE, attention, SwiGLU, transformer blocks. Validated
+forward pass with intermediate outputs checked against reference.
+
+**Exit criteria:** A working decoder-only transformer with validated
+intermediate outputs.
+
+## Phase 3: Pretrained model support — PLANNED
+
+Config parsing, Safetensors loading, tokenizer integration, weight mapping.
+Initial target: **Qwen2.5-0.5B-Instruct**. Validate against a trusted
+reference implementation.
+
+**Exit criteria:** Load and execute a real pretrained model.
+
+## Phase 4: Text generation — PLANNED
+
+Autoregressive decoding, greedy/temperature/top-k/top-p sampling, EOS
+handling, chat templates, local CLI.
+
+**Exit criteria:** Generate text from a pretrained model using only FORGE.
+
+## Phase 5: Runtime optimization — PLANNED
+
+KV caching, prefill/decode separation, memory optimization, reusable buffers.
+
+**Exit criteria:** Correct cached inference with measured improvements.
+
+## Phase 6: Hardware acceleration — PLANNED
+
+CPU optimization (SIMD, Accelerate), Metal compute kernels, GPU memory
+management, backend dispatch.
+
+**Exit criteria:** Correct inference using the Apple GPU.
+
+## Phase 7: Quantization — PLANNED
+
+FP16/BF16, INT8, INT4, quantized matmul, accuracy/performance comparisons.
+
+**Exit criteria:** Quantized models with measured memory and quality trade-offs.
+
+## Phase 8: Inference serving — PLANNED
+
+HTTP server, OpenAI-compatible API, streaming, multiple sessions, cancellation.
+
+**Exit criteria:** Other applications can use FORGE as a local inference service.
+
+## Phase 9: Advanced inference — RESEARCH
+
+Continuous batching, paged KV cache, FlashAttention-style algorithms,
+speculative decoding, operator fusion, graph optimization.
+
+**Exit criteria:** Demonstrable, measured improvements over earlier FORGE.
+
+## Phase 10: Distributed inference — RESEARCH
+
+Tensor parallelism, model partitioning, multi-device execution. Explicitly
+non-goal until single-device execution works end to end.
+
+**Exit criteria:** Inference across multiple devices.

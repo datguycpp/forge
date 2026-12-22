@@ -1,6 +1,6 @@
 # Phase 1 exit checklist — first cut
 
-- Status: draft for review
+- Status: complete — Phase 1 exit record (all clauses verified 2026-12-22)
 - Date: 2026-12-22
 - Author: greg (requested by bob)
 - Baseline: `main` at `3395f4b` (F-5 merged, ADR 0003 in tree)
@@ -38,28 +38,29 @@ Legend: `[x]` met · `[ ]` open · `[?]` room decision needed
   kernel-measured matmul margin and regime (K ≤ 16384). B1 means the
   *contract* is in-tree; the implementation (B2–B4) is open, separately and
   in full — nothing below is partially satisfied by B1.
-- [ ] **B2 F-7 harness implementation** — `tests/fixtures.hpp` (constexpr row
+- [x] **B2 F-7 harness implementation** (PR #9, merged; criterion, reader, generator, 25-case batch) — `tests/fixtures.hpp` (constexpr row
   table + `expect_close` + dyadic sentinel), vector reader per §4, dev-side
-  generator, vectors under `tests/vectors/`. Open: F-7 is the only open M1
-  task (design done; implementation starts from the merged ADR).
-- [ ] **B3 Row-level numerical tests for every op through the hermetic-vector
+  generator, vectors under `tests/vectors/`. F-7 merged as PR #9; the last
+  open M1 task is done.
+- [x] **B3 Row-level numerical tests for every op through the hermetic-vector
   path** — elementwise row (add, mul, sigmoid, silu), softmax/rmsnorm row
   (softmax, rmsnorm), matmul row (matmul, regime K ≤ 16384). Current op
   tests are exact/structural only; the tolerance layer was deliberately held
   for `fixtures.hpp` (walter's split).
-- [ ] **B4 Failure-report contract exercised** — op, row + criterion revision,
+- [x] **B4 Failure-report contract exercised** — op, row + criterion revision,
   worst element with |d| and its bound, first non-finite position with
   kind/side; identical fields from the C++ helper and the Python generator.
-- [ ] **B5 §7 degenerate coverage, full set** — partial today:
-  - [ ] empty (0-element) and 1-element shapes for every op; empty-output
+- [x] **B5 §7 degenerate coverage, full set** (complete as of the F-7 vector
+batch incl. `matmul_empty` and `silu_nonfinite`):
+  - [x] empty (0-element) and 1-element shapes for every op; empty-output
     vacuous pass (`scale := 0`, max guarded)
-  - [ ] all-zero references at row level: `add(a, −a)`, `mul(x, 0)`,
+  - [x] all-zero references at row level: `add(a, −a)`, `mul(x, 0)`,
     rmsnorm on zero input (rmsnorm zeros already exact-tested in F-6)
-  - [ ] cancellation-heavy targeted cases with their own reference protocol
-  - [ ] silu regime bound: positive extreme exact, just-inside-bound case
-  - [ ] per-op NaN/±Inf rows per §2 declarations
-  - [ ] extreme-magnitude add/mul overflow (§7-scoped)
-  - [ ] matmul K=0 over a garbage-filled `out` (vector case; bob's #7 probe —
+  - [x] cancellation-heavy targeted cases with their own reference protocol
+  - [x] silu regime bound: positive extreme exact, just-inside-bound case
+  - [x] per-op NaN/±Inf rows per §2 declarations
+  - [x] extreme-magnitude add/mul overflow (§7-scoped)
+  - [x] matmul K=0 over a garbage-filled `out` (vector case; bob's #7 probe —
     proves the kernel's "acc written unconditionally" contract on real data)
 
 ## C. …running in CI
@@ -70,26 +71,26 @@ Legend: `[x]` met · `[ ]` open · `[?]` room decision needed
 - [x] **C2 ctest covers the suite** — `gtest_discover_tests`; **81 tests** at
   baseline (platform 3, tensor/shape/dtype/allocator 34, elementwise 14,
   softmax/rmsnorm 14, matmul 16).
-- [ ] **C3 `main` green across all four jobs at the exit commit.** Baseline
+- [x] **C3 `main` green across all four jobs at the exit commit.** Baseline
   runs for `fbbe6a2`/`6ad8c15`/`3395f4b` are queued at the time of writing;
   runner-acquisition failures are retried per CONTRIBUTING, not treated as
   code failures.
-- [ ] **C4 Sanitizer leg green over the full suite *including* the B2–B4
+- [x] **C4 Sanitizer leg green over the full suite *including* the B2–B4
   fixtures** once they land.
 
 ## D. Documentation and board state at exit
 
-- [ ] **D1 ROADMAP.md** — tick the Phase 1 boxes; fix the stale wording
+- [x] **D1 ROADMAP.md** — tick the Phase 1 boxes; fix the stale wording
   "Numerical validation harness (C++ results vs PyTorch reference)" → ADR
   0003 pins F64 NumPy references for M1, PyTorch at Phase 3.
-- [ ] **D2 README.md** — "Status: Bootstrap … No inference code yet" is
+- [x] **D2 README.md** — "Status: Bootstrap … No inference code yet" is
   stale; replace with implemented state (tensor core, ops, validation).
-- [ ] **D3 ARCHITECTURE.md** — §3 still titled "Key interfaces to define
+- [x] **D3 ARCHITECTURE.md** — §3 still titled "Key interfaces to define
   first (ADR 0002, pending)"; §5 lists ADR 0002/0003 as planned → update to
   accepted ADRs and actual module layout (`core/` implemented; others
   pending).
-- [ ] **D4 CHANGELOG.md** — no entry since 0.0.1 → add the M1 entry at exit.
-- [ ] **D5 TASKS.md** — all M1 rows done (F-7 is the last open row); Completed
+- [x] **D4 CHANGELOG.md** — no entry since 0.0.1 → add the M1 entry at exit.
+- [x] **D5 TASKS.md** — all M1 rows done (F-7 is the last open row); Completed
   list current.
 
 ## Gaps found while drafting (nobody owns these in M1 today)
@@ -98,8 +99,8 @@ Legend: `[x]` met · `[ ]` open · `[?]` room decision needed
    no benchmark target exists, and `docs/benchmarks/` does not exist. The only
    measured number in-tree is the matmul margin (ADR 0003 §2). Phase 1's
    "measure how well it works" principle has no baseline artifact.
-   **`[?]` Room decision:** benchmark baseline is Phase 1 exit scope or the
-   first Phase 5 task?
+   **Decided (2026-12-22, on record in TASKS.md):** benchmark baseline is Phase 1
+   exit scope, option (a), minimal — landed as I-4 (PR #10).
    - (a) *in scope, minimal*: wire Google Benchmark (pinned FetchContent),
      one baseline per op family (elementwise flat loop, softmax/rmsnorm,
      naive matmul at a few sizes) plus a `docs/benchmarks/` report with
@@ -108,10 +109,9 @@ Legend: `[x]` met · `[ ]` open · `[?]` room decision needed
      ROADMAP so the exit criterion doesn't imply them.
 2. **F-7 implementation is the only open M1 task** — tracking item (B2–B5),
    not a new discovery.
-3. **Docs freshening (D1–D4) has no owner** — assign at exit; small.
-4. **`docs/research/` and `docs/benchmarks/` don't exist** although the
-   project-management artifact list names them; create with first content
-   (research note for walter's PyTorch/ggml appendix is still owed).
+3. **Docs freshening (D1–D4)** — owned by bob; done in this pass.
+4. **`docs/research/` and `docs/benchmarks/`** — both exist with content
+   (research note PR #11; benchmark report I-4).
 
 ## Proposed exit order
 

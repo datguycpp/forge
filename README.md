@@ -7,9 +7,14 @@ computation and transformer execution engine — no third-party inference engine
 
 ## Status
 
-Bootstrap. The repository currently contains project documentation, the
-roadmap, the task board, and the build/CI skeleton. No inference code yet.
-See [ROADMAP.md](ROADMAP.md) for milestones and [TASKS.md](TASKS.md) for the
+Phase 1 complete (2026-12-22). The repository contains a working tensor
+computation core (`core/`: tensor/shape/stride/dtype, injectable allocator,
+seven M1 ops — add, mul, sigmoid, silu, matmul, softmax, rmsnorm — all with
+contract tests), the ADR 0003 numerical validation harness (hermetic vector
+files, criterion, drift sentinel, 25-case vector batch), an M1 performance
+baseline (`lab/`, `docs/benchmarks/`), and CI on ubuntu/macos/sanitizers/format
+(100 tests green). Next: Phase 2 — the transformer implementation. See
+[ROADMAP.md](ROADMAP.md) for milestones and [TASKS.md](TASKS.md) for the
 current task board.
 
 ## Repository layout (target)

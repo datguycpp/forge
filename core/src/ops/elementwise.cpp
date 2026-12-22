@@ -81,4 +81,14 @@ void silu(const Tensor& x, Tensor& out) {
   }
 }
 
+void scale(const Tensor& x, float alpha, Tensor& out) {
+  const UnaryPlan p = plan_unary(x, out, "scale");
+  // One multiply per element (F-11, ADR 0006 §1.2): the attention score
+  // scale folded into q before Q K^T. IEEE: alpha * Inf = +-Inf, 0 * Inf =
+  // NaN, NaN propagates.
+  for (Dim i = 0; i < p.n; ++i) {
+    p.out[i] = alpha * p.x[i];
+  }
+}
+
 }  // namespace forge::ops

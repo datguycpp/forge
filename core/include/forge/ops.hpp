@@ -35,6 +35,14 @@ void sigmoid(const Tensor& x, Tensor& out);
 void silu(const Tensor& x, Tensor& out);
 
 // --- matmul (F-5) -----------------------------------------------------------
+// 2-D only: out[M, N] = a[M, K] @ b[K, N], row-major contiguous F32. Each
+// output element is one ascending-k F32 accumulator (naive i-j-k, no blocking
+// or reordering) — that summation order is the kernel's definition and the
+// order ADR 0003's matmul row covers. K = 0 yields an all-zero out.
+// Non-finite inputs propagate per IEEE (undeclared M1 row; the benign regime
+// bounds the inputs, extreme magnitudes are ADR 0003 §7-scoped).
+
+void matmul(const Tensor& a, const Tensor& b, Tensor& out);
 
 // --- softmax / rmsnorm (F-6) ------------------------------------------------
 // Reduction over the last dimension. softmax subtracts the row max first

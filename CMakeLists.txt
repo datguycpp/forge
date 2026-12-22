@@ -19,6 +19,7 @@ enable_testing()
 add_library(forge_core STATIC
   core/src/tensor.cpp
   core/src/cpu/allocator.cpp
+  core/src/ops/elementwise.cpp
 )
 target_include_directories(forge_core PUBLIC core/include)
 add_library(forge::core ALIAS forge_core)
@@ -44,6 +45,7 @@ if(FORGE_BUILD_TESTS)
   add_executable(forge_core_tests
     tests/core/allocator_test.cpp
     tests/core/dtype_test.cpp
+    tests/core/ops_elementwise_test.cpp
     tests/core/shape_test.cpp
     tests/core/tensor_test.cpp
   )

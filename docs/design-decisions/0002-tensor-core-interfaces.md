@@ -1,6 +1,7 @@
 # ADR 0002 — Tensor core interfaces (tensor, shape/stride, dtype, allocator)
 
-- Status: proposed (draft for team review — resolves task F-1)
+- Status: proposed (rev 2 — review amendments: allocator lifetime, read-only
+  views, aliasing rule, non-finite policy)
 - Date: 2026-12-22
 - Deciders: forge team (drafted by greg; alternatives appendix: walter)
 
@@ -53,8 +54,13 @@ class Tensor {
   static Tensor empty(std::vector<Dim> sizes, DType dtype,
                       Allocator* allocator = nullptr);
 
-  // Non-owning view over caller-managed memory. Caller guarantees lifetime.
+  // Non-owning views over caller-managed memory. Caller guarantees lifetime.
+  // The void* overload yields a writable tensor; the const void* overload
+  // yields a read-only tensor.
   static Tensor view(void* data, std::vector<Dim> sizes, DType dtype,
+                     std::vector<Dim> strides = {},
+                     Device device = Device::CPU);
+  static Tensor view(const void* data, std::vector<Dim> sizes, DType dtype,
                      std::vector<Dim> strides = {},
                      Device device = Device::CPU);
 
@@ -64,23 +70,32 @@ class Tensor {
   std::span<const Dim> strides() const;
   Dim numel() const;
   bool is_contiguous() const;
+  bool is_read_only() const;
 
-  void* data();              // base pointer + byte offset applied
-  const void* data() const;
+  void* data();              // throws std::invalid_argument if read-only
+  const void* data() const;  // base pointer + byte offset applied
 
-  // Copy to a contiguous owning tensor; returns *this (sharing storage) if
-  // already contiguous. Allocates from the default allocator unless one is
-  // passed.
+  // Copy to a contiguous owning (writable) tensor; returns *this (sharing
+  // storage) if already contiguous. Allocates from the default allocator
+  // unless one is passed.
   Tensor contiguous(Allocator* allocator = nullptr) const;
 };
 
 }  // namespace forge
 ```
 
-`Storage` stays opaque to callers: reference-counted, carries the device tag
-and the size in bytes, and destroys through the allocator it was created with
-(see §4). Its header is internal to `core`; `Tensor` exposes everything a
-caller needs.
+`Storage` stays opaque to callers: reference-counted, carries the device tag,
+the read-only flag and the size in bytes, and destroys through the allocator
+it was created with (see §4). Its header is internal to `core`; `Tensor`
+exposes everything a caller needs.
+
+**Read-only tensors.** `Tensor::empty()` and `view(void*)` produce writable
+tensors; `view(const void*)` produces a read-only tensor — the Phase 3
+zero-copy safetensors mmap path, so downstream code never needs a
+`const_cast` or a second tensor type. `is_read_only()` reports the flag;
+`data()` on a read-only tensor throws `std::invalid_argument`, `data() const`
+always works. Ops reject a read-only `out` (§6). `contiguous()` on a read-only
+tensor copies into a writable owning tensor.
 
 ### 2. Shape and stride representation
 
@@ -115,8 +130,9 @@ std::size_t dtype_size(DType dtype);  // bytes per element
 M1 implements fp32 storage and fp32 compute only. F16/BF16/I8/I4 enum values
 and their kernels arrive in Phases 6–7 and are additive. We do not add enum
 values before their implementations exist. Consequently the F-7 validation
-harness only needs an fp32 tolerance row for M1; exact tolerances stay with
-ADR 0003.
+harness only needs fp32 rows for M1; ADR 0003 keys its table by (op, dtype,
+reduction-depth class) and compares in F64, so later dtype rows are additive.
+The tolerances and criterion live in ADR 0003.
 
 ### 4. Allocation and the `Allocator` seam
 
@@ -135,11 +151,20 @@ class Allocator {
 ```
 
 - Every tensor allocation goes through an `Allocator`. The allocator is chosen
-  at creation (`empty(..., allocator)`) and is borrowed for the lifetime of
-  the storage: the storage destructor calls `deallocate` when the last
-  `Tensor` sharing it drops. No global allocator state; the caller may pass a
-  short-lived arena, and Phase 5's runtime memory manager plugs in the same
-  way.
+  at creation (`empty(..., allocator)`) and is **borrowed, not owned**: the
+  caller must keep it alive for longer than every `Storage` it allocated —
+  the last `Tensor` sharing a storage runs its destructor, which calls
+  `deallocate`, so an allocator that dies first is a dangling-pointer bug.
+  This is a documented caller contract, not something core can detect.
+  `default_cpu_allocator()` is a function-local static and trivially satisfies
+  it. Alternative rejected: storage holding a `std::shared_ptr<Allocator>` —
+  an extra control block per allocation, and it still cannot express
+  wholesale arena release.
+- This contract covers per-allocation lifetime only. Phase 5's runtime memory
+  manager may want arena-style wholesale release, which does not route
+  through per-storage `deallocate` at all; that design gets its own Phase 5
+  ADR (and may amend this section) rather than forcing an arena into an
+  `Allocator` implementation now.
 - When `allocator == nullptr`, `Tensor::empty` uses
   `default_cpu_allocator()` (a function-local static `CpuAllocator`; no
   dynamic-initialisation-order problems).
@@ -154,8 +179,9 @@ class Allocator {
 ### 5. Error model and thread-safety
 
 - **Exceptions, not status returns**, in core. `std::invalid_argument` for
-  caller contract violations (shape/dtype/device mismatch, non-contiguous
-  input where unsupported, out-of-bounds view, wrong rank); `std::bad_alloc`
+  caller contract violations (the §6 out contract: shape/dtype/device
+  mismatch, non-contiguous input where unsupported, read-only or aliased
+  `out`; plus out-of-bounds views and wrong rank); `std::bad_alloc`
   for allocation failure. No silent failures, no swallowed exceptions.
 - Validation happens at the op boundary, before any output is written, so a
   throwing call leaves `out` untouched.
@@ -184,11 +210,27 @@ void matmul(const Tensor& a, const Tensor& b, Tensor& out);  // 2-D MxK @ KxN
 }  // namespace forge::ops
 ```
 
-Contract for every op: inputs are `const Tensor&`; all tensors are F32, CPU,
-contiguous, on row-major layout where a layout is expected; shapes follow the
-op's definition; `out` is preallocated with the exact expected shape and
-dtype. Any violation throws `std::invalid_argument`. Callers (tests, later the
-runtime) create `out` with `Tensor::empty(...)` and can pool or reuse it.
+Contract for every op, validated before any output is written:
+
+- **Inputs:** `const Tensor&`, F32, CPU, contiguous, shapes per the op's
+  definition.
+- **Output:** `out` is a writable (non-read-only) F32 contiguous tensor on
+  CPU with exactly the expected shape.
+- **No aliasing (M1):** the byte range of `out` must not overlap any input's
+  byte range. `ops::add(x, x, out)` is a contract violation, not a supported
+  in-place form. Overlap is detected by comparing `[data(), data() + bytes)`
+  ranges, which is cheap for contiguous tensors. (In-place updates, if a
+  later phase wants them, arrive as explicitly named separate ops; this rule
+  is not relaxed.)
+- Any violation throws `std::invalid_argument`.
+
+Callers (tests, later the runtime) create `out` with `Tensor::empty(...)` and
+can pool or reuse it.
+
+**Non-finite values:** each op's definition (F-4..F-6) states its NaN/±Inf
+policy explicitly (e.g. softmax over `-inf` mask entries); "garbage in,
+garbage out" is not a specification. ADR 0003 defines how validation treats
+non-finite reference and output values.
 
 Rationale: an inference engine must not allocate per-op temporaries; explicit
 outputs keep the allocator out of op code and make later buffer reuse trivial.
@@ -241,6 +283,9 @@ each choice costs in later phases)*
   F-7 (validation harness) are unblocked once this is accepted.
 - M1 ops taking contiguous inputs only is a precondition that can be relaxed
   later without breaking callers.
-- Per-op numerical tolerances are deferred to ADR 0003 (F-7).
+- Per-op numerical tolerances and the comparison criterion are deferred to
+  ADR 0003 (F-7), which inherits the §6 out-contract test class:
+  wrong shape, non-contiguous, read-only, aliased out, and
+  throw-leaves-out-unchanged.
 - Platform: no code in M1 assumes a specific OS or CPU; Metal stays behind the
   Phase 6 backend boundary.

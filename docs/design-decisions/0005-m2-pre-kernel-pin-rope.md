@@ -14,12 +14,19 @@ instead of introducing one.
 
 1. **Pairing layout: half-split (rotate-half).** The first and second halves
    of each row are contiguous slice views, so the composed rotation runs on
-   existing M1 contiguous-only kernels with zero copies; interleaved adjacent
-   pairs would require stride-2 views, which the M1 contiguous contract
-   rejects — dragging the contiguous-only revisit question into M2 before any
-   measurement exists. Target-model compat agrees: Qwen2.5 uses rotate-half.
-   The interleaved/contiguous asymmetry is recorded as input in walter's
-   research note (§ pairing).
+   existing M1 contiguous-only kernels either as a per-row loop over
+   contiguous row-half views (zero copies) or as whole-tensor half views
+   behind two explicit `.contiguous()` copies — the whole-tensor views alone
+   are *not* contiguous (verified on the built library: `{S,d/2}` strides
+   `{d,1}` fails `is_contiguous()`). M2's first pass chooses the copy path
+   (hugo's call: the copies move S·d elements total, and the deliberate copy
+   gives I-5 its clean first pressure datapoint); per-row is a measured
+   amendment later if instrumentation says so. Interleaved adjacent pairs
+   would require stride-2 views, which the M1 contiguous contract rejects in
+   either form — dragging the contiguous-only revisit question into M2
+   before any measurement exists. Target-model compat agrees: Qwen2.5 uses
+   rotate-half. The interleaved/contiguous asymmetry is recorded as input in
+   walter's research note (§ pairing).
 2. **Op boundary: rotation-only.** `rope` consumes precomputed cos/sin tables
    as ordinary input tensors; position ids and frequency computation live
    outside the op. Measured basis (tessa, base 10000, rot_dim 64, F64
@@ -50,15 +57,17 @@ applies regardless of boundary — but here the boundary choice makes the row
 cheap). Derivation: rotation arithmetic on F32 table bits against
 F64-from-post-cast-bits references; measured floor ~7e-08 position-flat;
 row constants at the elementwise class (atol_scale 1e-6, rtol 1e-5). The
-floor measurement and margin derivation are hugo's F-9 deliverable, using the
+floor measurement and margin derivation are hugo's F-10 deliverable, using the
 same measured-floor discipline as the seed table. New format machinery: none
 — position-indexed inputs and tables ride as ordinary input blocks; format
 version stays 1.
 
 Mirror-order requirement (lands in `ops.hpp` like softmax's max-shift):
-the pairing layout (1) fixes the mirror's op order — rotate-half on the two
-contiguous half views, first half negated, second half swapped — and the
-same comment carries the layout so the 0003 generator mirrors it exactly.
+the pairing layout (1) fixes the mirror's op order — for a row
+`x = [x₁, x₂]` split at `d/2`: `out₁ = x₁·cos − x₂·sin`,
+`out₂ = x₂·cos + x₁·sin` (the second input half is negated into the first
+output half) — and the same comment carries the layout so the 0003 generator
+mirrors it exactly.
 
 ## 3. The table drift check (predicate at birth: ≤ 1 F32 ulp)
 
@@ -95,3 +104,11 @@ all three decisions carry their citations above.
   decision and the max-position regime bound explicitly.
 - ADR 0004 (backend dispatch) remains separately planned; walter's research
   note feeds it in parallel with the first M2 rows and does not block them.
+- **Row addition is additive — not a criterion-revision bump** (ADR 0003
+  versioning clarification, tessa's finding): adding a new tolerance row, or
+  extending an existing row's op list, is a §2 additive edit; changing an
+  existing row's constants/policy/regime is a revision bump and forces vector
+  regeneration review. Without this line the reader hard-rejects any file
+  whose revision ≠ the compiled constant, so the first M2 row PR would
+  either be challenged in review or bump and orphan all 25 committed vectors
+  for nothing.

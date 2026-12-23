@@ -27,6 +27,15 @@ add_library(forge_core STATIC
 target_include_directories(forge_core PUBLIC core/include)
 add_library(forge::core ALIAS forge_core)
 
+# --- Models layer (F-11, ADR 0006 §1.6) --------------------------------------
+# Architecture-level helpers composed from core ops (causal attention pin).
+add_library(forge_models STATIC
+  models/src/attention.cpp
+)
+target_include_directories(forge_models PUBLIC models/include)
+target_link_libraries(forge_models PUBLIC forge::core)
+add_library(forge::models ALIAS forge_models)
+
 # --- FFI boundary (R-2 proof, ADR 0007) ---------------------------------------
 # The C ABI translation layer. Static, links the core, consumed by the Rust
 # crate in ffi/rust/forge-ffi (cargo-side linkage via FORGE_CORE_LIB_DIR, see
@@ -70,6 +79,12 @@ if(FORGE_BUILD_TESTS)
   target_compile_definitions(forge_core_tests
     PRIVATE FORGE_VECTORS_DIR="${CMAKE_SOURCE_DIR}/tests/vectors")
   gtest_discover_tests(forge_core_tests)
+
+  # --- Models tests (F-11)
+  add_executable(forge_models_tests tests/models/attention_test.cpp)
+  target_link_libraries(forge_models_tests PRIVATE forge::models GTest::gtest_main)
+  target_include_directories(forge_models_tests PRIVATE tests)
+  gtest_discover_tests(forge_models_tests)
 endif()
 
 # --- Benchmarks (I-4) --------------------------------------------------------

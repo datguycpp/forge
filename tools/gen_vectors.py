@@ -47,6 +47,7 @@ ROWS = {
     "matmul": dict(atol_scale=2e-5, rtol=1e-5, policy="undeclared"),
     "mask_stage": dict(atol_scale=1e-6, rtol=1e-5, policy="declared"),
     "masked_softmax": dict(atol_scale=4e-6, rtol=1e-5, policy="declared"),
+    "swiglu": dict(atol_scale=1e-6, rtol=1e-5, policy="declared"),
 }
 
 # Kernel op-order notes the mirrors must honour (ops.hpp, in-tree):
@@ -138,6 +139,14 @@ def ref_scale(x, alpha):
 
 def m32_scale(x, alpha):
     return x * alpha
+
+
+def ref_swiglu(gate, up):
+    return ref_silu(gate) * up
+
+
+def m32_swiglu(gate, up):
+    return m32_silu(gate) * up
 
 
 NEG_INF = np.float32(-np.inf)
@@ -514,6 +523,43 @@ case("attention_pipeline_small", "attention_pipeline", "matmul", 133, 2,
      _build_attention_pipeline)
 
 
+def _build_swiglu_small(rng):
+    return dict(inputs=[("gate", drawn(rng, (4,))),
+                        ("up", drawn(rng, (4,)))],
+                refs=[("out", None)])
+
+
+case("swiglu_small", "swiglu", "swiglu", 134, 0, _build_swiglu_small)
+case("swiglu_regime_edge", "swiglu", "swiglu", 0, 0,
+     lambda rng: dict(
+         inputs=[("gate", np.array([-88.0, -87.5, 100.0, 50.0, 0.0, -1.0],
+                                   np.float32)),
+                 ("up", np.array([1.0, -2.0, 0.5, 2.0, 3.0, -1.0],
+                                 np.float32))],
+         refs=[("out", None)]))  # inside -gate < 88.72 + exact extremes
+
+
+def _build_swiglu_all_zero(rng):
+    # Zero-budget witnesses: gate=0 -> sign-of-up (+0, -0); up=0 ->
+    # sign-of-silu(gate) (+0, -0); all-zero pairs -> exact +0.
+    return dict(inputs=[("gate", np.array([0.0, 0.0, 2.0, -2.0], np.float32)),
+                        ("up", np.array([0.0, -0.0, 0.0, 0.0], np.float32))],
+                refs=[("out", None)])
+
+
+case("swiglu_all_zero", "swiglu", "swiglu", 135, 0, _build_swiglu_all_zero)
+case("swiglu_nonfinite", "swiglu", "swiglu", 0, 0,
+     lambda rng: dict(
+         inputs=[("gate", np.array([np.inf, np.inf, np.inf, -np.inf, np.nan,
+                                    1.0], np.float32)),
+                 ("up", np.array([2.0, -2.0, 0.0, 1.0, 1.0, 2.0],
+                                 np.float32))],
+         refs=[("out", None)]))
+# Declared-row identity path end-to-end: +Inf with up>0 -> +Inf, with up<0 ->
+# -Inf, with up=0 -> NaN (the indeterminate beyond silu's set); -Inf / NaN
+# gate -> NaN; the finite pair compares by value.
+
+
 REFS = {
     "add": lambda ins: ref_add(ins["a"], ins["b"]),
     "mul": lambda ins: ref_mul(ins["a"], ins["b"]),
@@ -523,6 +569,7 @@ REFS = {
     "rmsnorm": lambda ins: ref_rmsnorm(ins["x"],
                                        np.float64(ins["eps"].item())),
     "matmul": lambda ins: ref_matmul(ins["a"], ins["b"]),
+    "swiglu": lambda ins: ref_swiglu(ins["gate"], ins["up"]),
 }
 
 MIRRORS = {
@@ -533,6 +580,7 @@ MIRRORS = {
     "softmax": lambda ins: m32_softmax(ins["x"]),
     "rmsnorm": lambda ins: m32_rmsnorm(ins["x"], np.float32(ins["eps"].item())),
     "matmul": lambda ins: m32_matmul(ins["a"], ins["b"]),
+    "swiglu": lambda ins: m32_swiglu(ins["gate"], ins["up"]),
 }
 
 
@@ -594,6 +642,15 @@ def generate(spec):
         finite = np.isfinite(x64)
         assert np.all(-x64[finite] < 88.72), (
             "silu case violates its regime bound -x < 88.72")
+
+    # swiglu inherits the silu regime bound through its silu stage: value
+    # comparison only while -gate < 88.72 for finite gates; declared
+    # non-finite elements are exempt (identity comparison).
+    if spec["op"] == "swiglu" and ins["gate"].size:
+        g64 = ins["gate"].astype(np.float64)
+        finite = np.isfinite(g64)
+        assert np.all(-g64[finite] < 88.72), (
+            "swiglu case violates its regime bound -gate < 88.72")
 
     # §4 reference protocol: F64 references computed from the POST-CAST F32
     # input bits — ref = op(x32.astype(f64)), never the pre-cast draws and

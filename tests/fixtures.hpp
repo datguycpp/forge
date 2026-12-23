@@ -70,6 +70,13 @@ inline constexpr ToleranceRow kToleranceRows[] = {
     {"masked_softmax", 4e-6, 1e-5, ReductionClass::Shallow,
      NonFinitePolicy::Declared,
      "additive -Inf causal masks; no fully-masked rows in pipeline cases"},
+    // swiglu (F-12): own row, elementwise constants. Declared enumeration
+    // differs from silu's: +Inf gate with up=0 or up=NaN is NaN (+Inf*0
+    // indeterminate); +Inf gate with up>0 is +Inf, up<0 is -Inf; -Inf or
+    // NaN gate is NaN. Benign floor 1.02e-07 (~10x at 1e-6); regime-edge
+    // 3.74e-08; silu's -88.72 bound inherits through the silu stage.
+    {"swiglu", 1e-6, 1e-5, ReductionClass::None, NonFinitePolicy::Declared,
+     "benign N(0,1) inputs; value comparison only while -gate < 88.72"},
 };
 
 // Unknown row tuple is a hard error (ADR 0003 §4 reader step 1/5).

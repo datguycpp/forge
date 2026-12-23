@@ -91,4 +91,14 @@ void scale(const Tensor& x, float alpha, Tensor& out) {
   }
 }
 
+void swiglu(const Tensor& gate, const Tensor& up, Tensor& out) {
+  const BinaryPlan p = plan_binary(gate, up, out, "swiglu");
+  // silu(gate) * up in one pass (F-12). The +Inf*0 indeterminate gives NaN
+  // per IEEE — declared in ops.hpp and the ADR 0003 swiglu row, not
+  // special-cased.
+  for (Dim i = 0; i < p.n; ++i) {
+    p.out[i] = (p.a[i] / (1.0f + std::exp(-p.a[i]))) * p.b[i];
+  }
+}
+
 }  // namespace forge::ops

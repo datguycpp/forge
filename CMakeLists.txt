@@ -68,6 +68,7 @@ if(FORGE_BUILD_TESTS)
     tests/core/fixtures_test.cpp
     tests/core/ops_elementwise_test.cpp
     tests/core/ops_scale_test.cpp
+    tests/core/ops_swiglu_test.cpp
     tests/core/ops_matmul_test.cpp
     tests/core/ops_softmax_rmsnorm_test.cpp
     tests/core/shape_test.cpp

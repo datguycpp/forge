@@ -46,6 +46,16 @@ void silu(const Tensor& x, Tensor& out);
 // IEEE.
 void scale(const Tensor& x, float alpha, Tensor& out);
 
+// swiglu (F-12): out[i] = silu(gate[i]) * up[i], one pass. Mirror order is
+// silu-then-multiply (multiplication is commutative-exact in IEEE; the only
+// order that matters is inside the silu stage, already pinned). Own ADR 0003
+// row (declared): gate=+Inf -> +Inf (up>0), -Inf (up<0), NaN (up=0 or
+// up=NaN; the +Inf*0 indeterminate beyond silu's set); gate=-Inf -> NaN;
+// gate=NaN -> NaN. Value comparison is regime-bound through the silu stage
+// (-gate < 88.72 for finite gates). Exact witnesses: gate=0 -> sign-of-up
+// +-0; up=0 -> sign-of-silu(gate) +-0; all-zero -> exact +0.
+void swiglu(const Tensor& gate, const Tensor& up, Tensor& out);
+
 // --- matmul (F-5) -----------------------------------------------------------
 // 2-D only: out[M, N] = a[M, K] @ b[K, N], row-major contiguous F32. Each
 // output element is one ascending-k F32 accumulator (naive i-j-k, no blocking

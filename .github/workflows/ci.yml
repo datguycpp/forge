@@ -127,10 +127,18 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          run_conclusion=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" --jq .conclusion)
-          echo "run conclusion: ${run_conclusion} (attempt ${RUN_ATTEMPT})"
-          if [ "${run_conclusion}" != "failure" ]; then
-            echo "not a failed run (success = nothing to retry; cancelled = a human stopped it) — no rerun"
+          # Guard 1 — run STATUS, not conclusion. The retry job executes
+          # while the run it belongs to is still in progress (it IS the
+          # last job of the run), so .conclusion is structurally null at
+          # decision time — take 3's conclusion guard failed-open on the
+          # live firing (run 51240493755: `run conclusion: ` empty).
+          # Status at decision time: `in_progress` on the normal path;
+          # `cancelled` when a human stopped the run (never rerun that);
+          # empty result fails safe (no rerun).
+          run_status=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" --jq .status)
+          echo "run status: ${run_status} (attempt ${RUN_ATTEMPT})"
+          if [ -z "${run_status}" ] || [ "${run_status}" = "cancelled" ]; then
+            echo "run status is empty or cancelled — no rerun"
             exit 0
           fi
           macos_job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs" \

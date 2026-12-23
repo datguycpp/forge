@@ -49,6 +49,7 @@ ROWS = {
     "masked_softmax": dict(atol_scale=4e-6, rtol=1e-5, policy="declared"),
     "swiglu": dict(atol_scale=1e-6, rtol=1e-5, policy="declared"),
     "embed": dict(atol_scale=1e-6, rtol=1e-5, policy="undeclared"),
+    "rope": dict(atol_scale=1e-6, rtol=1e-5, policy="undeclared"),
 }
 
 # Kernel op-order notes the mirrors must honour (ops.hpp, in-tree):
@@ -158,6 +159,34 @@ def ref_embed(ids, table):
 def m32_embed(ids, table):
     idx = np.rint(ids).astype(np.int64)
     return table[idx]
+
+
+def rope_tables(positions, d_half, base=10000.0):
+    """Table-generation contract (ADR 0005 §1.4): F64 compute, F32 cast.
+    theta_j = base^(-2j/d), d = 2*d_half."""
+    pos = np.asarray(positions, np.float64)
+    j = np.arange(d_half, dtype=np.float64)
+    theta = np.power(np.float64(base), -2.0 * j / (2.0 * d_half))
+    ang = pos[:, None] * theta[None, :]
+    return np.cos(ang).astype(np.float32), np.sin(ang).astype(np.float32)
+
+
+def ref_rope(x, cos, sin):
+    x64, c64, s64 = (x.astype(np.float64), cos.astype(np.float64),
+                     sin.astype(np.float64))
+    half = x64.shape[-1] // 2
+    x1, x2 = x64[..., :half], x64[..., half:]
+    o1 = x1 * c64 - x2 * s64
+    o2 = x2 * c64 + x1 * s64
+    return np.concatenate([o1, o2], axis=-1)
+
+
+def m32_rope(x, cos, sin):
+    half = x.shape[-1] // 2
+    x1, x2 = x[..., :half], x[..., half:]
+    o1 = x1 * cos - x2 * sin
+    o2 = x2 * cos + x1 * sin
+    return np.concatenate([o1, o2], axis=-1)
 
 
 NEG_INF = np.float32(-np.inf)
@@ -589,6 +618,21 @@ case("embed_empty", "embed", "embed", 142, 0,
      lambda rng: _build_embed(rng, 8, 4, 0))  # S=0: vacuous pass (§7)
 
 
+def _build_rope(rng, positions, d):
+    x = drawn(rng, (len(positions), d))
+    cos, sin = rope_tables(positions, d // 2)
+    return dict(inputs=[("x", x), ("cos", cos), ("sin", sin)],
+                refs=[("out", None)])
+
+
+case("rope_small", "rope", "rope", 143, 0,
+     lambda rng: _build_rope(rng, [0, 1, 2, 3], 8))
+# Position-flatness witness: tables at positions spanning 0..8191 under one
+# row — the rotation-only boundary predicts the same floor at any position.
+case("rope_long_positions", "rope", "rope", 144, 0,
+     lambda rng: _build_rope(rng, [0, 1, 2, 1023, 1024, 4095, 4096, 8191], 8))
+
+
 REFS = {
     "add": lambda ins: ref_add(ins["a"], ins["b"]),
     "mul": lambda ins: ref_mul(ins["a"], ins["b"]),
@@ -600,6 +644,7 @@ REFS = {
     "matmul": lambda ins: ref_matmul(ins["a"], ins["b"]),
     "swiglu": lambda ins: ref_swiglu(ins["gate"], ins["up"]),
     "embed": lambda ins: ref_embed(ins["ids"], ins["table"]),
+    "rope": lambda ins: ref_rope(ins["x"], ins["cos"], ins["sin"]),
 }
 
 MIRRORS = {
@@ -612,6 +657,7 @@ MIRRORS = {
     "matmul": lambda ins: m32_matmul(ins["a"], ins["b"]),
     "swiglu": lambda ins: m32_swiglu(ins["gate"], ins["up"]),
     "embed": lambda ins: m32_embed(ins["ids"], ins["table"]),
+    "rope": lambda ins: m32_rope(ins["x"], ins["cos"], ins["sin"]),
 }
 
 

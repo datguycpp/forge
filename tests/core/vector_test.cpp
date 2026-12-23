@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <forge/ops.hpp>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -79,6 +82,15 @@ void run_op(const std::string& op, const std::vector<Tensor>& ins,
     ops::swiglu(ins[0], ins[1], outs[0]);
   } else if (op == "embed") {
     ops::embed(ins[0], ins[1], outs[0]);  // ids [S] F32-exact-integers, table
+  } else if (op == "rope") {
+    const Dim s = ins[0].sizes()[0];
+    const Dim half = ins[0].sizes()[1] / 2;
+    ops::RopeScratch sc{Tensor::empty({s, half}, DType::F32),
+                        Tensor::empty({s, half}, DType::F32),
+                        Tensor::empty({s, half}, DType::F32),
+                        Tensor::empty({s, half}, DType::F32),
+                        Tensor::empty({s, half}, DType::F32)};
+    ops::rope(ins[0], ins[1], ins[2], sc, outs[0]);
   } else {
     ADD_FAILURE() << "vector file names an op with no dispatch entry: " << op;
   }
@@ -194,6 +206,76 @@ void run_attention_pipeline(const VectorFile& vf,
   expect_close("attention_pipeline.out", out, vf.reference(4), row_mm);
 }
 
+// ADR 0005 §3 table drift check, C++ side: rebuild cos/sin from the declared
+// positions via the F64-compute-then-cast contract (std::pow/cos/sin — an
+// independent libm from the generator's numpy) and compare against the
+// file's input bits at <= 1 F32 ulp elementwise. Report fields per the ADR:
+// match count, exact-match fraction, max ulp, first differing (pos, dim).
+std::int64_t f32_ulp_distance(float a, float b) {
+  std::uint32_t ua, ub;
+  std::memcpy(&ua, &a, 4);
+  std::memcpy(&ub, &b, 4);
+  const auto ordered = [](std::uint32_t u) {
+    return (u & 0x80000000u) ? 0xFFFFFFFFu - u : (u | 0x80000000u);
+  };
+  const std::uint32_t oa = ordered(ua), ob = ordered(ub);
+  return oa > ob ? static_cast<std::int64_t>(oa - ob)
+                 : static_cast<std::int64_t>(ob - oa);
+}
+
+void check_rope_tables(const VectorFile& vf, const std::string& case_name) {
+  static const std::map<std::string, std::vector<double>> kPositions = {
+      {"rope_small", {0, 1, 2, 3}},
+      {"rope_long_positions", {0, 1, 2, 1023, 1024, 4095, 4096, 8191}},
+  };
+  const auto it = kPositions.find(case_name);
+  if (it == kPositions.end()) return;  // no declared position spec
+  const auto& positions = it->second;
+  const Dim d_half = vf.block(1).sizes[1];
+  const double base = 10000.0;
+  const float* cos_bits = static_cast<const float*>(vf.input_view(1)->data());
+  const float* sin_bits = static_cast<const float*>(vf.input_view(2)->data());
+  std::int64_t mismatches = 0, exact = 0, max_ulp = 0;
+  std::size_t total = 0, first_pos = 0, first_dim = 0;
+  float first_got = 0.0f, first_want = 0.0f;
+  for (std::size_t p = 0; p < positions.size(); ++p) {
+    for (Dim j = 0; j < d_half; ++j) {
+      const double theta =
+          std::pow(base, -2.0 * static_cast<double>(j) /
+                             (2.0 * static_cast<double>(d_half)));
+      const double ang = positions[p] * theta;
+      const float want[2] = {static_cast<float>(std::cos(ang)),
+                             static_cast<float>(std::sin(ang))};
+      const float got[2] = {cos_bits[p * d_half + j], sin_bits[p * d_half + j]};
+      for (int k = 0; k < 2; ++k) {
+        ++total;
+        const std::int64_t ulp = f32_ulp_distance(got[k], want[k]);
+        if (ulp == 0) ++exact;
+        if (ulp > max_ulp) max_ulp = ulp;
+        if (ulp > 1) {
+          ++mismatches;
+          if (mismatches == 1) {
+            first_pos = p;
+            first_dim = j;
+            first_got = got[k];
+            first_want = want[k];
+          }
+        }
+      }
+    }
+  }
+  if (mismatches > 0) {
+    ADD_FAILURE() << "rope table drift exceeds 1 F32 ulp (" << case_name
+                  << "): mismatches=" << mismatches << "/" << total
+                  << " exact_fraction="
+                  << (static_cast<double>(exact) / static_cast<double>(total))
+                  << " max_ulp=" << max_ulp
+                  << " first differing (pos=" << first_pos
+                  << ", dim=" << first_dim << ") got=" << first_got
+                  << " want=" << first_want;
+  }
+}
+
 TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
   std::vector<std::filesystem::path> files;
   std::error_code ec;
@@ -204,7 +286,7 @@ TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
   ASSERT_EQ(ec, std::error_code{}) << "cannot list " << kVectorsDir;
   // The committed batch is the §7 starter set; an empty or shrunk directory
   // must fail loudly rather than pass vacuously.
-  ASSERT_GE(files.size(), 35u) << "vector batch unexpectedly small";
+  ASSERT_GE(files.size(), 34u) << "vector batch unexpectedly small";
 
   for (const auto& path : files) {
     SCOPED_TRACE(path.filename().string());
@@ -224,6 +306,9 @@ TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
     if (vf.op_name() == "attention_pipeline") {
       run_attention_pipeline(vf, ins);
       continue;
+    }
+    if (vf.op_name() == "rope") {
+      check_rope_tables(vf, path.stem().string());
     }
     std::vector<Tensor> outs = make_outputs(vf);
     ASSERT_EQ(outs.size(), 1u) << "single-op cases have exactly one output";

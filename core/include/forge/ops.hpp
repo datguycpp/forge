@@ -93,4 +93,38 @@ void rmsnorm(const Tensor& x, Tensor& out, float eps);
 
 void embed(const Tensor& ids, const Tensor& table, Tensor& out);
 
+// --- rope (F-10, ADR 0005) --------------------------------------------------
+// Rotational position encoding, rotation-only boundary: consumes precomputed
+// cos/sin tables ([S, d/2], F64-computed-then-cast per the table-generation
+// contract); position ids and frequency computation live outside the op.
+// Pairing is half-split (rotate-half): for a row x = [x1, x2] split at d/2,
+//   out1 = x1*cos - x2*sin,  out2 = x2*cos + x1*sin
+// (the second input half is negated into the first output half) — this
+// formula is the 0003 generator mirror's op order; keep both in sync.
+//
+// Application form per ADR 0005 §1.3: composed-first — the rotation is
+// built from existing ops over contiguous whole-tensor buffers (the copy
+// path chosen in §1.1: the half views of x are not contiguous, verified).
+// Per-element rounding is bit-identical to the composed mul/mul/sub /
+// mul/mul/add chain: scale-by-(−1) is an exact sign flip, and the two add
+// rounds are the same single roundings a native subtract/add would perform
+// (no FMA across op calls). The d must be even (half-split requires it).
+//
+// RopeScratch is dumb data, caller-allocated (five [S, d/2] members); the
+// helper validates shapes before any write. §4 note: the pinned three-input
+// signature gains this explicit scratch parameter because the composed
+// copy-path form needs named buffers — hiding them would violate ADR 0002
+// §6; flagged for the docs pass rather than resolved silently.
+
+struct RopeScratch {
+  Tensor x1c;  // [S, d/2]  contiguous copy of x's first half
+  Tensor x2c;  // [S, d/2]  contiguous copy of x's second half
+  Tensor t1;   // [S, d/2]  product scratch
+  Tensor t2;   // [S, d/2]  product scratch
+  Tensor t3;   // [S, d/2]  product scratch
+};
+
+void rope(const Tensor& x, const Tensor& cos, const Tensor& sin,
+          RopeScratch& scratch, Tensor& out);
+
 }  // namespace forge::ops

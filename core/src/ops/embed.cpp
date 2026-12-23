@@ -23,6 +23,16 @@ void embed(const Tensor& ids, const Tensor& table, Tensor& out) {
   }
   const Dim vocab = table.sizes()[0];
   const Dim d = table.sizes()[1];
+  // Regime bound (bob's #29 probe finding): F32 carries exact integers only
+  // up to 2^24 — beyond it the range and integrality checks both pass on a
+  // *rounded* id and the gather is silently wrong. State the boundary; do
+  // not silently cross it.
+  if (vocab > 16777216.0f) {  // 2^24, exactly representable threshold
+    throw std::invalid_argument(
+        std::string(op) +
+        ": vocab exceeds 2^24 — ids are no longer exactly representable in "
+        "F32; ids would round silently");
+  }
   float* pout = ops_internal::require_writable_f32_out(out, out.sizes(), op);
   const Tensor* inputs[] = {&ids, &table};
   ops_internal::require_out_disjoint(out, inputs, 2, op);

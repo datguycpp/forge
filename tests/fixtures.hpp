@@ -85,6 +85,15 @@ inline constexpr ToleranceRow kToleranceRows[] = {
     // (integral, in [0, vocab)) is the op's out-contract, not the row's.
     {"embed", 1e-6, 1e-5, ReductionClass::None, NonFinitePolicy::Undeclared,
      "gather semantics; exact family, floor 0"},
+    // RoPE (ADR 0005): rotation-only, half-split, composed-first — per-element
+    // rounding is bit-identical to the composed mul/−mul/add chain (exact
+    // sign flip, no FMA across op calls). Own row at elementwise-class
+    // constants per the row-not-reuse rule; floor is position-flat
+    // (rotation-only boundary — the pos·theta F32 channel lives outside the
+    // op by the §1.2 decision). Derivation cites the committed-bits floor
+    // measured in the generator's certification run.
+    {"rope", 1e-6, 1e-5, ReductionClass::None, NonFinitePolicy::Undeclared,
+     "benign N(0,1) inputs; position-flat (rotation-only boundary)"},
 };
 
 // Unknown row tuple is a hard error (ADR 0003 §4 reader step 1/5).

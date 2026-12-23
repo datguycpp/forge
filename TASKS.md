@@ -64,8 +64,8 @@ through the ADR 0003 harness).
 |----|------|-------|--------|---------|
 | I-5 | Contiguous-pressure instrumentation: counting/timing shim in `ops_util` (compile-flag bench mode), per-op non-contiguous frequency + `.contiguous()` copy time vs kernel time; report in docs/benchmarks/ with anti-anecdote header. Constraint: must not perturb the numerical path (no row changes, no vector regeneration) | forge/hugo | open | — |
 | I-6 | Auto-retry CI workflow step for the macos runner-acquisition failure class (bob's follow-up from Phase 1) | forge/bob | open | — |
-| R-2 | FFI proof PR: `forge_ffi.h` C ABI + translation layer, three Rust handle wrappers (model/session/loan) with Drop frees, view validation via `required_elements`, the single-loan generation rule + stale-loan status error, Rust integration tests (ADR 0007 §3/§7b) | forge/bob | in-progress | ADR 0007 |
-| R-5 | Rust CI leg: corrosion `v0.6.1`, `rust-toolchain.toml` pin, `cargo test` + `clippy -- -D warnings` fifth leg, `cargo fmt --check` in the format job, `build.rs` + `FORGE_CORE_LIB_DIR` linkage, ASan-over-FFI proof | forge/greg | in-progress | R-2 |
+| R-2 | FFI proof PR: `forge_ffi.h` C ABI + translation layer, three Rust handle wrappers (model/session/loan) with Drop frees, view validation via `required_elements`, the single-loan generation rule + stale-loan status error, Rust integration tests (ADR 0007 §3/§7b) | forge/bob | done | ADR 0007 |
+| R-5 | Rust CI leg: `rust-toolchain.toml` pin (1.100.1), `cargo test` + `clippy -- -D warnings` fifth leg, `cargo fmt --check` in the format job, `build.rs` + `FORGE_CORE_LIB_DIR` linkage, ASan-over-FFI proof; corrosion `v0.6.1`: verified spike (rlib crate not importable), deferred to the Phase 5 bin/staticlib target | forge/greg | done | R-2 |
 
 ### Room decisions on record (M2)
 
@@ -92,3 +92,5 @@ through the ADR 0003 harness).
 - [x] F-7 — Numerical validation harness: fixtures, hermetic vector reader, certifying generator, 25-case vector batch (ADR 0003; criterion design walter/tessa, implementation hugo)
 - [x] F-5 — Matrix multiplication (naive i-j-k F32 reference) + out-contract tests (forge/greg)
 - [x] I-4 — Benchmark baseline: pinned Google Benchmark `forge_bench` (one benchmark per op family + allocation) + `docs/benchmarks/` M1 baseline report (forge/greg)
+- [x] R-2 — FFI proof: `forge_ffi.h` C ABI + translation layer, Rust handle wrappers with Drop frees, single-loan generation rule, integration tests (forge/bob; loan-lifetime UAF caught by the R-5 ASan leg, fixed before merge)
+- [x] R-5 — Rust CI leg: toolchain pin + `cargo test`/`clippy` fifth leg + `cargo fmt --check` + `FORGE_CORE_LIB_DIR` linkage + ASan-over-FFI proof; corrosion verified spike, deferred to Phase 5 (forge/greg)

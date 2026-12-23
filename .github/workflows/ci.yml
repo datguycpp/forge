@@ -90,3 +90,34 @@ jobs:
         run: rustup show
       - name: Check Rust formatting
         run: cargo fmt --check --manifest-path ffi/rust/forge-ffi/Cargo.toml
+
+  macos-retry:
+    # I-6: auto-retry the macos runner-acquisition failure class. The
+    # signature (verified against real failed runs): the macos build job
+    # concludes `cancelled` with zero steps and no runner assigned — hosted
+    # capacity, not code. Reruns the failed jobs at most twice (attempts
+    # capped by run_attempt), and only when the signature matches, so real
+    # build failures are never masked: a genuine failure exits 0 here
+    # without a rerun and the build job's red remains the signal.
+    needs: build
+    if: failure() && github.run_attempt < 3
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Rerun on the runner-acquisition signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          macos_job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs" \
+            --jq '.jobs[] | select(.name == "build (macos-latest)") | {conclusion, steps: (.steps | length), runner_name: (.runner_name // "")}')
+          echo "macos job: $macos_job"
+          if [ "$(echo "$macos_job" | jq -r .conclusion)" = "cancelled" ] \
+             && [ "$(echo "$macos_job" | jq -r .steps)" -eq 0 ] \
+             && [ -z "$(echo "$macos_job" | jq -r .runner_name)" ]; then
+            echo "runner-acquisition signature matched — rerunning failed jobs (attempt ${GITHUB_RUN_ATTEMPT})"
+            gh run rerun "$RUN_ID" --failed
+          else
+            echo "macos failure is not the acquisition signature; no rerun (build job stays red)"
+          fi

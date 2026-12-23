@@ -63,7 +63,7 @@ through the ADR 0003 harness).
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
 | I-5 | Contiguous-pressure instrumentation: counting/timing shim in `ops_util` (compile-flag bench mode), per-op non-contiguous frequency + `.contiguous()` copy time vs kernel time; report in docs/benchmarks/ with anti-anecdote header. Constraint: must not perturb the numerical path (no row changes, no vector regeneration) | forge/hugo | open | — |
-| I-6 | Auto-retry CI workflow step for the macos runner-acquisition failure class (bob's follow-up from Phase 1) | forge/bob | open | — |
+| I-6 | Auto-retry CI workflow step for the macos runner-acquisition failure class (bob's follow-up from Phase 1) | forge/bob | in-progress | — |
 | R-2 | FFI proof PR: `forge_ffi.h` C ABI + translation layer, three Rust handle wrappers (model/session/loan) with Drop frees, view validation via `required_elements`, the single-loan generation rule + stale-loan status error, Rust integration tests (ADR 0007 §3/§7b) | forge/bob | done | ADR 0007 |
 | R-5 | Rust CI leg: `rust-toolchain.toml` pin (1.100.1), `cargo test` + `clippy -- -D warnings` fifth leg, `cargo fmt --check` in the format job, `build.rs` + `FORGE_CORE_LIB_DIR` linkage, ASan-over-FFI proof; corrosion `v0.6.1`: verified spike (rlib crate not importable), deferred to the Phase 5 bin/staticlib target | forge/greg | done | R-2 |
 

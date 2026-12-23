@@ -75,6 +75,8 @@ void run_op(const std::string& op, const std::vector<Tensor>& ins,
     ops::rmsnorm(ins[0], outs[0], eps[0]);  // eps rides as a rank-0 input
   } else if (op == "matmul") {
     ops::matmul(ins[0], ins[1], outs[0]);
+  } else if (op == "swiglu") {
+    ops::swiglu(ins[0], ins[1], outs[0]);
   } else {
     ADD_FAILURE() << "vector file names an op with no dispatch entry: " << op;
   }
@@ -200,7 +202,7 @@ TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
   ASSERT_EQ(ec, std::error_code{}) << "cannot list " << kVectorsDir;
   // The committed batch is the §7 starter set; an empty or shrunk directory
   // must fail loudly rather than pass vacuously.
-  ASSERT_GE(files.size(), 28u) << "vector batch unexpectedly small";
+  ASSERT_GE(files.size(), 32u) << "vector batch unexpectedly small";
 
   for (const auto& path : files) {
     SCOPED_TRACE(path.filename().string());

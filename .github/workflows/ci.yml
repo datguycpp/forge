@@ -147,8 +147,15 @@ jobs:
           if [ "$(echo "$macos_job" | jq -r .conclusion)" = "cancelled" ] \
              && [ "$(echo "$macos_job" | jq -r .steps)" -eq 0 ] \
              && [ -z "$(echo "$macos_job" | jq -r .runner_name)" ]; then
-            echo "runner-acquisition signature matched — rerunning failed jobs (attempt ${RUN_ATTEMPT})"
-            gh run rerun -R "$GITHUB_REPOSITORY" "$RUN_ID" --failed
+            echo "runner-acquisition signature matched — dispatching the heal workflow (attempt ${RUN_ATTEMPT})"
+            # The rerun itself cannot happen in-run: `gh run rerun` refuses
+            # while the run is "already running", and this job holds the
+            # run open (run 51252011640). Dispatch instead; heal.yml waits
+            # for completion and reruns. Requires heal.yml on the default
+            # branch; a missing dispatch target fails visibly here.
+            gh workflow run macos-acquisition-heal.yml -R "$GITHUB_REPOSITORY" \
+              --ref main -f run_id="${RUN_ID}" -f attempt="${RUN_ATTEMPT}"
+            echo "heal dispatched for run ${RUN_ID} (attempt ${RUN_ATTEMPT})"
           else
             echo "macos failure is not the acquisition signature; no rerun (build job stays red)"
           fi

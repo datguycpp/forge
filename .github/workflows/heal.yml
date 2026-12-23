@@ -1,0 +1,74 @@
+name: macos-acquisition-heal
+
+# I-6, part 2 — the actual healer. The in-run `macos-retry` job in ci.yml
+# detects the runner-acquisition signature and dispatches this workflow,
+# because an in-run job can never rerun its own run: `gh run rerun`
+# refuses while the run is "already running", and the run cannot complete
+# while its retry job is alive (run 51252011640: "cannot be rerun; This
+# workflow is already running"). This workflow runs OUTSIDE the original
+# run, so it can wait for completion and then heal it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run id of the signature-hit run"
+        required: true
+        type: string
+      attempt:
+        description: "Run attempt of the dispatching retry job"
+        required: true
+        type: string
+
+permissions:
+  actions: write
+
+jobs:
+  heal:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for the run to complete, then rerun the acquisition signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY}"
+          # Cap: at most three attempts total (1 original + 2 heals).
+          if [ "${ATTEMPT}" -ge 3 ]; then
+            echo "attempt ${ATTEMPT} >= 3 — cap reached, no heal"
+            exit 0
+          fi
+          # Wait (max ~20 min) for the dispatching run to complete. It
+          # completes right after the in-run retry job exits, so the
+          # first poll normally wins; the loop is the safety net.
+          status="unknown"
+          for i in $(seq 1 60); do
+            status=$(gh api "repos/${repo}/actions/runs/${RUN_ID}" --jq .status || echo "")
+            echo "poll ${i}: ${status}"
+            [ "${status}" = "completed" ] && break
+            sleep 20
+          done
+          if [ "${status}" != "completed" ]; then
+            echo "run did not complete within ~20 min of dispatch — giving up"
+            exit 1
+          fi
+          conclusion=$(gh api "repos/${repo}/actions/runs/${RUN_ID}" --jq .conclusion)
+          echo "run ${RUN_ID}: conclusion=${conclusion}"
+          # A human-stopped run concludes `cancelled` — never healed.
+          if [ "${conclusion}" != "failure" ]; then
+            echo "not a failed run — nothing to heal"
+            exit 0
+          fi
+          macos_job=$(gh api "repos/${repo}/actions/runs/${RUN_ID}/jobs" \
+            --jq '.jobs[] | select(.name == "build (macos-latest)") | {conclusion, steps: (.steps | length), runner_name: (.runner_name // "")}')
+          echo "macos job: ${macos_job}"
+          if [ "$(echo "$macos_job" | jq -r .conclusion)" = "cancelled" ] \
+             && [ "$(echo "$macos_job" | jq -r .steps)" -eq 0 ] \
+             && [ -z "$(echo "$macos_job" | jq -r .runner_name)" ]; then
+            echo "signature confirmed post-completion — rerunning failed jobs"
+            gh run rerun -R "${repo}" "${RUN_ID}" --failed
+          else
+            echo "macos failure is not the acquisition signature — no heal (build job stays red)"
+          fi

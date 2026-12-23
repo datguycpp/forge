@@ -45,10 +45,14 @@ changes:
   rewrite another seat's branch.
 - **Runner-acquisition failures are infra, not code.** When a CI job dies
   with "The job was not acquired by Runner of type hosted even after multiple
-  attempts" (typically the macos job, 15-minute timeout), re-run with
-  `gh run rerun <id> --failed` — no code review is implied or needed. Do not
-  treat this signature as a build failure, and do not block a merge on it
-  when the same diff has a prior green run.
+  attempts" (typically the macos job, 15-minute timeout), the `macos-retry`
+  CI job (I-6) now reruns failed jobs automatically — twice, and only when
+  the signature matches (job `cancelled`, zero steps, no runner assigned);
+  real build failures are never rerun and stay red. Manual fallback for the
+  rare case the auto-retry exhausts: `gh run rerun <id> --failed` — no code
+  review is implied or needed. Do not treat this signature as a build
+  failure, and do not block a merge on it when the same diff has a prior
+  green run.
 - Build trees (`build/`, `build-*/`) are gitignored; never commit artifacts
   from a local configure.
 

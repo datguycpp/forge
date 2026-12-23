@@ -80,6 +80,116 @@ void run_op(const std::string& op, const std::vector<Tensor>& ins,
   }
 }
 
+// ADR 0006 §1.6 staged attention pipeline, driven with the runner's own
+// buffers (the two-layer structure: ops directly, never through a helper
+// call where P overwrites scores). Stages are compared at pass boundaries
+// — every file input anchors at least one checkpoint computed from its
+// bits: q -> q_s, k -> scores (via the exact k^T copy), mask -> masked,
+// v -> out. Stage -> row mapping is part of the pipeline spec; the file's
+// single row field names the terminal stage.
+void run_attention_pipeline(const VectorFile& vf,
+                            const std::vector<Tensor>& ins) {
+  ASSERT_EQ(ins.size(), 5u);
+  const Tensor& q = ins[0];
+  const Tensor& k = ins[1];
+  const Tensor& v = ins[2];
+  const Tensor& mask = ins[3];
+  const float alpha = static_cast<const float*>(ins[4].data())[0];
+  ASSERT_EQ(q.sizes().size(), 3u);
+  const Dim H = q.sizes()[0], S = q.sizes()[1], d = q.sizes()[2];
+  ASSERT_EQ(k.sizes()[0], H);
+  ASSERT_EQ(k.sizes()[1], S);
+  ASSERT_EQ(k.sizes()[2], d);
+  ASSERT_EQ(v.sizes()[0], H);
+  ASSERT_EQ(v.sizes()[1], S);
+  ASSERT_EQ(v.sizes()[2], d);
+  ASSERT_EQ(mask.numel(), S * S);
+
+  auto scratch = [&](std::vector<Dim> sizes) {
+    Tensor t = Tensor::empty(std::move(sizes), DType::F32);
+    fill_garbage(t);
+    return t;
+  };
+  Tensor q_s = scratch({H, S, d});
+  Tensor k_t = scratch({H, d, S});
+  Tensor scores = scratch({H, S, S});
+  Tensor masked = scratch({H, S, S});
+  Tensor out = scratch({H, S, d});
+
+  // Per-head 2-D views over contiguous [H, R, C] buffers: the slice {R, C}
+  // with strides {C, 1} is itself contiguous, and geometry comes from each
+  // tensor's own sizes so k_t's {d, S} heads work like q_s's {S, d} heads.
+  // Built up front: op `out` parameters bind to lvalues, not temporaries.
+  auto writable_head = [](Tensor& t, Dim h) {
+    const Dim rows = t.sizes()[1], cols = t.sizes()[2];
+    return Tensor::view(
+        static_cast<void*>(static_cast<char*>(t.data()) + h * rows * cols * 4),
+        std::vector<Dim>{rows, cols}, DType::F32, std::vector<Dim>{cols, 1});
+  };
+  auto const_head = [](const Tensor& t, Dim h) {
+    const Dim rows = t.sizes()[1], cols = t.sizes()[2];
+    return Tensor::view(
+        static_cast<const void*>(static_cast<const char*>(t.data()) +
+                                 h * rows * cols * 4),
+        std::vector<Dim>{rows, cols}, DType::F32, std::vector<Dim>{cols, 1});
+  };
+  std::vector<Tensor> qh, qsh, kth, vh, sh, mh, oh;
+  for (Dim h = 0; h < H; ++h) {
+    qh.push_back(const_head(q, h));
+    qsh.push_back(writable_head(q_s, h));
+    kth.push_back(writable_head(k_t, h));
+    vh.push_back(const_head(v, h));
+    sh.push_back(writable_head(scores, h));
+    mh.push_back(writable_head(masked, h));
+    oh.push_back(writable_head(out, h));
+  }
+
+  const ToleranceRow& row_elem = row_by_name("elementwise");
+  const ToleranceRow& row_mm = row_by_name("matmul");
+  const ToleranceRow& row_mask = row_by_name("mask_stage");
+  const ToleranceRow& row_msmax = row_by_name("masked_softmax");
+
+  // Stage A: scale into q_s, exact k^T copy, QK^T into scores.
+  for (Dim h = 0; h < H; ++h) {
+    ops::scale(qh[h], alpha, qsh[h]);
+  }
+  {
+    const auto* kp = static_cast<const float*>(k.data());
+    auto* ktp = static_cast<float*>(k_t.data());
+    for (Dim h = 0; h < H; ++h) {
+      for (Dim i = 0; i < S; ++i) {
+        for (Dim j = 0; j < d; ++j) {
+          ktp[(h * d + j) * S + i] =
+              kp[(h * S + i) * d + j];  // zero arithmetic
+        }
+      }
+    }
+  }
+  for (Dim h = 0; h < H; ++h) {
+    ops::matmul(qsh[h], kth[h], sh[h]);
+  }
+  expect_close("attention_pipeline.q_s", q_s, vf.reference(0), row_elem);
+  expect_close("attention_pipeline.scores", scores, vf.reference(1), row_mm);
+
+  // Stage B: additive mask.
+  for (Dim h = 0; h < H; ++h) {
+    ops::add(sh[h], mask, mh[h]);
+  }
+  expect_close("attention_pipeline.masked", masked, vf.reference(2), row_mask);
+
+  // Stage C: masked softmax, P reusing the scores buffer (ADR 0006 §1.6).
+  for (Dim h = 0; h < H; ++h) {
+    ops::softmax(mh[h], sh[h]);
+  }
+  expect_close("attention_pipeline.p", scores, vf.reference(3), row_msmax);
+
+  // Stage D: value matmul.
+  for (Dim h = 0; h < H; ++h) {
+    ops::matmul(sh[h], vh[h], oh[h]);
+  }
+  expect_close("attention_pipeline.out", out, vf.reference(4), row_mm);
+}
+
 TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
   std::vector<std::filesystem::path> files;
   std::error_code ec;
@@ -90,7 +200,7 @@ TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
   ASSERT_EQ(ec, std::error_code{}) << "cannot list " << kVectorsDir;
   // The committed batch is the §7 starter set; an empty or shrunk directory
   // must fail loudly rather than pass vacuously.
-  ASSERT_GE(files.size(), 20u) << "vector batch unexpectedly small";
+  ASSERT_GE(files.size(), 28u) << "vector batch unexpectedly small";
 
   for (const auto& path : files) {
     SCOPED_TRACE(path.filename().string());
@@ -107,8 +217,12 @@ TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
     for (std::size_t i = 0; i < vf.block_count(); ++i) {
       if (vf.block(i).kind == 0) ins.push_back(input_tensor(vf, i));
     }
+    if (vf.op_name() == "attention_pipeline") {
+      run_attention_pipeline(vf, ins);
+      continue;
+    }
     std::vector<Tensor> outs = make_outputs(vf);
-    ASSERT_EQ(outs.size(), 1u) << "M1 ops have exactly one output";
+    ASSERT_EQ(outs.size(), 1u) << "single-op cases have exactly one output";
     try {
       run_op(vf.op_name(), ins, outs);
     } catch (const std::exception& e) {

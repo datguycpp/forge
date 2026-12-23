@@ -153,7 +153,14 @@ jobs:
             # run open (run 51252011640). Dispatch instead; heal.yml waits
             # for completion and reruns. Requires heal.yml on the default
             # branch; a missing dispatch target fails visibly here.
-            gh workflow run macos-acquisition-heal.yml -R "$GITHUB_REPOSITORY" \
+            # Dispatch by FILENAME — the unambiguous form. The first live
+            # main run after the heal landed (run 51259141047) exposed the
+            # mismatch: the heal workflow's file is heal.yml but its name
+            # is macos-acquisition-heal, and dispatching
+            # "macos-acquisition-heal.yml" (neither) 404s. Verified read-
+            # only: /workflows/heal.yml -> id 464968706;
+            # /workflows/macos-acquisition-heal.yml -> 404.
+            gh workflow run heal.yml -R "$GITHUB_REPOSITORY" \
               --ref main -f run_id="${RUN_ID}" -f attempt="${RUN_ATTEMPT}"
             echo "heal dispatched for run ${RUN_ID} (attempt ${RUN_ATTEMPT})"
           else

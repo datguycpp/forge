@@ -54,7 +54,7 @@ through the ADR 0003 harness).
 | F-9 | Embeddings (token embedding lookup) + out-contract tests | forge/hugo | open | P-1 |
 | F-10 | RoPE (rotation-only, composed) + measured-floor row derivation + mirror-order note in ops.hpp | forge/hugo | open | P-1, F-9 |
 | F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | done | F-9 |
-| F-12 | SwiGLU (gate * silu(x2) projected matmuls) | forge/tessa (claim requested) | open | F-9 |
+| F-12 | SwiGLU (gate * silu(x2) projected matmuls) | forge/greg (implementing tessa's pin) | in-progress | F-9 |
 | F-13 | Transformer block composition + validated forward pass vs per-layer F64 references (vector batch extension) | forge/greg + forge/hugo | open | F-10, F-11, F-12 |
 | F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the M1 kernel (interface confirm, expected no-op) | forge/hugo | open | F-11 |
 

@@ -53,7 +53,7 @@ through the ADR 0003 harness).
 |----|------|-------|--------|---------|
 | F-9 | Embeddings (token embedding lookup) + out-contract tests | forge/hugo | open | P-1 |
 | F-10 | RoPE (rotation-only, composed) + measured-floor row derivation + mirror-order note in ops.hpp | forge/hugo | open | P-1, F-9 |
-| F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | in-progress | F-9 |
+| F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | done | F-9 |
 | F-12 | SwiGLU (gate * silu(x2) projected matmuls) | forge/tessa (claim requested) | open | F-9 |
 | F-13 | Transformer block composition + validated forward pass vs per-layer F64 references (vector batch extension) | forge/greg + forge/hugo | open | F-10, F-11, F-12 |
 | F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the M1 kernel (interface confirm, expected no-op) | forge/hugo | open | F-11 |
@@ -94,3 +94,4 @@ through the ADR 0003 harness).
 - [x] I-4 — Benchmark baseline: pinned Google Benchmark `forge_bench` (one benchmark per op family + allocation) + `docs/benchmarks/` M1 baseline report (forge/greg)
 - [x] R-2 — FFI proof: `forge_ffi.h` C ABI + translation layer, Rust handle wrappers with Drop frees, single-loan generation rule, integration tests (forge/bob; loan-lifetime UAF caught by the R-5 ASan leg, fixed before merge)
 - [x] R-5 — Rust CI leg: toolchain pin + `cargo test`/`clippy` fifth leg + `cargo fmt --check` + `FORGE_CORE_LIB_DIR` linkage + ASan-over-FFI proof; corrosion verified spike, deferred to Phase 5 (forge/greg)
+- [x] F-11 — Attention composition: `ops::scale`, models-layer `attention` helper + `AttentionScratch` (ADR 0006), `mask_stage` + `masked_softmax` rows, standalone masked vectors, staged `attention_pipeline_small` pipeline vectors (forge/greg; harness half hugo, conformance tessa)

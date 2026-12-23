@@ -45,6 +45,8 @@ ROWS = {
     "softmax": dict(atol_scale=4e-6, rtol=1e-5, policy="undeclared"),
     "rmsnorm": dict(atol_scale=4e-6, rtol=1e-5, policy="undeclared"),
     "matmul": dict(atol_scale=2e-5, rtol=1e-5, policy="undeclared"),
+    "mask_stage": dict(atol_scale=1e-6, rtol=1e-5, policy="declared"),
+    "masked_softmax": dict(atol_scale=4e-6, rtol=1e-5, policy="declared"),
 }
 
 # Kernel op-order notes the mirrors must honour (ops.hpp, in-tree):
@@ -128,6 +130,23 @@ def m32_rmsnorm(x, eps):
 
 def m32_matmul(a, b):
     return a @ b
+
+
+def ref_scale(x, alpha):
+    return x * alpha
+
+
+def m32_scale(x, alpha):
+    return x * alpha
+
+
+NEG_INF = np.float32(-np.inf)
+
+
+def causal_mask(s):
+    m = np.zeros((s, s), np.float32)
+    m[np.triu_indices(s, 1)] = NEG_INF
+    return m
 
 
 # --- criterion (field-identical failure report with fixtures.hpp) ------------
@@ -443,6 +462,58 @@ case("silu_nonfinite", "silu", "silu", 0, 0,
 # NaN indeterminate compare by kind+position, 1.0 by value.
 
 
+def _build_mask_stage_small(rng):
+    x = drawn(rng, (3, 4))
+    x[1, 1] = -0.0  # signed-zero witness: -0 + 0 = +0, zero budget (ADR §2)
+    mask = np.zeros((3, 4), np.float32)
+    mask[0, 2] = mask[0, 3] = mask[1, 3] = NEG_INF
+    return dict(inputs=[("a", x), ("b", mask)], refs=[("out", None)])
+
+
+case("mask_stage_small", "add", "mask_stage", 130, 0, _build_mask_stage_small)
+
+
+def _build_masked_softmax_partial(rng):
+    # Input is the pre-masked scores (F32 add, the same op mask_stage
+    # governs): -Inf entries in the input, so softmax produces exact zeros
+    # at masked positions and the row-0 one-hot witness holds. The
+    # add-with-mask composition is the pipeline case's masked checkpoint.
+    return dict(inputs=[("x", drawn(rng, (4, 4)) + causal_mask(4))],
+                refs=[("out", None)])
+
+
+case("masked_softmax_partial", "softmax", "masked_softmax", 131, 1,
+     _build_masked_softmax_partial)
+
+
+def _build_masked_softmax_fully_masked(rng):
+    scores = drawn(rng, (3, 4))
+    mask = causal_mask(4)[:3, :]
+    mask[0, :] = NEG_INF  # row 0 fully masked: all-NaN under declared policy
+    return dict(inputs=[("x", scores + mask)], refs=[("out", None)])
+
+
+case("masked_softmax_fully_masked", "softmax", "masked_softmax", 132, 1,
+     _build_masked_softmax_fully_masked)
+
+
+def _build_attention_pipeline(rng):
+    # H != S != d on purpose: head-offset bugs (h*s vs h*s*d) cannot cancel.
+    H, S, d = 2, 4, 8
+    alpha = np.float32(1.0) / np.sqrt(np.float32(d))  # canonical: helper's way
+    return dict(inputs=[("q", drawn(rng, (H, S, d))),
+                        ("k", drawn(rng, (H, S, d))),
+                        ("v", drawn(rng, (H, S, d))),
+                        ("mask", causal_mask(S)),
+                        ("alpha", np.array(alpha))],
+                refs=[("q_s", None), ("scores", None), ("masked", None),
+                      ("p", None), ("out", None)])
+
+
+case("attention_pipeline_small", "attention_pipeline", "matmul", 133, 2,
+     _build_attention_pipeline)
+
+
 REFS = {
     "add": lambda ins: ref_add(ins["a"], ins["b"]),
     "mul": lambda ins: ref_mul(ins["a"], ins["b"]),
@@ -465,7 +536,51 @@ MIRRORS = {
 }
 
 
+def _generate_pipeline(spec):
+    """ADR 0006 §1.6 staged attention pipeline, kernel-following: each
+    stage's reference computes in F64 from the F32 bits that stage actually
+    consumes (the F32 mirror chain stands in for the kernel during
+    generation). Every stage re-certifies under its own row before the file
+    is written; the runner compares as it goes, so the pre-softmax scores
+    checkpoint is observable before P overwrites the scores buffer."""
+    rng = np.random.default_rng(spec["seed"])
+    built = spec["build"](rng)
+    ins = {n: np.asarray(a, np.float32) for n, a in built["inputs"]}
+    alpha32 = np.float32(ins["alpha"].item())
+    alpha64 = np.float64(alpha32)  # reference multiplies by the cast bits
+
+    stages = []  # (name, row, mirror_out32, ref64)
+    qs32 = m32_scale(ins["q"], alpha32)
+    stages.append(("q_s", "elementwise", qs32,
+                   ref_scale(ins["q"].astype(np.float64), alpha64)))
+    kt32 = np.ascontiguousarray(np.swapaxes(ins["k"], -1, -2))  # exact copy
+    scores32 = m32_matmul(qs32, kt32)
+    stages.append(("scores", "matmul", scores32,
+                   ref_matmul(qs32.astype(np.float64),
+                              kt32.astype(np.float64))))
+    masked32 = m32_add(scores32, ins["mask"])
+    stages.append(("masked", "mask_stage", masked32,
+                   ref_add(scores32.astype(np.float64),
+                           ins["mask"].astype(np.float64))))
+    p32 = m32_softmax(masked32)
+    stages.append(("p", "masked_softmax", p32,
+                   ref_softmax(masked32.astype(np.float64))))
+    out32 = m32_matmul(p32, ins["v"])
+    stages.append(("out", "matmul", out32,
+                   ref_matmul(p32.astype(np.float64),
+                              ins["v"].astype(np.float64))))
+
+    for name, row, m32, ref in stages:
+        certify(f"{spec['op']}.{name}", m32, ref, row)
+    inputs = [(n, a) for n, a in ins.items()]
+    return build_file(spec["op"], spec["row"], spec["seed"], inputs,
+                      [(name, ref) for name, _row, _m32, ref in stages],
+                      spec["reduction"])
+
+
 def generate(spec):
+    if spec["op"] == "attention_pipeline":
+        return _generate_pipeline(spec)
     rng = np.random.default_rng(spec["seed"])
     built = spec["build"](rng)
     inputs = [(n, np.asarray(a, dtype=np.float32)) for n, a in built["inputs"]]

@@ -53,6 +53,23 @@ inline constexpr ToleranceRow kToleranceRows[] = {
      NonFinitePolicy::Undeclared, "benign N(0,1) inputs"},
     {"matmul", 2e-5, 1e-5, ReductionClass::Deep, NonFinitePolicy::Undeclared,
      "benign N(0,1) inputs; K <= 16384 (validated)"},
+    // Additive -Inf masks (ADR 0006): masked positions are -Inf identity
+    // pairs by policy; unmasked positions are exact pass-through (x + 0 = x,
+    // floor 0 — pure contract witness, no tolerance budget). Signed-zero
+    // note for bitwise witnesses: a -0 score becomes +0 (-0 + 0 = +0),
+    // numerically equal at zero budget.
+    {"mask_stage", 1e-6, 1e-5, ReductionClass::None, NonFinitePolicy::Declared,
+     "additive -Inf masks; masked = identity, unmasked = exact pass-through"},
+    // Declared masked softmax (ADR 0006): masked positions are exactly 0.0
+    // in both precisions (exp(-Inf - m) underflows exactly) — zero
+    // tolerance budget; a fully-masked row goes all-NaN (max = -Inf,
+    // -Inf - -Inf = NaN) and compares by identity — loud, not silent. The
+    // finite-large-negative mask alternative is rejected on measurement
+    // (ulp ~64 at -1e9 collapses real score deltas). Floor at S=512:
+    // 2.80e-07, ~14x margin (row-0 one-hot witness).
+    {"masked_softmax", 4e-6, 1e-5, ReductionClass::Shallow,
+     NonFinitePolicy::Declared,
+     "additive -Inf causal masks; no fully-masked rows in pipeline cases"},
 };
 
 // Unknown row tuple is a hard error (ADR 0003 §4 reader step 1/5).

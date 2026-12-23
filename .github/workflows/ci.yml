@@ -148,7 +148,7 @@ jobs:
              && [ "$(echo "$macos_job" | jq -r .steps)" -eq 0 ] \
              && [ -z "$(echo "$macos_job" | jq -r .runner_name)" ]; then
             echo "runner-acquisition signature matched — rerunning failed jobs (attempt ${RUN_ATTEMPT})"
-            gh run rerun "$RUN_ID" --failed
+            gh run rerun -R "$GITHUB_REPOSITORY" "$RUN_ID" --failed
           else
             echo "macos failure is not the acquisition signature; no rerun (build job stays red)"
           fi

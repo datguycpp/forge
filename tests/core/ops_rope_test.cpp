@@ -52,21 +52,48 @@ TEST(RopeOps, MatchesHandComposedChainBitwise) {
   ops::RopeScratch sc = make_scratch(s, half);
   ops::rope(x, cos, sin, sc, out);
 
-  // Hand-composed chain with identical rounding: per row,
-  //   o1 = x1*cos - x2*sin  (mul, mul, exact-negate, add)
-  //   o2 = x2*cos + x1*sin
-  const auto got = read_back(out);
-  for (Dim r = 0; r < s; ++r) {
-    for (Dim j = 0; j < half; ++j) {
-      const float x1 = xv[r * d + j], x2 = xv[r * d + half + j];
-      const float c = cv[r * half + j], sn = sv[r * half + j];
-      const float o1 = (x1 * c) + (-(x2 * sn));  // exact negate, one add round
-      const float o2 = (x2 * c) + (x1 * sn);
-      EXPECT_EQ(got[r * d + j], o1) << "row " << r << " half-1 dim " << j;
-      EXPECT_EQ(got[r * d + half + j], o2)
-          << "row " << r << " half-2 dim " << j;
+  // Witness built FROM THE OPS, in the composed chain's order — a single
+  // C++ expression would be one compiler's FMA-contraction choice, not the
+  // rotate-half arithmetic chain (greg's CI-red diagnosis: 1-ulp diffs on
+  // GNU 15.2 vs the kernel's separate op calls). Same ops, same rounding
+  // path, so the comparison is exact on any compiler.
+  Tensor x1c = make_f32({s, half}, std::vector<float>(s * half, 0.0f));
+  Tensor x2c = make_f32({s, half}, std::vector<float>(s * half, 0.0f));
+  {
+    const auto* xp = static_cast<const float*>(x.data());
+    auto* a = static_cast<float*>(x1c.data());
+    auto* b = static_cast<float*>(x2c.data());
+    for (Dim r = 0; r < s; ++r) {
+      for (Dim j = 0; j < half; ++j) {
+        a[r * half + j] = xp[r * d + j];
+        b[r * half + j] = xp[r * d + half + j];
+      }
     }
   }
+  Tensor p1 = Tensor::empty({s, half}, DType::F32);
+  Tensor p2 = Tensor::empty({s, half}, DType::F32);
+  Tensor p3 = Tensor::empty({s, half}, DType::F32);
+  Tensor o1 = Tensor::empty({s, half}, DType::F32);
+  Tensor o2 = Tensor::empty({s, half}, DType::F32);
+  ops::mul(x1c, cos, p1);     // x1*cos
+  ops::mul(x2c, sin, p2);     // x2*sin
+  ops::scale(p2, -1.0f, p3);  // exact sign flip into a fresh buffer
+  ops::add(p1, p3, o1);       // out_first
+  ops::mul(x2c, cos, p1);     // x2*cos
+  ops::mul(x1c, sin, p2);     // x1*sin
+  ops::add(p1, p2, o2);       // out_second
+  std::vector<float> want(s * d);
+  {
+    const auto* a = static_cast<const float*>(o1.data());
+    const auto* b = static_cast<const float*>(o2.data());
+    for (Dim r = 0; r < s; ++r) {
+      for (Dim j = 0; j < half; ++j) {
+        want[r * d + j] = a[r * half + j];
+        want[r * d + half + j] = b[r * half + j];
+      }
+    }
+  }
+  EXPECT_EQ(read_back(out), want);
 }
 
 TEST(RopeOps, ScratchReuseAcrossCallsIsBitIdentical) {

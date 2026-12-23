@@ -80,4 +80,17 @@ void matmul(const Tensor& a, const Tensor& b, Tensor& out);
 void softmax(const Tensor& x, Tensor& out);
 void rmsnorm(const Tensor& x, Tensor& out, float eps);
 
+// --- embed (F-9) ------------------------------------------------------------
+// Token embedding lookup: out[i, :] = table[id_i, :], a pure data-movement
+// gather — no arithmetic, so the ADR 0003 embed row is the exact family
+// (floor 0; the F64 reference is the promoted gathered F32 table bits).
+// `ids` is [S] F32 whose values are exact non-negative integers (vocab
+// sizes sit orders below 2^24 where F32 integers are exact — no I32 dtype
+// in M1, per ADR 0002 §3's additive rule). ids-domain policing is
+// out-contract: a fractional, negative, or >= vocab id throws
+// std::invalid_argument naming the position. Policy Undeclared: non-finite
+// table content fails the row loudly rather than by declaration.
+
+void embed(const Tensor& ids, const Tensor& table, Tensor& out);
+
 }  // namespace forge::ops

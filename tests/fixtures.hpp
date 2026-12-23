@@ -77,6 +77,14 @@ inline constexpr ToleranceRow kToleranceRows[] = {
     // 3.74e-08; silu's -88.72 bound inherits through the silu stage.
     {"swiglu", 1e-6, 1e-5, ReductionClass::None, NonFinitePolicy::Declared,
      "benign N(0,1) inputs; value comparison only while -gate < 88.72"},
+    // Embedding lookup (ADR 0002 §6): pure data movement, no arithmetic —
+    // exact family, floor 0 by construction (the F64 reference is the
+    // promoted gathered F32 table bits, so kernel == reference bitwise).
+    // Elementwise-class constants for table consistency; policy Undeclared
+    // so non-finite table content fails loudly. ids-domain policing
+    // (integral, in [0, vocab)) is the op's out-contract, not the row's.
+    {"embed", 1e-6, 1e-5, ReductionClass::None, NonFinitePolicy::Undeclared,
+     "gather semantics; exact family, floor 0"},
 };
 
 // Unknown row tuple is a hard error (ADR 0003 §4 reader step 1/5).

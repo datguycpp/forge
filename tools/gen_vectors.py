@@ -48,6 +48,7 @@ ROWS = {
     "mask_stage": dict(atol_scale=1e-6, rtol=1e-5, policy="declared"),
     "masked_softmax": dict(atol_scale=4e-6, rtol=1e-5, policy="declared"),
     "swiglu": dict(atol_scale=1e-6, rtol=1e-5, policy="declared"),
+    "embed": dict(atol_scale=1e-6, rtol=1e-5, policy="undeclared"),
 }
 
 # Kernel op-order notes the mirrors must honour (ops.hpp, in-tree):
@@ -147,6 +148,16 @@ def ref_swiglu(gate, up):
 
 def m32_swiglu(gate, up):
     return m32_silu(gate) * up
+
+
+def ref_embed(ids, table):
+    idx = np.rint(ids.astype(np.float64)).astype(np.int64)
+    return table.astype(np.float64)[idx]
+
+
+def m32_embed(ids, table):
+    idx = np.rint(ids).astype(np.int64)
+    return table[idx]
 
 
 NEG_INF = np.float32(-np.inf)
@@ -560,6 +571,24 @@ case("swiglu_nonfinite", "swiglu", "swiglu", 0, 0,
 # gate -> NaN; the finite pair compares by value.
 
 
+def _build_embed(rng, vocab, d, s, seed_ids=None):
+    table = drawn(rng, (vocab, d))
+    if seed_ids is None:
+        ids = np.floor(np.abs(drawn(rng, (s,))) * vocab).astype(np.float32)
+        ids = np.minimum(ids, vocab - 1)  # keep ids in range after rounding
+    else:
+        ids = np.array(seed_ids, np.float32)
+    return dict(inputs=[("ids", ids), ("table", table)], refs=[("out", None)])
+
+
+case("embed_small", "embed", "embed", 140, 0,
+     lambda rng: _build_embed(rng, 8, 4, 5))
+case("embed_boundary", "embed", "embed", 141, 0,
+     lambda rng: _build_embed(rng, 6, 3, 4, seed_ids=[5, 0, 5, 3]))
+case("embed_empty", "embed", "embed", 142, 0,
+     lambda rng: _build_embed(rng, 8, 4, 0))  # S=0: vacuous pass (§7)
+
+
 REFS = {
     "add": lambda ins: ref_add(ins["a"], ins["b"]),
     "mul": lambda ins: ref_mul(ins["a"], ins["b"]),
@@ -570,6 +599,7 @@ REFS = {
                                        np.float64(ins["eps"].item())),
     "matmul": lambda ins: ref_matmul(ins["a"], ins["b"]),
     "swiglu": lambda ins: ref_swiglu(ins["gate"], ins["up"]),
+    "embed": lambda ins: ref_embed(ins["ids"], ins["table"]),
 }
 
 MIRRORS = {
@@ -581,6 +611,7 @@ MIRRORS = {
     "rmsnorm": lambda ins: m32_rmsnorm(ins["x"], np.float32(ins["eps"].item())),
     "matmul": lambda ins: m32_matmul(ins["a"], ins["b"]),
     "swiglu": lambda ins: m32_swiglu(ins["gate"], ins["up"]),
+    "embed": lambda ins: m32_embed(ins["ids"], ins["table"]),
 }
 
 

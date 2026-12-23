@@ -100,16 +100,23 @@ jobs:
     # build failures are never masked: a genuine failure exits 0 here
     # without a rerun and the build job's red remains the signal.
     needs: build
-    # Firing condition, corrected on the first real acquisition failure
-    # (run 51225734938): the signature arrives as a `cancelled` needed job,
-    # on which `failure()` is FALSE — the original `if: failure() && ...`
-    # never evaluated true for the very class this job exists to catch.
-    # `!cancelled()` keeps evaluation alive when the needed job is
-    # cancelled (and skips us on a user-cancelled run); `failure()` covers
-    # genuine build failures (the inner signature check then refuses to
-    # rerun); `needs.build.result == 'cancelled'` covers the
-    # runner-acquisition class.
-    if: ${{ !cancelled() && (failure() || needs.build.result == 'cancelled') && github.run_attempt < 3 }}
+    # Firing condition, take 2 — diagnosed across TWO live acquisition
+    # failures (runs 51225734938 and 51237023254). The signature arrives
+    # as a `cancelled` needed job, and a dependent job whose `if` lacks
+    # `always()` is auto-skipped on a cancelled need WITHOUT evaluating
+    # the expression at all — both `failure()` (take 1) and
+    # `!cancelled() && (...)` (take 2) never got evaluated. So the `if`
+    # is now minimal and unconditional-except-the-cap, and the ENTIRE
+    # decision lives in the step below, where every guard is verifiable
+    # against the run's real data:
+    #   1. run conclusion must be `failure` (a user-cancelled run
+    #      concludes `cancelled` and is never rerun; a green run is not
+    #      retried) — verified: signature run concludes `failure`,
+    #      user-cancelled run concludes `cancelled`;
+    #   2. the macos leg must show the acquisition signature
+    #      (cancelled / 0 steps / no runner) — verified against real
+    #      failed and succeeded runs.
+    if: ${{ always() && github.run_attempt < 3 }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -118,16 +125,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
-          NEEDS_BUILD_RESULT: ${{ needs.build.result }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          echo "needs.build.result: ${NEEDS_BUILD_RESULT}"
+          run_conclusion=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" --jq .conclusion)
+          echo "run conclusion: ${run_conclusion} (attempt ${RUN_ATTEMPT})"
+          if [ "${run_conclusion}" != "failure" ]; then
+            echo "not a failed run (success = nothing to retry; cancelled = a human stopped it) — no rerun"
+            exit 0
+          fi
           macos_job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs" \
             --jq '.jobs[] | select(.name == "build (macos-latest)") | {conclusion, steps: (.steps | length), runner_name: (.runner_name // "")}')
           echo "macos job: $macos_job"
           if [ "$(echo "$macos_job" | jq -r .conclusion)" = "cancelled" ] \
              && [ "$(echo "$macos_job" | jq -r .steps)" -eq 0 ] \
              && [ -z "$(echo "$macos_job" | jq -r .runner_name)" ]; then
-            echo "runner-acquisition signature matched — rerunning failed jobs (attempt ${GITHUB_RUN_ATTEMPT})"
+            echo "runner-acquisition signature matched — rerunning failed jobs (attempt ${RUN_ATTEMPT})"
             gh run rerun "$RUN_ID" --failed
           else
             echo "macos failure is not the acquisition signature; no rerun (build job stays red)"

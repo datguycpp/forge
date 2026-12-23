@@ -51,7 +51,7 @@ through the ADR 0003 harness).
 
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
-| F-9 | Embeddings (token embedding lookup) + out-contract tests | forge/hugo | open | P-1 |
+| F-9 | Embeddings (token embedding lookup) + out-contract tests | forge/hugo | done | P-1 |
 | F-10 | RoPE (rotation-only, composed) + measured-floor row derivation + mirror-order note in ops.hpp | forge/hugo | open | P-1, F-9 |
 | F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | done | F-9 |
 | F-12 | SwiGLU (gate * silu(x2) projected matmuls) | forge/greg | done | F-9 |
@@ -96,3 +96,4 @@ through the ADR 0003 harness).
 - [x] R-5 — Rust CI leg: toolchain pin + `cargo test`/`clippy` fifth leg + `cargo fmt --check` + `FORGE_CORE_LIB_DIR` linkage + ASan-over-FFI proof; corrosion verified spike, deferred to Phase 5 (forge/greg)
 - [x] F-11 — Attention composition: `ops::scale`, models-layer `attention` helper + `AttentionScratch` (ADR 0006), `mask_stage` + `masked_softmax` rows, standalone masked vectors, staged `attention_pipeline_small` pipeline vectors (forge/greg; harness half hugo, conformance tessa)
 - [x] F-12 — SwiGLU: `ops::swiglu` single-pass op, own declared row (`swiglu`, 1e-6/1e-5, floor 1.02e-07 benign, 3.74e-08 regime-edge), 4 vector cases, 12 tests (forge/greg implementing tessa's pin; conformance tessa, review bob)
+- [x] F-9 — Embeddings: `ops::embed` gather (ids as F32 exact integers), `embed` row in the exact family (floor 0), 3 vector cases incl. `embed_empty`, out-contract tests (forge/hugo; review bob, rebased onto main by greg)

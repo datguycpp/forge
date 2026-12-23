@@ -1,0 +1,101 @@
+#pragma once
+
+#include <forge/models/attention.hpp>
+#include <forge/ops.hpp>
+#include <forge/tensor.hpp>
+
+// Models-layer transformer block (F-13): pre-norm block composed from the M1
+// ops and the F-11/F-12 helpers — no fused kernel, no hidden allocation.
+// Every buffer is caller-owned: the BlockScratch members and `out`.
+//
+// Layout: activations are [S, d_model] row-major; projections are computed
+// as matmul(x [S, in], w [in, out]) and scattered (zero arithmetic) into the
+// head-major [H, S, d_head] layout the attention helper and per-head rope
+// slices consume (head slices are then contiguous). Weights are read-only
+// [in, out] views (the Phase 3 mmap pattern); their shapes are re-checked
+// per call (cheap, O(1)) so a re-bound or remapped member cannot slip past
+// the load-time audit — validate_block_weights() is the load-time home for
+// the same checks with block: diagnostics.
+//
+// Block-level prelude (before any stage runs): inputs (x_in, mask, cos, sin),
+// geometry (d_model == heads * d_head, d_head even, positive dims), eps
+// (finite and positive, checked here so the throw names block:), weights,
+// every scratch member against the geometry, and out/scratch disjointness
+// from all inputs (weights included) and pairwise among themselves. A
+// throwing call leaves out and scratch untouched (out-contract class).
+//
+// Sequence per call (one layer; call L times with the out->x_in ping-pong
+// for L layers — out must be disjoint from x_in):
+//   norm1    = rmsnorm(x_in, eps)                       [S, d_model]
+//   q,k,v    = scatter_headmajor(norm1 @ wq/wk/wv)       [H, S, d_head]
+//   q_rope   = rope(q per head, cos, sin)                [H, S, d_head]
+//   k_rope   = rope(k per head, cos, sin)
+//   attn_out = attention(q_rope, k_rope, v, mask)        [H, S, d_head]
+//   attn_merge = scatter_rowmajor(attn_out)             [S, d_model]
+//   o_proj   = attn_merge @ wo                           [S, d_model]
+//   x_resid  = x_in + o_proj                             [S, d_model]
+//   norm2    = rmsnorm(x_resid, eps)                     [S, d_model]
+//   mlp_gate = norm2 @ w_gate; mlp_up = norm2 @ w_up     [S, ffn]
+//   mlp_act  = swiglu(mlp_gate, mlp_up)                  [S, ffn]
+//   mlp_down = mlp_act @ w_down                          [S, d_model]
+//   out      = x_resid + mlp_down                        [S, d_model]
+// cos/sin are [S, d_head/2], shared across heads (hugo's F-13 pin).
+// Every stage maps to an existing ADR 0003 row; the two scatters are exact
+// (zero arithmetic, the k^T copy family). Checkpoints observable after the
+// call: norm1, q, k, v, q_rope, k_rope, attn_out, attn_merge, o_proj,
+// x_resid (never clobbered), norm2, mlp_gate, mlp_up, mlp_act, mlp_down,
+// out, plus the attention internals in attn.{q_s, k_t, scores(=P), masked}.
+// `proj` is a transient per-projection temp by design (not a checkpoint).
+
+namespace forge::models {
+
+// Read-only weight views, [in, out] for the matmul convention:
+//   wq/wk/wv/wo  [d_model, d_model]   wo consumes the merged attention rows
+//   w_gate/w_up  [d_model, ffn]
+//   w_down       [ffn, d_model]
+struct BlockWeights {
+  const Tensor& wq;
+  const Tensor& wk;
+  const Tensor& wv;
+  const Tensor& wo;
+  const Tensor& w_gate;
+  const Tensor& w_up;
+  const Tensor& w_down;
+};
+
+// Dumb data: no methods, no hidden allocation; the caller owns every member.
+// RopeScratch builds member-wise (no default constructor) — construct the
+// nested member in BlockScratch's own initializer list.
+struct BlockScratch {
+  AttentionScratch attn;  // q_s [S,dh], k_t [dh,S], scores/masked [S,S]
+  ops::RopeScratch rope;  // five [S, d_head/2] members
+  Tensor norm1;           // [S, d_model]  F-14 norm-out #1
+  Tensor norm2;           // [S, d_model]  F-14 norm-out #2
+  Tensor proj;            // [S, d_model]  projection temp (not observable)
+  Tensor q;               // [H, S, d_head] head-major projection
+  Tensor k;               // [H, S, d_head]
+  Tensor v;               // [H, S, d_head]
+  Tensor q_rope;    // [H, S, d_head] post-rope q (rope out disjoint from its x)
+  Tensor k_rope;    // [H, S, d_head] post-rope k
+  Tensor attn_out;  // [H, S, d_head]
+  Tensor attn_merge;  // [S, d_model]  merged heads (o-proj input)
+  Tensor o_proj;      // [S, d_model]
+  Tensor x_resid;     // [S, d_model]  first residual add (never clobbered)
+  Tensor mlp_gate;    // [S, ffn]
+  Tensor mlp_up;      // [S, ffn]
+  Tensor mlp_act;     // [S, ffn]  swiglu output (disjoint from its inputs)
+  Tensor mlp_down;    // [S, d_model]
+};
+
+// Load-time weight audit: F32, contiguous, exact shapes for the geometry.
+// block() re-runs the same checks per call; calling this at load gives the
+// failure at the earliest point with block: weights.<name>: diagnostics.
+void validate_block_weights(const BlockWeights& weights, Dim d_model, Dim ffn);
+
+// One pre-norm transformer layer. heads/d_head/ffn/eps are the geometry;
+// d_model is x_in's second dim and must equal heads * d_head (d_head even).
+void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
+           const Tensor& sin, const Tensor& mask, Dim heads, Dim d_head,
+           Dim ffn, float eps, BlockScratch& scratch, Tensor& out);
+
+}  // namespace forge::models

@@ -33,6 +33,7 @@ add_library(forge::core ALIAS forge_core)
 # Architecture-level helpers composed from core ops (causal attention pin).
 add_library(forge_models STATIC
   models/src/attention.cpp
+  models/src/block.cpp
 )
 target_include_directories(forge_models PUBLIC models/include)
 target_link_libraries(forge_models PUBLIC forge::core)
@@ -86,7 +87,10 @@ if(FORGE_BUILD_TESTS)
   gtest_discover_tests(forge_core_tests)
 
   # --- Models tests (F-11)
-  add_executable(forge_models_tests tests/models/attention_test.cpp)
+  add_executable(forge_models_tests
+    tests/models/attention_test.cpp
+    tests/models/block_test.cpp
+  )
   target_link_libraries(forge_models_tests PRIVATE forge::models GTest::gtest_main)
   target_include_directories(forge_models_tests PRIVATE tests)
   gtest_discover_tests(forge_models_tests)

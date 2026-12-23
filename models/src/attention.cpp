@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "slice_view.hpp"
+
 namespace forge::models {
 namespace {
 
@@ -115,16 +117,6 @@ Plan validate(const Tensor& q, const Tensor& k, const Tensor& v,
   return Plan{h, s, d, 1.0f / std::sqrt(static_cast<float>(d))};
 }
 
-Tensor head_ro_view(const Tensor& t, Dim h, Dim s, Dim d) {
-  const float* base = static_cast<const float*>(t.data());
-  return Tensor::view(base + h * s * d, {s, d}, DType::F32, {d, 1});
-}
-
-Tensor head_rw_view(Tensor& t, Dim h, Dim s, Dim d) {
-  float* base = static_cast<float*>(t.data());
-  return Tensor::view(base + h * s * d, {s, d}, DType::F32, {d, 1});
-}
-
 // The explicit k^T materialisation (ADR 0006 §1.4): plain layout copy into
 // the preallocated scratch.k_t, no allocation, no arithmetic.
 void transpose_copy(const float* src, Dim rows, Dim cols, float* dst) {
@@ -142,10 +134,10 @@ void attention(const Tensor& q, const Tensor& k, const Tensor& v,
                const Tensor& mask, AttentionScratch& scratch, Tensor& out) {
   const Plan p = validate(q, k, v, mask, scratch, out);
   for (Dim h = 0; h < p.h; ++h) {
-    const Tensor q_h = head_ro_view(q, h, p.s, p.d);
-    const Tensor k_h = head_ro_view(k, h, p.s, p.d);
-    const Tensor v_h = head_ro_view(v, h, p.s, p.d);
-    Tensor out_h = head_rw_view(out, h, p.s, p.d);
+    const Tensor q_h = detail::head_ro_view(q, h, p.s, p.d);
+    const Tensor k_h = detail::head_ro_view(k, h, p.s, p.d);
+    const Tensor v_h = detail::head_ro_view(v, h, p.s, p.d);
+    Tensor out_h = detail::head_rw_view(out, h, p.s, p.d);
     ops::scale(q_h, p.alpha, scratch.q_s);
     transpose_copy(static_cast<const float*>(k_h.data()), p.s, p.d,
                    static_cast<float*>(scratch.k_t.data()));

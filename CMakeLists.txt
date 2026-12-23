@@ -22,6 +22,7 @@ add_library(forge_core STATIC
   core/src/cpu/allocator.cpp
   core/src/ops/elementwise.cpp
   core/src/ops/embed.cpp
+  core/src/ops/rope.cpp
   core/src/ops/softmax_rmsnorm.cpp
   core/src/ops/matmul.cpp
 )
@@ -72,6 +73,7 @@ if(FORGE_BUILD_TESTS)
     tests/core/ops_scale_test.cpp
     tests/core/ops_swiglu_test.cpp
     tests/core/ops_matmul_test.cpp
+    tests/core/ops_rope_test.cpp
     tests/core/ops_softmax_rmsnorm_test.cpp
     tests/core/shape_test.cpp
     tests/core/tensor_test.cpp

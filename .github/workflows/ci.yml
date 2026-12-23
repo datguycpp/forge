@@ -100,7 +100,16 @@ jobs:
     # build failures are never masked: a genuine failure exits 0 here
     # without a rerun and the build job's red remains the signal.
     needs: build
-    if: failure() && github.run_attempt < 3
+    # Firing condition, corrected on the first real acquisition failure
+    # (run 51225734938): the signature arrives as a `cancelled` needed job,
+    # on which `failure()` is FALSE — the original `if: failure() && ...`
+    # never evaluated true for the very class this job exists to catch.
+    # `!cancelled()` keeps evaluation alive when the needed job is
+    # cancelled (and skips us on a user-cancelled run); `failure()` covers
+    # genuine build failures (the inner signature check then refuses to
+    # rerun); `needs.build.result == 'cancelled'` covers the
+    # runner-acquisition class.
+    if: ${{ !cancelled() && (failure() || needs.build.result == 'cancelled') && github.run_attempt < 3 }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -109,7 +118,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
+          NEEDS_BUILD_RESULT: ${{ needs.build.result }}
         run: |
+          echo "needs.build.result: ${NEEDS_BUILD_RESULT}"
           macos_job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs" \
             --jq '.jobs[] | select(.name == "build (macos-latest)") | {conclusion, steps: (.steps | length), runner_name: (.runner_name // "")}')
           echo "macos job: $macos_job"

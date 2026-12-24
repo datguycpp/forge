@@ -66,6 +66,22 @@ jobs:
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$ASAN_LIB ASAN_OPTIONS=detect_leaks=0"
           cargo test --locked
 
+  tsan:
+    # F-15: the matmul thread pool under ThreadSanitizer (ADR 0009).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # TSan's fixed shadow layout does not fit the runner's default ASLR
+      # entropy ("unexpected memory mapping").
+      - name: Lower ASLR entropy for TSan
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Configure (TSan)
+        run: cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFORGE_ENABLE_TSAN=ON -DFORGE_BUILD_BENCHMARKS=OFF
+      - name: Build (TSan)
+        run: cmake --build build-tsan --parallel
+      - name: Test (TSan)
+        run: ctest --test-dir build-tsan --output-on-failure
+
   rust:
     # R-5: standalone cargo build/test of the Rust FFI crate. The C++ core and
     # FFI layer are built first; the crate's build.rs links libforge_ffi.a

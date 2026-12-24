@@ -3,9 +3,12 @@
 // ADR 0003 §4 hermetic vector reader, format version 1. Implements the
 // normative reader order exactly: (1) magic/format/criterion-revision hard
 // errors, (2) bounds checks, (3) checksum, (4) per-tensor span checks, (5)
-// view construction. Header-only; the backing store is shared so the input
-// views stay valid for the object's lifetime. Inputs load as read-only
-// views (never writable); references are F64 spans.
+// view construction. Header-only. Payloads are copied out of the file bytes
+// into aligned storage the reader owns: the .frgv format has no payload
+// alignment, so typed views over the raw bytes would be misaligned loads.
+// Inputs load as read-only views over that storage (never writable);
+// references are F64 spans over it. Copies happen only after the checksum and
+// span checks have passed.
 //
 // Single-writer rule: the only writer of these files is tools/gen_vectors.py.
 // Hostile-format tests mutate bytes of generator-produced files in memory.
@@ -19,7 +22,6 @@
 #include <forge/shape.hpp>
 #include <forge/tensor.hpp>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -144,8 +146,6 @@ class VectorFile {
         static_cast<std::size_t>(n_inputs) + n_outputs;
 
     VectorFile vf;
-    vf.bytes_ =
-        std::make_shared<std::vector<std::byte>>(bytes);  // owns the payloads
     vf.seed_ = seed;
     vf.generator_ = std::move(generator);
     vf.numpy_version_ = std::move(numpy_version);
@@ -154,7 +154,7 @@ class VectorFile {
     vf.blocks_.reserve(block_count);
 
     // (2) header walk with bounds checks; blocks in declared order.
-    const std::byte* base = vf.bytes_->data();
+    const std::byte* base = bytes.data();
     for (std::size_t i = 0; i < block_count; ++i) {
       TensorBlock b;
       b.name = c.string();
@@ -248,23 +248,32 @@ class VectorFile {
       }
     }
 
-    // (5) view construction: inputs as read-only views over the reader-owned
-    // backing store; references as F64 spans. Host is little-endian (x86-64,
-    // arm64); F32/F64 are loaded as native LE per the format.
+    // (5) view construction: each payload is copied into aligned storage of
+    // its element type (F32 inputs, F64 references). The copy is a byte copy
+    // (memcpy), so the file's unaligned offsets are never read through a typed
+    // pointer. Host is little-endian (x86-64, arm64); the bytes are native LE
+    // per the format.
     vf.input_views_.assign(block_count, std::nullopt);
     vf.reference_spans_.assign(block_count, {});
+    vf.f32_payloads_.assign(block_count, {});
+    vf.f64_payloads_.assign(block_count, {});
     for (std::size_t i = 0; i < block_count; ++i) {
       const TensorBlock& b = vf.blocks_[i];
       if (b.numel == 0) continue;  // stays nullopt
+      const std::size_t n = static_cast<std::size_t>(b.byte_len);
       if (b.kind == 0) {
+        std::vector<float>& store = vf.f32_payloads_[i];
+        store.resize(n / sizeof(float));
+        std::memcpy(store.data(), base + b.payload_offset, n);
         vf.input_views_[i] =
-            Tensor::view(static_cast<const void*>(base + b.payload_offset),
-                         b.sizes, DType::F32, b.strides);
+            Tensor::view(static_cast<const void*>(store.data()), b.sizes,
+                         DType::F32, b.strides);
       } else {
-        const auto* p =
-            reinterpret_cast<const double*>(base + b.payload_offset);
-        vf.reference_spans_[i] =
-            std::span<const double>(p, static_cast<std::size_t>(b.numel));
+        std::vector<double>& store = vf.f64_payloads_[i];
+        store.resize(n / sizeof(double));
+        std::memcpy(store.data(), base + b.payload_offset, n);
+        vf.reference_spans_[i] = std::span<const double>(
+            store.data(), static_cast<std::size_t>(b.numel));
       }
     }
     return vf;
@@ -355,8 +364,12 @@ class VectorFile {
     bool at_end() const { return pos == size; }
   };
 
-  std::shared_ptr<std::vector<std::byte>> bytes_;
   std::vector<TensorBlock> blocks_;
+  // Aligned owned payload storage, one slot per block (only the slot of the
+  // block's element type is used). Inner buffers never reallocate after
+  // parse, so the views stay valid across moves of the VectorFile.
+  std::vector<std::vector<float>> f32_payloads_;
+  std::vector<std::vector<double>> f64_payloads_;
   std::vector<std::optional<Tensor>> input_views_;
   std::vector<std::span<const double>> reference_spans_;
   const ToleranceRow* row_ = nullptr;

@@ -68,9 +68,10 @@ state.
 ## 3. Workspace
 
 No heap allocation and no tensor allocation (ADR 0002 §6). The only buffers are
-on the calling thread's stack:
+on the stack of the thread that runs the kernel, the caller or a worker:
 
-- SME2: the transposed panel of `a`, 64 KiB.
+- SME2: the transposed panel of `a`, 64 KiB. A split SME2 product (§4) uses
+  64 KiB on each participating worker's stack as well as on the caller's.
 - x86-64 and portable: the packed strip of `b`, `k block × tile width` floats
   (at most 16 KiB).
 - NEON: none; `b` is read in place.
@@ -110,8 +111,9 @@ physical cores (at most 8). Workers do not spin before sleeping: spinning for
   runs with those that exist.
 - Products below `M*K*N = 2^21` stay on the caller: threading them was slower.
 - `ops::set_num_threads(n)`: 1 never touches the pool, 0 restores the default
-  (performance cores, or all physical cores on macOS with SME2; at most 8;
-  half the logical CPUs on x86-64), at most 64.
+  (performance cores, or all physical cores on macOS with SME2; at most 8), at
+  most 64. Where the OS gives no core count (Linux, for one), the usable
+  logical CPUs are counted instead, and that count is halved on x86-64.
 
 **Relation to ADR 0002 §5.** That section says `ops::` functions use no global
 state and may run concurrently. The pool and the thread count are process-wide

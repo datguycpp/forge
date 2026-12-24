@@ -35,11 +35,6 @@ Tensor make_f32(std::vector<Dim> sizes, const std::vector<float>& vals) {
   return t;
 }
 
-std::vector<float> read_back(const Tensor& t) {
-  const auto* p = static_cast<const float*>(t.data());
-  return std::vector<float>(p, p + t.numel());
-}
-
 std::vector<float> pattern(std::size_t n, int seed) {
   std::vector<float> v(n);
   for (std::size_t i = 0; i < n; ++i) {

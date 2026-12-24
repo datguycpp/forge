@@ -94,6 +94,11 @@ if(FORGE_BUILD_TESTS)
   target_link_libraries(forge_models_tests PRIVATE forge::models GTest::gtest_main)
   target_include_directories(forge_models_tests PRIVATE tests)
   gtest_discover_tests(forge_models_tests)
+
+  # --- FFI C ABI tests (R-2, ADR 0007 §3/§7b): plain ctest and sanitizer legs
+  add_executable(forge_ffi_tests tests/ffi/ffi_test.cpp)
+  target_link_libraries(forge_ffi_tests PRIVATE forge_ffi GTest::gtest_main)
+  gtest_discover_tests(forge_ffi_tests)
 endif()
 
 # --- Benchmarks (I-4) --------------------------------------------------------

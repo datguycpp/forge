@@ -144,6 +144,7 @@ if(FORGE_BUILD_TESTS)
     tests/core/ops_matmul_kernels_test.cpp
     tests/core/ops_rope_test.cpp
     tests/core/ops_softmax_rmsnorm_test.cpp
+    tests/core/ops_special_values_test.cpp
     tests/core/shape_test.cpp
     tests/core/tensor_test.cpp
     tests/core/vector_test.cpp

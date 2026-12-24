@@ -182,24 +182,27 @@ Readings:
 
 ### Where the block's time goes now
 
-`sample`, top-of-stack shares, rounded:
+Measured with a scratch build of `block.cpp` and `attention.cpp` with a timer
+around every call, linked against the unchanged library. Its totals are within
+3% of the benchmarks. (An earlier sampled table here overstated matmul; it did
+not agree with the standalone timings.)
 
-| Case | matmul | softmax + `expf` | everything else |
-|---|---|---|---|
-| Block/1 | about 97% | under 1% | about 2% |
-| Block/128 | about 88% | about 9% | about 3% |
-| Block/512 | about 80% | about 16% | about 4% |
-| Attention/128 | about 28% | about 63% | about 9% |
-| Attention/512 | about 31% | about 60% | about 9% |
+| Case | matmul | softmax | swiglu | rmsnorm | rope | add | other |
+|---|---|---|---|---|---|---|---|
+| Block/1 | 96.5% | 0.1% | 0.6% | 0.1% | 0.9% | 0.1% | 1.7% |
+| Block/16 | 88.4% | 0.7% | 6.6% | 1.2% | 1.0% | 0.3% | 1.8% |
+| Block/128 | 74.2% | 8.3% | 11.9% | 2.2% | 1.2% | 0.9% | 1.3% |
+| Block/512 | 57.6% | 25.1% | 11.2% | 2.1% | 1.2% | 1.9% | 0.9% |
+| Attention/128 | 17.8% | 73.5% | - | - | - | 4.7% | 4.0% |
+| Attention/512 | 14.7% | 79.7% | - | - | - | 4.8% | 0.8% |
 
-Matmul still dominates the block. Inside attention, softmax (mostly `expf`) is
-now the largest cost.
+Matmul still dominates short sequences. Softmax and SwiGLU, both bound by
+`exp`, are next, and softmax is most of attention.
 
 ### `matmul_nt` (ADR 0006): not built
 
-The `k^T` copy is inlined into `models::attention`, so its samples count there:
-about 1% of `Attention/128` and under 1% of `Attention/512`. A matmul that
-reads `b` transposed would not be worth another kernel family now.
+The `k^T` copy is 0.9% of `Attention/128` and 0.4% of `Attention/512`. A matmul
+that reads `b` transposed would not be worth another kernel family now.
 
 ## Crossovers and constants
 

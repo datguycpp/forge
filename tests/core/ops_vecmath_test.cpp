@@ -162,7 +162,8 @@ TEST(VecMath, SoftmaxAndRmsnormFollowTheDocumentedOrder) {
         ASSERT_TRUE(same_bits(got[i], e[i]))
             << kernel.name << " softmax n=" << n << " i=" << i;
       }
-      // Its own statement, so no compiler may fuse it with the + eps.
+      // Built with -ffp-contract=off (CMakeLists.txt): separate statements
+      // alone do not stop GCC from fusing this multiply with the + eps.
       const float mean = lane_sum(squares) * (1.0f / static_cast<float>(n));
       const float denom = std::sqrt(mean + 1e-5f);
       kernel.rmsnorm(x.data(), got.data(), n, 1e-5f);

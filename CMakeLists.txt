@@ -157,6 +157,12 @@ if(FORGE_BUILD_TESTS)
   target_include_directories(forge_core_tests PRIVATE tests core/src)
   target_compile_definitions(forge_core_tests
     PRIVATE FORGE_VECTORS_DIR="${CMAKE_SOURCE_DIR}/tests/vectors")
+  # This file writes out the documented rmsnorm arithmetic as its reference, so
+  # it needs the kernels' rule: GCC fuses across statements by default.
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(tests/core/ops_vecmath_test.cpp
+      PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  endif()
   gtest_discover_tests(forge_core_tests)
 
   # --- Models tests (F-11)

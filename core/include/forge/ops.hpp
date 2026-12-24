@@ -89,10 +89,11 @@ MatmulRounding matmul_rounding() noexcept;
 // Most threads one matmul may use, the calling thread included. A process-wide
 // setting that affects speed only, never results. 1 runs on the calling thread
 // and never creates or touches the pool; 0 restores the default (the
-// performance-core count, at most 8); values above 64 are taken as 64;
-// negative values throw std::invalid_argument. Kernels that do not gain from
-// threads (SME2) ignore it, as do small products. A call made while another
-// thread is using the pool runs on its caller.
+// performance-core count, or all physical cores on a macOS machine with SME2;
+// at most 8); values above 64 are taken as 64; negative values throw
+// std::invalid_argument. Products that do not gain from threads ignore it:
+// small ones, and with SME2 those whose b is small enough to stay in cache.
+// A call made while another thread is using the pool runs on its caller.
 void set_num_threads(int n);
 int num_threads() noexcept;
 

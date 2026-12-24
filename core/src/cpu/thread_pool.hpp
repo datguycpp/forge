@@ -20,7 +20,9 @@ inline constexpr int kMaxThreads = 64;
 void parallel_chunks(int threads, int chunks, ChunkFn fn, void* ctx) noexcept;
 
 // Performance-core count where the OS tells us, otherwise a conservative
-// estimate from the usable logical CPUs; at most 8.
-int default_thread_count() noexcept;
+// estimate from the usable logical CPUs; at most 8. all_cores counts the
+// efficiency cores too, on macOS: an SME machine gains from the SME unit and
+// memory path of their cluster.
+int default_thread_count(bool all_cores) noexcept;
 
 }  // namespace forge::cpu

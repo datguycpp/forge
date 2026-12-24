@@ -85,7 +85,8 @@ void set_num_threads(int n) {
 int num_threads() noexcept {
   const int n = g_threads.load();
   if (n != 0) return n;
-  static const int fallback = cpu::default_thread_count();
+  static const int fallback =
+      cpu::default_thread_count(cpu::matmul_kernels().back().streaming);
   return fallback;
 }
 

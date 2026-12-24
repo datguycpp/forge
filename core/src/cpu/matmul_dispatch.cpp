@@ -103,12 +103,11 @@ void matmul_dispatch(const float* a, const float* b, float* c, Dim m, Dim k,
                      Dim n, int threads) noexcept {
   const KernelList& list = kernel_list();
   const MatmulKernel* kernel = &list.items[list.size - 1];
-#if defined(__aarch64__)
-  if (!kernel->threadable &&
+  if (kernel->streaming &&
       (n < kernel->col_tile || work(m, k, n) < kSmeMinWork)) {
-    --kernel;
+    --kernel;  // NEON: the same bits, both fused
   }
-#endif
+  if (k * n < kernel->split_min_b) threads = 1;
   matmul_run(*kernel, a, b, c, m, k, n, threads);
 }
 

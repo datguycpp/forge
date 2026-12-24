@@ -381,6 +381,26 @@ TEST(MatmulKernels, PublicDispatchMatchesReferenceAcrossItsThresholds) {
   }
 }
 
+// Products whose b is past the size at which dispatch starts to split even the
+// SME2 kernel, one and several rows.
+TEST(MatmulKernels, PublicDispatchMatchesReferenceWhenItSplits) {
+  const Dim k = 896, n = 2400;  // k * n > 2^21
+  for (const Dim m : {1, 3, 16, 70}) {
+    const auto a = random_values(m * k, 23);
+    const auto b = random_values(k * n, 24);
+    const auto want = naive(a, b, m, k, n, ops::matmul_rounding());
+    for (const int threads : {1, 3, 8}) {
+      ops::set_num_threads(threads);
+      std::vector<float> c(static_cast<std::size_t>(m * n), 7.0f);
+      Tensor out = Tensor::view(c.data(), {m, n}, DType::F32);
+      ops::matmul(read_only_matrix(a, m, k), read_only_matrix(b, k, n), out);
+      ops::set_num_threads(0);
+      ASSERT_EQ(first_difference(c.data(), want.data(), m * n), -1)
+          << "m=" << m << " threads=" << threads;
+    }
+  }
+}
+
 TEST(MatmulKernels, ZeroInnerDimensionWritesPositiveZeros) {
   for (const MatmulKernel& kernel : cpu::matmul_kernels()) {
     for (const int t : thread_counts()) {

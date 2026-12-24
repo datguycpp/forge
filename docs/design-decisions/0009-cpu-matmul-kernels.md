@@ -51,7 +51,8 @@ from it. No kernel skips a zero multiplicand (0 × Inf is NaN).
   `target("sme2")`, GCC spells it `target("+sme2")`, so a GCC arm64 build gets
   NEON. CMake prints whether SME2 is built.
 - On an SME2 machine, `ops::matmul` uses NEON for products narrower than one
-  SME2 column tile or with `M*K*N < 4096`.
+  SME2 column tile or with `M*K*N < 4096`. When it splits an SME2 product
+  across threads is in §4.
 - SME2 reads the streaming vector length at run time and assumes no value.
 
 ### SME2 and ZA
@@ -76,9 +77,27 @@ on the calling thread's stack:
 
 ## 4. Threading
 
-SME2 is not threaded: the M4 has one SME unit per core cluster. The other
-kernels split the output into rectangles, each computed over the whole of k, so
+Kernels split the output into rectangles, each computed over the whole of k, so
 the split cannot change a bit.
+
+**SME2 is split only when `k × n ≥ 2^21`** (b is 8 MiB or more). The M4 has one
+SME unit per core cluster, so threads sharing a unit get in each other's way:
+on products whose b stays in cache, splitting was up to 2× slower. A large b
+makes the product memory-bound, and then the efficiency cluster's own unit and
+memory path help. This covers the decode step, whose one-row products over the
+weights are the slowest part of the block. Measured on the whole block with
+several layers' weights walked in turn (seven interleaved rounds against
+single-threaded SME2, medians):
+
+| S | 1 | 16 | 128 | 512 |
+|---|---|---|---|---|
+| block time saved | 19–21% | 27% | 23% | 11% |
+
+Splitting NEON instead of SME2 was slower inside the block, although it was
+faster in an isolated benchmark of one wide row. Because the gain needs the
+efficiency cores, the default thread count on a macOS machine with SME2 is all
+physical cores (at most 8). Workers do not spin before sleeping: spinning for
+50 or 200 µs gained nothing and often lost.
 
 - One persistent pool, created on first use, with detached workers. It is
   never destroyed, so no worker can touch a dead object during process exit.
@@ -91,7 +110,8 @@ the split cannot change a bit.
   runs with those that exist.
 - Products below `M*K*N = 2^21` stay on the caller: threading them was slower.
 - `ops::set_num_threads(n)`: 1 never touches the pool, 0 restores the default
-  (performance cores, at most 8; half the logical CPUs on x86-64), at most 64.
+  (performance cores, or all physical cores on macOS with SME2; at most 8;
+  half the logical CPUs on x86-64), at most 64.
 
 **Relation to ADR 0002 §5.** That section says `ops::` functions use no global
 state and may run concurrently. The pool and the thread count are process-wide
@@ -144,8 +164,7 @@ A deliberately dropped k step at a block edge made five tests fail. The CI
   such a run. Speed and blocking constants are unverified on real hardware.
 - The GCC and Linux build of these files was not run locally.
 - Only one SME vector length (512 bits) was run.
-- A single wide row is memory-bound, and threaded NEON beat SME2 on it in an
-  isolated benchmark. Dispatch does not use this yet.
+- The SME2 split threshold and thread count were measured on a base M4 only.
 
 ## 9. Not covered here
 

@@ -30,6 +30,9 @@ struct MatmulKernel {
   Dim col_tile;   // output columns per tile
   Dim rows_path;  // m <= this takes the row-at-a-time path (0: never)
   Dim pack_rows;  // m > this packs b; 0: never (CPU kernels only)
+  // What matmul_dispatch needs beyond the above.
+  bool streaming = false;  // SME: has an entry cost, NEON serves tiny shapes
+  Dim split_min_b = 0;     // dispatch splits only if b has k * n >= this
 };
 
 // The kernels this binary holds and this machine can execute, in order of

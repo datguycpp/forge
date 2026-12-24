@@ -410,7 +410,7 @@ void register_kernel_benchmarks() {
                               std::to_string(k) + "/" + std::to_string(n);
     for (const forge::cpu::MatmulKernel& kernel :
          forge::cpu::matmul_kernels()) {
-      for (const int threads : {1, 4}) {
+      for (const int threads : {1, 4, 8}) {
         if (threads > 1 && !kernel.threadable) continue;
         const std::string name = std::string("BM_Kernel/") + kernel.name +
                                  "/t" + std::to_string(threads) + shape;
@@ -516,7 +516,7 @@ void print_header() {
       "    Block          S x 896, biases on q/k/v, S=1,16,128,512; "
       "member i seed=0x%llX+i\n"
       "    MatmulShape    M x K x N at the block's shapes, S=1,16,128,512\n"
-      "    Kernel         each matmul kernel alone, 1 and 4 threads\n\n",
+      "    Kernel         each matmul kernel alone, 1, 4 and 8 threads\n\n",
       static_cast<unsigned long long>(kSeedA),
       static_cast<unsigned long long>(kSeedB),
       static_cast<unsigned long long>(kSeedX),

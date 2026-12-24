@@ -121,17 +121,17 @@ void parallel_chunks(int threads, int chunks, ChunkFn fn, void* ctx) noexcept {
   p->busy.store(false);
 }
 
-int default_thread_count() noexcept {
+int default_thread_count(bool all_cores) noexcept {
   int count = 0;
   bool logical = true;  // false once `count` is known to be physical cores
 #if defined(__APPLE__)
   std::size_t size = sizeof count;
-  if (sysctlbyname("hw.perflevel0.physicalcpu", &count, &size, nullptr, 0) !=
-      0) {
-    count = 0;
-  }
+  const char* const name =
+      all_cores ? "hw.physicalcpu" : "hw.perflevel0.physicalcpu";
+  if (sysctlbyname(name, &count, &size, nullptr, 0) != 0) count = 0;
   logical = count <= 0;
 #elif defined(__linux__)
+  static_cast<void>(all_cores);  // the affinity mask is all we are told
   cpu_set_t set;
   if (sched_getaffinity(0, sizeof set, &set) == 0) count = CPU_COUNT(&set);
 #endif

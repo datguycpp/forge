@@ -44,6 +44,11 @@ constexpr Dim kPanelFloats = 16384;
 // a row is one pass over k (n <= col_tile^2); otherwise the FMOPA panel is
 // faster (measured on Apple M4).
 constexpr Dim kRowsPath = 2;
+// Splitting across threads pays only once b (k x n floats) does not sit in
+// cache, so that the product is bound by memory: each core cluster has one SME
+// unit, and threads sharing it only get in each other's way. 8 MiB of b,
+// measured on Apple M4.
+constexpr Dim kSplitMinB = Dim{1} << 21;
 
 bool has_sme2() noexcept {
 #if defined(__APPLE__)
@@ -325,8 +330,9 @@ void kernel(const float* a, Dim lda, const float* b, Dim ldb, float* c, Dim ldc,
 void add_sme2_kernels(KernelList& list) noexcept {
   if (!has_sme2()) return;
   const Dim width = 2 * streaming_vl_floats();
-  list.add({"sme2", ops::MatmulRounding::Fused, false, &kernel,
-            kPanelFloats / width, width, width, kRowsPath, 0});
+  list.add({"sme2", ops::MatmulRounding::Fused, true, &kernel,
+            kPanelFloats / width, width, width, kRowsPath, 0, true,
+            kSplitMinB});
 }
 
 }  // namespace forge::cpu

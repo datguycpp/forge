@@ -74,6 +74,29 @@ jobs:
           FORGE_CORE_LIB_DIR: ${{ github.workspace }}/build
         run: cargo clippy --locked --all-targets -- -D warnings
 
+  rust-macos:
+    # R-5 macOS leg: the Rust FFI tests on Apple, where the C++ runtime is
+    # libc++ (build.rs picks `c++` from the target vendor). This is the guard
+    # for the macOS link regression; the ubuntu `rust` job above does not
+    # exercise it. The job name is deliberately NOT `build (macos-latest)`:
+    # that exact name is what macos-retry and heal.yml match on, so no other
+    # job may take it.
+    name: rust (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build C++ core + FFI layer
+        run: cmake --build build --parallel --target forge_ffi
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        run: rustup show
+      - name: cargo test (standalone, FORGE_CORE_LIB_DIR linkage, libc++)
+        working-directory: ffi/rust/forge-ffi
+        env:
+          FORGE_CORE_LIB_DIR: ${{ github.workspace }}/build
+        run: cargo test --locked
+
   format:
     # F-8: exact pip pin — clang-format output churns across versions and an
     # unpinned check will randomly redden main. Bump together with

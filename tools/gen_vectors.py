@@ -653,9 +653,9 @@ def _block_config(S, H, KV, dh, ffn, layers, eps, base, bias):
     biases carry scale 0.5 so a dropped bias is visible above the row."""
     assert H % KV == 0, "grouped heads must divide evenly"
     assert dh % 2 == 0, "rope half-split needs even d_head"
-    assert KV == H or len({S, H, KV, dh, ffn}) == 5, (
-        "S, heads, kv_heads, d_head, ffn must be pairwise distinct "
-        "(KV == H only for the ungrouped case)")
+    assert KV == H or len({S, H, KV, dh, ffn, H // KV}) == 6, (
+        "S, heads, kv_heads, d_head, ffn and heads/kv_heads must be pairwise "
+        "distinct (KV == H only for the ungrouped case)")
 
     def build(rng):
         d, kvd, half = H * dh, KV * dh, dh // 2
@@ -700,6 +700,12 @@ def _from_heads(a):
 
 
 def _generate_block_pipeline(spec):
+    """Stage-fed protocol (ADR 0008 §5, ADR 0006 §2). Every stage's F32 input
+    bits are carried in the file as "l{L}.s.<stage>" inputs; the reference for
+    a stage is the F64 computation of exactly those carried bits, so the
+    reference carries no upstream drift. The runner runs each stage op on the
+    carried bits; wiring of models::block() is checked bitwise by the runner's
+    composed recomputation (block_vectors_test.cpp)."""
     rng = np.random.default_rng(spec["seed"])
     cfg = spec["build"](rng)
     ins = {n: np.asarray(a, np.float32) for n, a in cfg["inputs"]}
@@ -714,12 +720,17 @@ def _generate_block_pipeline(spec):
     def f64(a):
         return np.asarray(a, np.float64)
 
-    refs = []  # (name, ref64), in emission order
+    refs = []     # (name, ref64), in emission order
+    carried = []  # (name, f32 array): stage-fed inputs, in emission order
 
     def emit(name, row, m32, ref64):
         certify(f"{spec['op']}.{name}", m32, ref64, row)
         refs.append((name, ref64))
         return m32
+
+    def carry(name, a32):
+        carried.append((name, np.ascontiguousarray(a32, np.float32)))
+        return a32
 
     x32 = ins["x"]
     for layer in range(cfg["layers"]):
@@ -727,14 +738,17 @@ def _generate_block_pipeline(spec):
         wq, wk, wv, wo = ins[p + "wq"], ins[p + "wk"], ins[p + "wv"], ins[p + "wo"]
         w_gate, w_up, w_down = ins[p + "w_gate"], ins[p + "w_up"], ins[p + "w_down"]
 
+        carry(p + "s.x", x32)
         n1 = emit(p + "norm1", "rmsnorm", m32_rmsnorm(x32, eps32),
                   ref_rmsnorm(f64(x32), eps64))
+        carry(p + "s.n1", n1)
 
         def project(tag, w32, bias_key, heads_n):
             pre32 = m32_matmul(n1, w32)
             pre64 = ref_matmul(f64(n1), f64(w32))
             if p + bias_key in ins:
                 emit(p + tag + "_pre", "matmul", pre32, pre64)
+                carry(p + "s." + tag + "_pre", pre32)
                 b32 = ins[p + bias_key]
                 post32 = m32_add(pre32, b32)  # F32 row add after the matmul
                 post64 = ref_add(f64(pre32), f64(b32))
@@ -743,8 +757,9 @@ def _generate_block_pipeline(spec):
             # Biased projections are scored by the bias add's own row (the
             # post-bias op, ADR 0008 §3); unbiased ones by the matmul row.
             row = "elementwise" if p + bias_key in ins else "matmul"
-            return emit(p + tag, row, _to_heads(post32, heads_n),
-                        _to_heads(post64, heads_n))
+            post_h = _to_heads(post32, heads_n)
+            carry(p + "s." + tag, post_h)
+            return emit(p + tag, row, post_h, _to_heads(post64, heads_n))
 
         qh = project("q", wq, "bq", H)
         kh = project("k", wk, "bk", KV)
@@ -754,6 +769,7 @@ def _generate_block_pipeline(spec):
         emit(p + "q_rope", "rope", qr32, ref_rope(f64(qh), f64(cos), f64(sin)))
         kr32 = m32_rope(kh, cos, sin)
         emit(p + "k_rope", "rope", kr32, ref_rope(f64(kh), f64(cos), f64(sin)))
+        carry(p + "s.k_rope", kr32)
 
         qs32 = np.empty((H, S, dh), np.float32)
         qs64 = np.empty((H, S, dh), np.float64)
@@ -778,40 +794,55 @@ def _generate_block_pipeline(spec):
             p64[h] = ref_softmax(f64(ms32[h]))
             ao32[h] = m32_matmul(p32[h], vh[kv])
             ao64[h] = ref_matmul(f64(p32[h]), f64(vh[kv]))
+        carry(p + "s.q_rope", qr32)
+        carry(p + "s.q_s", qs32)
         emit(p + "q_s", "elementwise", qs32, qs64)
+        carry(p + "s.scores", sc32)
         emit(p + "scores", "matmul", sc32, sc64)
+        carry(p + "s.masked", ms32)
         emit(p + "masked", "mask_stage", ms32, ms64)
+        carry(p + "s.p", p32)
         emit(p + "p", "masked_softmax", p32, p64)
         emit(p + "attn_out", "matmul", ao32, ao64)
 
+        carry(p + "s.attn_out", ao32)
         am32 = _from_heads(ao32)
-        am64 = _from_heads(ao64)
-        emit(p + "attn_merge", "elementwise", am32, am64)
+        # An exact copy: the reference is the F64 image of the same bits, so
+        # its error is zero by construction (ADR 0006 §2).
+        emit(p + "attn_merge", "elementwise", am32, f64(am32))
+        carry(p + "s.attn_merge", am32)
         o32 = m32_matmul(am32, wo)
         emit(p + "o_proj", "matmul", o32, ref_matmul(f64(am32), f64(wo)))
+        carry(p + "s.o_proj", o32)
         xr32 = m32_add(x32, o32)
         emit(p + "x_resid", "elementwise", xr32, ref_add(f64(x32), f64(o32)))
+        carry(p + "s.x_resid", xr32)
 
         n2 = emit(p + "norm2", "rmsnorm", m32_rmsnorm(xr32, eps32),
                   ref_rmsnorm(f64(xr32), eps64))
+        carry(p + "s.norm2", n2)
         g32 = m32_matmul(n2, w_gate)
         emit(p + "mlp_gate", "matmul", g32, ref_matmul(f64(n2), f64(w_gate)))
         u32 = m32_matmul(n2, w_up)
         emit(p + "mlp_up", "matmul", u32, ref_matmul(f64(n2), f64(w_up)))
+        carry(p + "s.mlp_gate", g32)
+        carry(p + "s.mlp_up", u32)
         # swiglu's value comparison is regime-bound through silu (ADR 0003).
         g64 = f64(g32)
         assert np.all(-g64[np.isfinite(g64)] < 88.72), (
             "block case violates the swiglu regime bound -gate < 88.72")
         a32 = m32_swiglu(g32, u32)
         emit(p + "mlp_act", "swiglu", a32, ref_swiglu(g64, f64(u32)))
+        carry(p + "s.mlp_act", a32)
         d32 = m32_matmul(a32, w_down)
         emit(p + "mlp_down", "matmul", d32, ref_matmul(f64(a32), f64(w_down)))
+        carry(p + "s.mlp_down", d32)
         out32 = m32_add(xr32, d32)
         emit(p + "out", "elementwise", out32, ref_add(f64(xr32), f64(d32)))
-        x32 = out32  # the next layer reads this layer's mirror out
+        x32 = out32  # the next layer's stage-fed x is this layer's mirror out
 
-    return build_file(spec["op"], spec["row"], spec["seed"], cfg["inputs"],
-                      refs, spec["reduction"])
+    return build_file(spec["op"], spec["row"], spec["seed"],
+                      list(cfg["inputs"]) + carried, refs, spec["reduction"])
 
 
 case("block_pipeline_small", BLOCK_OP, "elementwise", 150, 2,
@@ -820,10 +851,12 @@ case("block_pipeline_small", BLOCK_OP, "elementwise", 150, 2,
 
 
 # Qwen-like (ADR 0008 §4 structure at a small geometry): grouped K/V
-# (heads 4 over kv 2), q/k/v biases, eps 1e-6 and RoPE base 1e6 as in the
-# target config; pairwise-distinct S, heads, kv, d_head, ffn.
+# (heads 6 over kv 3, group 2), q/k/v biases, eps 1e-6 and RoPE base 1e6 as in
+# the target config. S, heads, kv, d_head, ffn and heads/kv (5, 6, 3, 4, 10, 2)
+# are pairwise distinct. kv = 3 keeps h / kv in range, so a wrong group
+# mapping h / kv is caught by value, not by an out-of-bounds read.
 case("block_pipeline_qwen_like", BLOCK_OP, "elementwise", 151, 2,
-     _block_config(S=5, H=4, KV=2, dh=6, ffn=10, layers=2, eps=1e-6,
+     _block_config(S=5, H=6, KV=3, dh=4, ffn=10, layers=2, eps=1e-6,
                    base=1e6, bias=True))
 
 

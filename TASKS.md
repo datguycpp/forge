@@ -36,9 +36,9 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 
 ## Milestone M2 — Transformer implementation (Phase 2)
 
-Goal: a working decoder-only transformer block with validated forward-pass
-execution (per-layer intermediate outputs checked against F64 references
-through the ADR 0003 harness).
+Goal: a working decoder-only transformer with validated forward-pass execution
+(per-layer intermediate outputs checked against F64 references through the ADR
+0003 harness). The block is done (F-13); the assembled decoder is F-16.
 
 ### Pre-kernel pin (blocking-first, like ADR 0002 was for M1)
 
@@ -54,10 +54,11 @@ through the ADR 0003 harness).
 | F-9 | Embeddings (token embedding lookup) + out-contract tests | forge/hugo | done | P-1 |
 | F-10 | RoPE (rotation-only, composed) + measured-floor row derivation + mirror-order note in ops.hpp | forge/hugo | done | P-1, F-9 |
 | F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | done | F-9 |
-| F-12 | SwiGLU (gate * silu(x2) projected matmuls) | forge/greg | done | F-9 |
+| F-12 | SwiGLU (`silu(gate) * up`; the projections are in the block, F-13) | forge/greg | done | F-9 |
 | F-13 | Transformer block: grouped-query K/V (kv_heads) and optional q/k/v biases (ADR 0008); `block_pipeline` vectors (2 cases, 2 layers each, per-checkpoint F64) run through `models::block()` by forge_models_tests | forge/greg + forge/hugo | done | F-10, F-11, F-12 |
 | F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the M1 kernel (interface confirm, expected no-op) | forge/hugo | open | F-11 |
 | F-15 | Fast CPU matmul (SME2, NEON, AVX2, SSE2, portable) with a thread pool, bit-exact to `matmul_naive`; benchmarks and ADR 0009 | forge | review | F-13 |
+| F-16 | Assembled decoder: embedding, a stack of blocks, final norm and logits, with validated intermediate outputs (the rest of the Phase 2 exit criterion) | unassigned | open | F-9, F-13 |
 
 ### Infrastructure
 
@@ -65,7 +66,7 @@ through the ADR 0003 harness).
 |----|------|-------|--------|---------|
 | I-5 | Contiguous-pressure instrumentation: counting/timing shim in `ops_util` (compile-flag bench mode), per-op non-contiguous frequency + `.contiguous()` copy time vs kernel time; report in docs/benchmarks/ with anti-anecdote header. Constraint: must not perturb the numerical path (no row changes, no vector regeneration) | forge/hugo | open | — |
 | I-6 | Auto-retry CI workflow step for the macos runner-acquisition failure class (bob's follow-up from Phase 1) | forge/bob | in-progress | — |
-| R-2 | FFI proof PR: `forge_ffi.h` C ABI + translation layer, three Rust handle wrappers (model/session/loan) with Drop frees, view validation via `required_elements`, the single-loan generation rule + stale-loan status error, Rust integration tests (ADR 0007 §3/§7b) | forge/bob | done | ADR 0007 |
+| R-2 | FFI proof PR: `forge_ffi.h` C ABI + translation layer, Rust wrappers for model, session (both freed on drop) and loan (freed with its session), view validation via `required_elements`, the single-loan generation rule + stale-loan status error, Rust integration tests (ADR 0007 §3/§7b) | forge/bob | done | ADR 0007 |
 | R-5 | Rust CI leg: `rust-toolchain.toml` pin (1.100.1), `cargo test` + `clippy -- -D warnings` fifth leg, `cargo fmt --check` in the format job, `build.rs` + `FORGE_CORE_LIB_DIR` linkage, ASan-over-FFI proof; corrosion `v0.6.1`: verified spike (rlib crate not importable), deferred to the Phase 5 bin/staticlib target | forge/greg | done | R-2 |
 
 ### Room decisions on record (M2)

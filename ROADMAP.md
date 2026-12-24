@@ -38,7 +38,7 @@ forward pass with intermediate outputs checked against reference.
   stage checked against F64 references over two layers (F-13, ADR 0008)
 - [ ] RMSNorm reuse audit (F-14)
 - [ ] Assembled decoder: embedding, a stack of blocks, final norm and logits,
-  with validated intermediate outputs
+  with validated intermediate outputs (F-16)
 
 **Exit criteria:** A working decoder-only transformer with validated
 intermediate outputs. Not met yet: the last two items are open.
@@ -62,8 +62,8 @@ handling, chat templates, local CLI.
 
 KV caching, prefill/decode separation, memory optimization, reusable buffers.
 
-Runtime language: Rust for now (ADR 0007). A later move to Blood is planned and
-is decided at the start of this phase; see "Runtime language" in
+Runtime language: Rust for now (ADR 0007). The user plans to move the runtime to
+Blood later; revisit that at the start of this phase. See "Runtime language" in
 [TASKS.md](TASKS.md).
 
 **Exit criteria:** Correct cached inference with measured improvements.

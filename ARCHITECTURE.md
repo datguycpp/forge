@@ -26,11 +26,12 @@ made and recorded in ADRs.
 │  runtime/  scheduling, batching, KV cache,         │
 │            sessions, generation loop               │
 ├────────────────────────────────────────────────────┤
-│  models/   architecture definitions (Llama,        │
+│  models/   attention, transformer blocks;          │
+│            architecture definitions (Llama,        │
 │            Qwen, Mistral; MoE later)               │
 ├────────────────────────────────────────────────────┤
 │  core/     tensors, shapes/strides/dtypes, ops,    │
-│            matmul, attention, transformer blocks   │
+│            matmul                                  │
 ├────────────────────────────────────────────────────┤
 │  formats/  safetensors (first), GGUF               │
 ├────────────────────────────────────────────────────┤
@@ -38,6 +39,7 @@ made and recorded in ADRs.
 │                 dispatch interface                  │
 └────────────────────────────────────────────────────┘
         lab/ — benchmarks, profiling, comparison tools (cross-cutting)
+        ffi/ — C interface and Rust crate, between runtime/ and C++
 ```
 
 Dependency direction: `server → runtime → models → core`; `formats` feeds
@@ -71,7 +73,8 @@ through backend interfaces, never called directly by model logic.
 
 - `ffi/include/forge_ffi.h`: a small C interface with opaque handles, status
   codes and per-step loans. No C++ exception or type crosses it.
-- `ffi/rust/forge-ffi`: Rust wrappers that free their handles on drop.
+- `ffi/rust/forge-ffi`: Rust wrappers. `Model` and `Session` free their handles
+  on drop; loan records are freed with their session.
 - The backend behind it is still a stub. The runtime that will use it is
   Phase 5 work.
 
@@ -98,8 +101,8 @@ through backend interfaces, never called directly by model logic.
   `ops::rope`)
 - ADR 0006 — Attention composition (accepted; implemented in `models/`)
 - ADR 0007 — Rust integration and the C interface (its header still says
-  "proposed"; the C interface, Rust crate and CI parts are implemented in
-  `ffi/`, the runtime is not)
+  "proposed"; a proof of the C interface, Rust crate and CI parts exists, the
+  runtime does not)
 - ADR 0008 — Block interface for grouped-query attention and q/k/v biases
   (accepted; implemented in `models/`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`

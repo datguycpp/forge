@@ -31,8 +31,9 @@ milestones and [TASKS.md](TASKS.md) for the current task board.
 
 | Directory | Responsibility |
 |-----------|----------------|
-| `core/` | Tensor abstractions, shapes/strides/dtypes, memory, numerical ops, transformer blocks, graph execution |
-| `models/` | Model architecture definitions (Llama/Qwen/Mistral families, later MoE) |
+| `core/` | Tensor abstractions, shapes/strides/dtypes, memory, numerical ops, graph execution |
+| `models/` | Attention and transformer blocks, model architecture definitions (Llama/Qwen/Mistral families, later MoE) |
+| `ffi/` | C interface and the Rust crate that uses it |
 | `formats/` | Weight loading: Safetensors first, then GGUF |
 | `runtime/` | Inference lifecycle, KV cache, scheduling, continuous batching, sessions |
 | `accelerators/` | CPU (first), Metal, CUDA backends |

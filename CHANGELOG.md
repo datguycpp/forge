@@ -26,7 +26,7 @@ inference-capable release.
 - R-2: no exception can cross the C interface, and a failed `forge_loan_take`
   leaves the previous loan usable.
 - F-10: `rope` rejects scratch buffers that overlap its inputs, its output or
-  each other. An overlap used to overwrite the input silently.
+  each other. Some overlaps used to corrupt an input or the output silently.
 - F-7: the test vector reader returns aligned data.
 
 ## [0.1.0] — 2026-12-22
@@ -56,6 +56,7 @@ inference-capable release.
   Phase 1 marked DONE. No inference code beyond the tensor core — model
   execution starts in Phase 2.
 
+## Bootstrap (before 0.1.0)
 
 ### Added
 - Project documentation scaffold: README, ROADMAP, TASKS, ARCHITECTURE,

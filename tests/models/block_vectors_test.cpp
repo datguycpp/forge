@@ -157,9 +157,22 @@ void checkpoint(const std::string& label, const Tensor& got,
   }
 }
 
-// The file's references, keyed by stage name ("l0.q", "l1.out", ...).
+// Owned, aligned copy of a reader view. The reader's payload views sit at
+// the file's byte offsets (not necessarily 4- or 8-byte aligned), so typed
+// loads through them are undefined behaviour; memcpy is not a typed load.
+Tensor owned_copy(const Tensor& view) {
+  const auto sz = view.sizes();
+  Tensor t = Tensor::empty(std::vector<Dim>(sz.begin(), sz.end()), DType::F32);
+  const std::size_t bytes =
+      static_cast<std::size_t>(view.numel()) * sizeof(float);
+  if (bytes != 0) std::memcpy(t.data(), view.data(), bytes);
+  return t;
+}
+
+// The file's references, keyed by stage name ("l0.q", "l1.out", ...), as
+// owned aligned copies (same reason as owned_copy).
 struct Refs {
-  std::map<std::string, std::span<const double>> by_name;
+  std::map<std::string, std::vector<double>> by_name;
   std::span<const double> get(const std::string& name) const {
     const auto it = by_name.find(name);
     if (it == by_name.end()) {
@@ -183,9 +196,16 @@ void run_block_pipeline(const VectorFile& vf) {
         ADD_FAILURE() << "block pipeline input is 0-element: " << b.name;
         return;
       }
-      in.emplace(b.name.substr(3), *v);
+      in.emplace(b.name.substr(3), owned_copy(*v));
     } else {
-      refs.by_name.emplace(b.name.substr(4), vf.reference(ref_index++));
+      const std::span<const double> span = vf.reference(ref_index++);
+      std::vector<double> owned(span.size());
+      if (!owned.empty()) {
+        // The reader's payload may be misaligned for double: copy as bytes.
+        const auto* raw = reinterpret_cast<const unsigned char*>(span.data());
+        std::memcpy(owned.data(), raw, span.size() * sizeof(double));
+      }
+      refs.by_name.emplace(b.name.substr(4), std::move(owned));
     }
   }
   auto need = [&](const std::string& name) -> const Tensor& {

@@ -180,6 +180,8 @@ TEST(VecMath, SoftmaxAndRmsnormFollowTheDocumentedOrder) {
 double ulp_error(float got, double want) {
   const float rounded = static_cast<float>(want);
   if (std::isinf(rounded)) return got == rounded ? 0.0 : 1e9;
+  // A NaN would compare as no error at all.
+  if (!std::isfinite(got)) return 1e9;
   int exponent = 0;
   std::frexp(want, &exponent);
   const double spacing = std::ldexp(1.0, std::max(exponent - 24, -149));
@@ -212,8 +214,89 @@ TEST(VecMath, ExpIsAccurateOnASample) {
         at = x[i];
       }
     }
-    EXPECT_LE(worst, kernel.rounding == ops::MatmulRounding::Fused ? 1.0 : 1.5)
+    // The worst over all inputs (ADR 0009 §9), rounded up.
+    EXPECT_LE(worst,
+              kernel.rounding == ops::MatmulRounding::Fused ? 1.01 : 0.98)
         << kernel.name << " at " << at;
+  }
+}
+
+// `count` values spread evenly at random over [low, high).
+std::vector<float> spread(Dim count, float low, float high,
+                          std::uint64_t seed) {
+  std::mt19937_64 rng{seed};
+  std::vector<float> v(static_cast<std::size_t>(count));
+  for (float& x : v) {
+    x = low + static_cast<float>(rng() >> 40) * ((high - low) / 16777216.0f);
+  }
+  return v;
+}
+
+// The element-wise ops against F64, not against another part of this code.
+TEST(VecMath, ElementwiseOpsMatchAnF64Reference) {
+  constexpr Dim kN = 100000;
+  const auto x = spread(kN, -105.0f, 105.0f, 6);
+  // Gates for which silu is a normal number, so the product keeps its ulps.
+  const auto gate = spread(kN, -80.0f, 80.0f, 7);
+  const auto up = spread(kN, -3.0f, 3.0f, 8);
+  std::vector<float> sigmoid(x.size()), silu(x.size()), swiglu(x.size());
+  for (const VecKernel& kernel : cpu::vec_kernels()) {
+    kernel.sigmoid(x.data(), sigmoid.data(), kN);
+    kernel.silu(x.data(), silu.data(), kN);
+    kernel.swiglu(gate.data(), up.data(), swiglu.data(), kN);
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      const double v = x[i];
+      const double inverse = std::exp(-v);
+      // Once exp(-x) overflows F32, the declared result is a signed zero.
+      const bool overflows = std::isinf(static_cast<float>(inverse));
+      const double s = overflows ? 0.0 : 1.0 / (1.0 + inverse);
+      const double l = overflows ? -0.0 : v / (1.0 + inverse);
+      const double g = gate[i];
+      const double w = g / (1.0 + std::exp(-g)) * static_cast<double>(up[i]);
+      // The worst over all inputs (ADR 0009 §9), rounded up; swiglu adds one
+      // more rounding to silu's error, measured in a finer binade at worst.
+      ASSERT_LE(ulp_error(sigmoid[i], s), 2.49)
+          << kernel.name << " sigmoid x=" << x[i] << " got " << sigmoid[i];
+      ASSERT_LE(ulp_error(silu[i], l), 2.45)
+          << kernel.name << " silu x=" << x[i] << " got " << silu[i];
+      ASSERT_LE(ulp_error(swiglu[i], w), 5.5)
+          << kernel.name << " swiglu gate=" << gate[i] << " up=" << up[i]
+          << " got " << swiglu[i];
+    }
+  }
+}
+
+TEST(VecMath, SoftmaxAndRmsnormMatchAnF64Reference) {
+  for (const VecKernel& kernel : cpu::vec_kernels()) {
+    for (const float range : {6.0f, 60.0f, 80.0f}) {
+      for (Dim n = 1; n <= 200; ++n) {
+        const auto x = spread(n, -range, 0.0f, 9 + static_cast<unsigned>(n));
+        double m = x[0], sum = 0.0, squares = 0.0;
+        for (const float v : x) m = std::max(m, static_cast<double>(v));
+        for (const float v : x) {
+          sum += std::exp(static_cast<double>(v) - m);
+          squares += static_cast<double>(v) * static_cast<double>(v);
+        }
+        const double denom = std::sqrt(squares / static_cast<double>(n) + 1e-5);
+        std::vector<float> p(x.size()), r(x.size());
+        kernel.softmax(x.data(), p.data(), n);
+        kernel.rmsnorm(x.data(), r.data(), n, 1e-5f);
+        for (std::size_t i = 0; i < x.size(); ++i) {
+          const double shift = static_cast<double>(x[i]) - m;
+          const double want = std::exp(shift) / sum;
+          // x - max is rounded in F32: up to |x - max| * 2^-24 of the result.
+          const double limit =
+              want * (1e-6 + std::abs(shift) * 0x1p-24) + 0x1p-148;
+          ASSERT_LE(std::abs(static_cast<double>(p[i]) - want), limit)
+              << kernel.name << " softmax n=" << n << " i=" << i << " got "
+              << p[i] << " want " << want;
+          const double normed = static_cast<double>(x[i]) / denom;
+          ASSERT_LE(std::abs(static_cast<double>(r[i]) - normed),
+                    std::abs(normed) * 1e-6)
+              << kernel.name << " rmsnorm n=" << n << " i=" << i;
+        }
+      }
+    }
   }
 }
 

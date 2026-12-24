@@ -120,7 +120,8 @@ int main(int argc, char** argv) {
     }
     std::printf("%-8lld", static_cast<long long>(k));
     for (const Result& r : results) {
-      std::printf(" %.2e %7.1fx ", r.error, r.margin);
+      // Margins are rounded down: a printed margin is never more than measured.
+      std::printf(" %.2e %7.1fx ", r.error, std::floor(r.margin * 10.0) / 10.0);
     }
     std::printf("\n");
     std::fflush(stdout);

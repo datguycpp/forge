@@ -108,7 +108,9 @@ so it cannot meet §1, and results would depend on the OS version.
 
 The ADR 0003 matmul row and its tolerances are unchanged. The margin was
 measured again for every kernel with `forge_matmul_margin`; the table is in
-ADR 0003 §2. The worst case at the validated limit K = 16384 is 4.3×.
+ADR 0003 §2. At the validated limit K = 16384 the worst margin observed is
+3.7× (independent NumPy loop, 8 seeds); the tool's own 8 seeds give 4.2×
+(fused) and 4.5× (multiply then add).
 
 FMOPA, FMLA to ZA, NEON and AVX2 FMA steps agree bit for bit with `std::fma` on
 the inputs tested, subnormals included. Arm documents that ZA-targeting

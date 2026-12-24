@@ -18,18 +18,18 @@ Each row carries: key (op, dtype, reduction-depth class); `atol_scale`; `rtol`; 
 |---|---|---|---|---|---|
 | elementwise | add, mul, sigmoid, silu, scale | none | 1e-6 | ≤ 8.8e-08 (add 3.9e-08, mul 4.5e-08, sigmoid 8.8e-08, silu 3.6e-08; scale 3.0e-08 — 0 when alpha is dyadic, d = 4^k; d = 128 (alpha = 1/sqrt(128)) is the operative non-dyadic case; single multiply) | ~11x |
 | softmax/rmsnorm | softmax, rmsnorm | shallow reduction | 4e-6 | ≤ 1.9e-07 (softmax 1.9e-07, rmsnorm 9.7e-08) | ~21x |
-| matmul | matmul | deep reduction | 2e-5 | ≤ 8e-07 across K=64…16384, summation-order spread included | 72x → 4.3x fused, 63x → 4.5x multiply-then-add (FORGE kernels, K=64→16384) |
+| matmul | matmul | deep reduction | 2e-5 | ≤ 8e-07 across K=64…16384 for BLAS-order / blocked summation (not FORGE's ascending-k, see below) | 72x → 4.2x fused, 63x → 4.5x multiply-then-add (FORGE kernels, K=64→16384); 3.7x worst observed at K=16384 |
 
 Floors measured in the benign N(0,1) regime against F64 references computed from post-cast F32 input bits (§4). Scale-tied `atol` keeps the bound K-flat for blocked/pairwise summation orders (`max|ref|` grows with the entries; BLAS-order floor flat at ~3e-7…8e-7 across K=64…16384). FORGE's matmul kernels (ADR 0009) all keep one ascending-k accumulator per output element, whose normalized error grows ~√K. Each step is either fused (arm64; x86-64 with AVX2+FMA) or a multiply then an add (other targets), and every kernel reproduces the plain loop with the same rounding bit for bit, so there are two margins, not one per kernel. Measured with `forge_matmul_margin` (`lab/matmul_margin.cpp`: N(0,1) 256×K@K×256 against an F64 reference from the same F32 bits, worst of 8 seeds, Apple M4):
 
 | K | fused error | fused margin | multiply-then-add error | multiply-then-add margin |
 |---|---|---|---|---|
 | 64 | 3.34e-07 | 72x | 3.87e-07 | 63x |
-| 1024 | 1.48e-06 | 18x | 1.48e-06 | 17x |
-| 4096 | 2.86e-06 | 8.7x | 3.06e-06 | 9.5x |
-| 16384 | 5.53e-06 | 4.3x | 5.42e-06 | 4.5x |
+| 1024 | 1.48e-06 | 17x | 1.48e-06 | 17x |
+| 4096 | 2.86e-06 | 8.7x | 3.06e-06 | 9.4x |
+| 16384 | 5.53e-06 | 4.2x | 5.42e-06 | 4.5x |
 
-(error = max |d| / max |ref|; margin = the smallest bound / |d| over all elements.) The earlier figures for the naive kernel (3.18e-07 → 4.06e-06, margin 85x → 6.1x) were single draws: an independent NumPy multiply-then-add loop gives 2.5e-07 … 3.5e-07 at K=64 and 4.4e-06 … 6.9e-06 (margin 5.7x … 3.7x) at K=16384 over 8 seeds, so they are confirmed as typical values, not worst cases. No element fails. The matmul row's regime is therefore **K ≤ 16384 (validated)**; by √K extrapolation the margin reaches ~1 near K ≈ 3×10⁵, far past M1's model dims, but the bound is explicit rather than implicit. Depth-class keys stay in the schema for regimes where scale-tying stops holding. These kernel margins measure FORGE-order headroom; the generator's independent certification mirror (§4) remains the proof that *some* correct F32 implementation satisfies the row — the two claims coexist without contradiction. These rows are sanity bands, not precision meters: logic bugs deviate at O(scale) and miss by orders of magnitude.
+(error = max |d| / max |ref|; margin = the smallest bound / |d| over all elements, rounded down.) **The margin to quote at the validated limit is 3.7x**, the worst value observed anywhere for this summation order: it comes from an independent NumPy multiply-then-add loop, which over its own 8 seeds gives 4.4e-06 … 6.9e-06 (margin 5.7x … 3.7x) at K=16384, and 2.5e-07 … 3.5e-07 at K=64. The tool's table above is the worst of its 8 seeds, not a worst case. The earlier figures for the naive kernel (3.18e-07 → 4.06e-06, margin 85x → 6.1x) were single draws; the K=16384 one is below the whole NumPy range, so it was not typical. No element fails. The matmul row's regime is therefore **K ≤ 16384 (validated)**; by √K extrapolation from 3.7x the margin reaches 1 near K ≈ 2.2×10⁵, far past M1's model dims, but the bound is explicit rather than implicit. Depth-class keys stay in the schema for regimes where scale-tying stops holding. These kernel margins measure FORGE-order headroom; the generator's independent certification mirror (§4) remains the proof that *some* correct F32 implementation satisfies the row — the two claims coexist without contradiction. These rows are sanity bands, not precision meters: logic bugs deviate at O(scale) and miss by orders of magnitude.
 
 Per-op non-finite and regime declarations (populating the row fields):
 

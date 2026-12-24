@@ -388,20 +388,19 @@ TEST(Block, ThrowLeavesOutUnchanged) {
 }
 
 // --- grouped-query geometry (ADR 0008 §2) ------------------------------------
-// H = 4 query heads over KV = 2 KV heads, d_head = 2 (d_model = 8), S = 3,
-// ffn = 6: pairwise-distinct S, H, KV, d_head, ffn so index mix-ups cannot
-// cancel.
+// H = 6 query heads over KV = 3 KV heads (group 2), d_head = 4 (d_model = 24),
+// S = 5, ffn = 10. S, H, KV, d_head, ffn and H/KV are pairwise distinct, so
+// index mix-ups cannot cancel. KV = 3 keeps h / KV in range, so the wrong
+// mapping h / KV is caught by value (ADR 0008 §2).
 
-constexpr Dim kGH = 4;
-constexpr Dim kGKV = 2;
-constexpr Dim kGDh = 2;
+constexpr Dim kGH = 6;
+constexpr Dim kGKV = 3;
+constexpr Dim kGDh = 4;
 constexpr Dim kGD = kGH * kGDh;
-constexpr Dim kGFfn = 6;
-constexpr Dim kGS = 3;
+constexpr Dim kGFfn = 10;
+constexpr Dim kGS = 5;
 constexpr Dim kGKvDim = kGKV * kGDh;
 
-// Composed grouped reference: the same ops in the block's order, with query
-// head h reading KV head h / (H / KV). Built from ops, never fused.
 // Row bias as ops: the bias is expanded to [S, width] and added with ops::add
 // (the reference never shares the block's row-add loop).
 Tensor add_row_bias(const Tensor& proj, const Tensor& bias) {
@@ -416,6 +415,8 @@ Tensor add_row_bias(const Tensor& proj, const Tensor& bias) {
   return out;
 }
 
+// Composed grouped reference: the same ops in the block's order, with query
+// head h reading KV head h / (H / KV). Built from ops, never fused.
 void gqa_reference(const Tensor& x_in, const Tensor& wq, const Tensor& wk,
                    const Tensor& wv, const Tensor& wo, const Tensor& wg,
                    const Tensor& wu, const Tensor& wd, const Tensor& cos,
@@ -578,7 +579,7 @@ TEST(BlockGqa, KvHeadsMustDivideHeads) {
   models::BlockScratch sc = f.scratch();
   Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
   try {
-    models::block(f.x, f.weights(), f.cos, f.sin, f.mask, kGH, 3, kGDh, kGFfn,
+    models::block(f.x, f.weights(), f.cos, f.sin, f.mask, kGH, 4, kGDh, kGFfn,
                   kEps, sc, out);
     FAIL() << "expected throw";
   } catch (const std::invalid_argument& e) {

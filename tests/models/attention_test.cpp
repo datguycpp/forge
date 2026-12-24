@@ -259,8 +259,9 @@ void composed_head(const Tensor& q, const Tensor& k, const Tensor& v,
 }
 
 TEST(AttentionGqa, MatchesPerGroupComposedChainExactly) {
-  // H = 4, KV = 2: query heads 0,1 read KV 0; heads 2,3 read KV 1.
-  const Dim H = 4, KV = 2, S = 4, D = 4;
+  // H = 6, KV = 3: query heads 0,1 read KV 0; 2,3 read KV 1; 4,5 read KV 2.
+  // S, H, KV, D and H/KV are pairwise distinct (5, 6, 3, 4, 2).
+  const Dim H = 6, KV = 3, S = 5, D = 4;
   Tensor q = make_f32({H, S, D}, pattern(H * S * D, 1));
   Tensor k = make_kv(KV, S, D, 3);
   Tensor v = make_kv(KV, S, D, 5);
@@ -279,7 +280,8 @@ TEST(AttentionGqa, MatchesPerGroupComposedChainExactly) {
 }
 
 TEST(AttentionGqa, ScratchKtHoldsLastGroupsTranspose) {
-  const Dim H = 6, KV = 2, S = 3, D = 2;
+  // S, H, KV, D and H/KV are pairwise distinct (5, 6, 2, 4, 3).
+  const Dim H = 6, KV = 2, S = 5, D = 4;
   Tensor q = make_f32({H, S, D}, pattern(H * S * D, 2));
   Tensor k = make_kv(KV, S, D, 4);
   Tensor v = make_kv(KV, S, D, 6);

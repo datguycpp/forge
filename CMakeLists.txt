@@ -90,8 +90,14 @@ else()
     target_compile_definitions(forge_core PRIVATE FORGE_HAVE_SME2)
   endif()
 endif()
-# The check spells the target the Clang way, so GCC builds without SME2.
-if(FORGE_COMPILER_HAS_SME2)
+# The check spells the target the Clang way, so GCC builds without SME2. It
+# also passes, as an empty program, where the target is not arm64 and the
+# kernel's code is preprocessed away: the message asks for the target too.
+set(forge_target_archs "${CMAKE_OSX_ARCHITECTURES}")
+if(NOT forge_target_archs)
+  set(forge_target_archs "${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+if(FORGE_COMPILER_HAS_SME2 AND forge_target_archs MATCHES "arm64|aarch64|ARM64")
   message(STATUS "FORGE SME2 matmul kernel: built")
 else()
   message(STATUS "FORGE SME2 matmul kernel: not built")

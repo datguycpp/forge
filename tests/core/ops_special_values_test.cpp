@@ -40,8 +40,8 @@ Tensor view_of(const std::vector<float>& v) {
 template <class Op>
 std::vector<float> unary(Op op, const std::vector<float>& x) {
   std::vector<float> out(x.size(), 7.0f);
-  Tensor t = Tensor::view(out.data(), {static_cast<Dim>(out.size())},
-                          DType::F32);
+  Tensor t =
+      Tensor::view(out.data(), {static_cast<Dim>(out.size())}, DType::F32);
   op(view_of(x), t);
   return out;
 }
@@ -49,8 +49,8 @@ std::vector<float> unary(Op op, const std::vector<float>& x) {
 std::vector<float> swiglu(const std::vector<float>& gate,
                           const std::vector<float>& up) {
   std::vector<float> out(gate.size(), 7.0f);
-  Tensor t = Tensor::view(out.data(), {static_cast<Dim>(out.size())},
-                          DType::F32);
+  Tensor t =
+      Tensor::view(out.data(), {static_cast<Dim>(out.size())}, DType::F32);
   ops::swiglu(view_of(gate), view_of(up), t);
   return out;
 }
@@ -62,8 +62,8 @@ bool same_bits(float a, float b) {
 
 // The element-wise ops give every element the value it would have alone.
 TEST(SpecialValues, ElementwiseValuesDoNotDependOnPosition) {
-  const float specials[] = {kNan,   kInf,  -kInf,  0.0f,  -0.0f,  1e-45f,
-                            -1e-41f, 87.0f, -87.0f, 89.0f, -89.0f, -100.0f,
+  const float specials[] = {kNan,    kInf,    -kInf,    0.0f,  -0.0f,  1e-45f,
+                            -1e-41f, 87.0f,   -87.0f,   89.0f, -89.0f, -100.0f,
                             100.0f,  -104.0f, -1000.0f, 3e38f};
   for (Dim n = 1; n <= kMaxLength; ++n) {
     for (const float special : specials) {
@@ -90,7 +90,7 @@ TEST(SpecialValues, ElementwiseValuesDoNotDependOnPosition) {
 }
 
 TEST(SpecialValues, SigmoidDeclaredLimits) {
-  const std::vector<float> x{kInf,  -kInf,  kNan,   0.0f,   -0.0f,
+  const std::vector<float> x{kInf,   -kInf,  kNan,    0.0f,    -0.0f,
                              100.0f, -89.0f, -100.0f, -1000.0f};
   const auto y = unary(ops::sigmoid, x);
   EXPECT_EQ(y[0], 1.0f);
@@ -106,7 +106,7 @@ TEST(SpecialValues, SigmoidDeclaredLimits) {
 }
 
 TEST(SpecialValues, SiluDeclaredLimits) {
-  const std::vector<float> x{kInf, -kInf, kNan,    0.0f,
+  const std::vector<float> x{kInf,  -kInf,  kNan,     0.0f,
                              -0.0f, -89.0f, -1000.0f, 100.0f};
   const auto y = unary(ops::silu, x);
   EXPECT_EQ(y[0], kInf);
@@ -159,9 +159,9 @@ TEST(SpecialValues, SoftmaxPoisonedRows) {
                                        " bad=" + std::to_string(bad));
       }
     }
-    expect_all_nan(softmax(std::vector<float>(static_cast<std::size_t>(n),
-                                              -kInf)),
-                   "fully masked n=" + std::to_string(n));
+    expect_all_nan(
+        softmax(std::vector<float>(static_cast<std::size_t>(n), -kInf)),
+        "fully masked n=" + std::to_string(n));
   }
 }
 

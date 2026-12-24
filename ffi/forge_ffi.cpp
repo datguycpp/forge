@@ -73,27 +73,28 @@ constexpr uint32_t kMaxRank = 8;
 
 // Validates a view against ADR 0007 §7b: required_elements(shape, strides)
 // must fit in byte_len / 4. Returns FORGE_OK or FORGE_INVALID_ARG with
-// last_error set. It allocates the shape/stride vectors (bad_alloc maps to
-// FORGE_OOM in guard()) and lets the shape helper's overflow_error through
+// last_error set, every message prefixed with `where` (the exported function's
+// name, as guard() does). It allocates the shape/stride vectors (bad_alloc maps
+// to FORGE_OOM in guard()) and lets the shape helper's overflow_error through
 // (guard() maps it to FORGE_INVALID_ARG).
-forge_status check_view(const forge_view_t& v) {
+forge_status check_view(const char* where, const forge_view_t& v) {
   if (v.dtype_code != kDtypeF32) {
-    set_error("unsupported dtype_code %u (F32 = 1)", v.dtype_code);
+    set_error("%s: unsupported dtype_code %u (F32 = 1)", where, v.dtype_code);
     return FORGE_INVALID_ARG;
   }
   if (v.rank == 0 || v.rank > kMaxRank) {
-    set_error("rank must be in [1, %u], got %u", kMaxRank, v.rank);
+    set_error("%s: rank must be in [1, %u], got %u", where, kMaxRank, v.rank);
     return FORGE_INVALID_ARG;
   }
   if (v.data == nullptr || v.shape == nullptr || v.strides == nullptr) {
-    set_error("view pointers must be non-null");
+    set_error("%s: view pointers must be non-null", where);
     return FORGE_INVALID_ARG;
   }
   const std::vector<forge::Dim> sizes(v.shape, v.shape + v.rank);
   const std::vector<forge::Dim> strides(v.strides, v.strides + v.rank);
   for (uint32_t i = 0; i < v.rank; ++i) {
     if (sizes[i] < 0 || strides[i] < 0) {
-      set_error("negative shape/stride at dim %u", i);
+      set_error("%s: negative shape/stride at dim %u", where, i);
       return FORGE_INVALID_ARG;
     }
   }
@@ -106,8 +107,8 @@ forge_status check_view(const forge_view_t& v) {
   const uint64_t max_elems = v.byte_len / kF32Bytes;
   if (needed_u > max_elems) {
     set_error(
-        "view requires %llu elements but byte_len %llu holds %llu elements",
-        static_cast<unsigned long long>(needed_u),
+        "%s: view requires %llu elements but byte_len %llu holds %llu elements",
+        where, static_cast<unsigned long long>(needed_u),
         static_cast<unsigned long long>(v.byte_len),
         static_cast<unsigned long long>(max_elems));
     return FORGE_INVALID_ARG;
@@ -203,7 +204,8 @@ forge_status forge_loan_take(forge_session_t* session, const forge_view_t* view,
     // Validate BEFORE any state change: an invalid view must leave the
     // previous loan untouched (the boundary analogue of
     // throw-leaves-out-unchanged).
-    if (const forge_status st = check_view(*view); st != FORGE_OK) {
+    if (const forge_status st = check_view("forge_loan_take", *view);
+        st != FORGE_OK) {
       return st;
     }
     // Everything that can allocate runs first. Bumping the generation is the

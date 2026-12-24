@@ -120,7 +120,8 @@ TEST_F(FfiLoanTest, NegativeStrideIsRejected) {
   float data[4] = {};
   int64_t shape[2] = {2, 2};
   int64_t strides[2] = {-2, 1};
-  ExpectRejected(view_of(data, shape, strides, 2, sizeof(data)));
+  ExpectRejected(view_of(data, shape, strides, 2, sizeof(data)),
+                 "forge_loan_take: negative shape/stride");
 }
 
 TEST_F(FfiLoanTest, RankAndDtypeOutOfRangeAreRejected) {
@@ -128,12 +129,12 @@ TEST_F(FfiLoanTest, RankAndDtypeOutOfRangeAreRejected) {
   int64_t shape[2] = {2, 2};
   int64_t strides[2] = {2, 1};
   forge_view_t rank0 = view_of(data, shape, strides, 0, sizeof(data));
-  ExpectRejected(rank0);
+  ExpectRejected(rank0, "forge_loan_take: rank must be");
   forge_view_t rank9 = view_of(data, shape, strides, 9, sizeof(data));
-  ExpectRejected(rank9);
+  ExpectRejected(rank9, "forge_loan_take: rank must be");
   forge_view_t dtype = view_of(data, shape, strides, 2, sizeof(data));
   dtype.dtype_code = 7;
-  ExpectRejected(dtype, "dtype");
+  ExpectRejected(dtype, "forge_loan_take: unsupported dtype");
 }
 
 TEST_F(FfiLoanTest, NullArgumentsAreInvalidArg) {
@@ -188,7 +189,7 @@ TEST_F(FfiLoanTest, StridedViewOutOfBoundsIsRejected) {
   int64_t shape[2] = {2, 2};
   int64_t strides[2] = {100, 1};
   forge_view_t v = view_of(data, shape, strides, 2, 16);
-  ExpectRejected(v, "requires");
+  ExpectRejected(v, "forge_loan_take: view requires");
 }
 
 TEST_F(FfiLoanTest, StridedViewThatExactlyFitsIsAccepted) {
@@ -210,7 +211,8 @@ TEST_F(FfiLoanTest, OneElementShortOfFittingIsRejected) {
   float data[4] = {};  // 16 bytes = 4 elements; the view needs 5
   int64_t shape[2] = {2, 2};
   int64_t strides[2] = {3, 1};
-  ExpectRejected(view_of(data, shape, strides, 2, 16));
+  ExpectRejected(view_of(data, shape, strides, 2, 16),
+                 "forge_loan_take: view requires");
 }
 
 TEST_F(FfiLoanTest, OneByteShortOfFittingIsRejected) {
@@ -218,7 +220,8 @@ TEST_F(FfiLoanTest, OneByteShortOfFittingIsRejected) {
   float data[5] = {};
   int64_t shape[2] = {2, 2};
   int64_t strides[2] = {3, 1};
-  ExpectRejected(view_of(data, shape, strides, 2, 19));
+  ExpectRejected(view_of(data, shape, strides, 2, 19),
+                 "forge_loan_take: view requires");
 }
 
 TEST_F(FfiLoanTest, ElementCountOverflowIsRejected) {
@@ -226,7 +229,8 @@ TEST_F(FfiLoanTest, ElementCountOverflowIsRejected) {
   float data[1] = {};
   int64_t shape[2] = {int64_t{1} << 32, int64_t{1} << 32};
   int64_t strides[2] = {1, 1};
-  ExpectRejected(view_of(data, shape, strides, 2, sizeof(data)));
+  ExpectRejected(view_of(data, shape, strides, 2, sizeof(data)),
+                 "forge_loan_take: shape: element count overflows");
 }
 
 TEST_F(FfiLoanTest, StridedSpanOverflowIsRejected) {
@@ -235,7 +239,8 @@ TEST_F(FfiLoanTest, StridedSpanOverflowIsRejected) {
   float data[1] = {};
   int64_t shape[2] = {int64_t{1} << 31, int64_t{1} << 31};
   int64_t strides[2] = {int64_t{1} << 32, int64_t{1} << 32};
-  ExpectRejected(view_of(data, shape, strides, 2, sizeof(data)));
+  ExpectRejected(view_of(data, shape, strides, 2, sizeof(data)),
+                 "forge_loan_take: shape: strided span overflows");
 }
 
 TEST_F(FfiLoanTest, ZeroSizeViewFitsAnyByteLen) {
@@ -255,7 +260,8 @@ TEST_F(FfiLoanTest, ZeroSizeViewWithNullDataIsRejected) {
   // even when the view holds no elements.
   int64_t shape[2] = {0, 5};
   int64_t strides[2] = {5, 1};
-  ExpectRejected(view_of(nullptr, shape, strides, 2, 0));
+  ExpectRejected(view_of(nullptr, shape, strides, 2, 0),
+                 "forge_loan_take: view pointers must be non-null");
 }
 
 TEST_F(FfiLoanTest, ByteLenAboveInt64MaxIsTreatedAsUnsigned) {
@@ -266,7 +272,8 @@ TEST_F(FfiLoanTest, ByteLenAboveInt64MaxIsTreatedAsUnsigned) {
   float data[1] = {};
   int64_t strides[1] = {1};
   int64_t too_big_shape[1] = {(int64_t{1} << 61) + 1};
-  ExpectRejected(view_of(data, too_big_shape, strides, 1, kByteLen));
+  ExpectRejected(view_of(data, too_big_shape, strides, 1, kByteLen),
+                 "forge_loan_take: view requires");
 
   // Last: an accepted take supersedes the previous loan, so it is checked last.
   int64_t fits_shape[1] = {int64_t{1} << 61};

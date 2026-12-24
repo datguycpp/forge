@@ -261,9 +261,12 @@ void run_block_pipeline(const VectorFile& vf) {
     }
 
     checkpoint(p + "norm1", sc.norm1, refs.get(p + "norm1"), row_rms);
-    checkpoint(p + "q", sc.q, refs.get(p + "q"), row_mm);
-    checkpoint(p + "k", sc.k, refs.get(p + "k"), row_mm);
-    checkpoint(p + "v", sc.v, refs.get(p + "v"), row_mm);
+    // Biased q/k/v are the bias add's own output: elementwise row (ADR 0008
+    // §3, the post-bias op); unbiased q/k/v are matmul outputs.
+    const ToleranceRow& row_qkv = biased ? row_elem : row_mm;
+    checkpoint(p + "q", sc.q, refs.get(p + "q"), row_qkv);
+    checkpoint(p + "k", sc.k, refs.get(p + "k"), row_qkv);
+    checkpoint(p + "v", sc.v, refs.get(p + "v"), row_qkv);
     checkpoint(p + "q_rope", sc.q_rope, refs.get(p + "q_rope"), row_rope);
     checkpoint(p + "k_rope", sc.k_rope, refs.get(p + "k_rope"), row_rope);
 

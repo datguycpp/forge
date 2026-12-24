@@ -740,7 +740,10 @@ def _generate_block_pipeline(spec):
                 post64 = ref_add(f64(pre32), f64(b32))
             else:
                 post32, post64 = pre32, pre64
-            return emit(p + tag, "matmul", _to_heads(post32, heads_n),
+            # Biased projections are scored by the bias add's own row (the
+            # post-bias op, ADR 0008 §3); unbiased ones by the matmul row.
+            row = "elementwise" if p + bias_key in ins else "matmul"
+            return emit(p + tag, row, _to_heads(post32, heads_n),
                         _to_heads(post64, heads_n))
 
         qh = project("q", wq, "bq", H)

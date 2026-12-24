@@ -187,8 +187,8 @@ TEST(RopeOps, AliasedOutThrows) {
 // A contiguous [S, half] view over the first S*half floats starting at
 // `offset` floats into `base`.
 Tensor half_view(float* base, Dim s, Dim half, std::size_t offset = 0) {
-  return Tensor::view(static_cast<void*>(base + offset), {s, half},
-                      DType::F32, {half, 1});
+  return Tensor::view(static_cast<void*>(base + offset), {s, half}, DType::F32,
+                      {half, 1});
 }
 
 void expect_throw_naming(const std::function<void()>& call,
@@ -210,8 +210,7 @@ TEST(RopeOps, ScratchMembersSharingAStorageThrow) {
   Tensor out = Tensor::empty({s, d}, DType::F32);
   ops::RopeScratch sc = make_scratch(s, half);
   sc.t2 = sc.t1;  // same storage as t1
-  expect_throw_naming([&] { ops::rope(x, cos, sin, sc, out); },
-                      "scratch.t2");
+  expect_throw_naming([&] { ops::rope(x, cos, sin, sc, out); }, "scratch.t2");
 }
 
 TEST(RopeOps, ScratchOverlappingXThrows) {
@@ -224,8 +223,7 @@ TEST(RopeOps, ScratchOverlappingXThrows) {
   // x1c aliases x's first half columns: the copy path would read its own
   // writes.
   sc.x1c = half_view(static_cast<float*>(x.data()), s, half);
-  expect_throw_naming([&] { ops::rope(x, cos, sin, sc, out); },
-                      "scratch.x1c");
+  expect_throw_naming([&] { ops::rope(x, cos, sin, sc, out); }, "scratch.x1c");
 }
 
 TEST(RopeOps, ScratchOverlappingOutThrows) {
@@ -236,8 +234,7 @@ TEST(RopeOps, ScratchOverlappingOutThrows) {
   Tensor out = Tensor::empty({s, d}, DType::F32);
   ops::RopeScratch sc = make_scratch(s, half);
   sc.t3 = half_view(static_cast<float*>(out.data()), s, half, half);
-  expect_throw_naming([&] { ops::rope(x, cos, sin, sc, out); },
-                      "scratch.t3");
+  expect_throw_naming([&] { ops::rope(x, cos, sin, sc, out); }, "scratch.t3");
 }
 
 TEST(RopeOps, ScratchOverlappingCosOrSinThrows) {
@@ -248,12 +245,10 @@ TEST(RopeOps, ScratchOverlappingCosOrSinThrows) {
   Tensor out = Tensor::empty({s, d}, DType::F32);
   ops::RopeScratch sc = make_scratch(s, half);
   sc.t1 = half_view(static_cast<float*>(cos.data()), s, half);
-  expect_throw_naming([&] { ops::rope(x, cos, sin, sc, out); },
-                      "scratch.t1");
+  expect_throw_naming([&] { ops::rope(x, cos, sin, sc, out); }, "scratch.t1");
   ops::RopeScratch sc2 = make_scratch(s, half);
   sc2.x2c = half_view(static_cast<float*>(sin.data()), s, half);
-  expect_throw_naming([&] { ops::rope(x, cos, sin, sc2, out); },
-                      "scratch.x2c");
+  expect_throw_naming([&] { ops::rope(x, cos, sin, sc2, out); }, "scratch.x2c");
 }
 
 TEST(RopeOps, PartiallyOverlappingScratchThrows) {
@@ -267,8 +262,7 @@ TEST(RopeOps, PartiallyOverlappingScratchThrows) {
   std::vector<float> backing(static_cast<std::size_t>(s * half + half / 2));
   sc.t1 = half_view(backing.data(), s, half, 0);
   sc.t2 = half_view(backing.data(), s, half, half / 2);
-  expect_throw_naming([&] { ops::rope(x, cos, sin, sc, out); },
-                      "scratch.t2");
+  expect_throw_naming([&] { ops::rope(x, cos, sin, sc, out); }, "scratch.t2");
 }
 
 TEST(RopeOps, EmptyScratchAndInputsNeverCountAsOverlap) {

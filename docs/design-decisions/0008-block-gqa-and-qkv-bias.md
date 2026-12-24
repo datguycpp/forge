@@ -93,8 +93,8 @@ void validate_block_weights(weights, d_model, kv_dim, ffn);    // kv_dim = kv_he
   `q`/`k`/`v` are matmul outputs and keep the matmul row. Measured worst
   |d|/bound of the stage-fed post-bias q/k/v (block_pipeline_qwen_like, both
   layers): arm64 0.0052, x86_64 (Rosetta) 0.0052. The whole block vector set
-  peaks at 0.0107 on arm64 and 0.0112 on x86_64. These are far below the 0.3
-  resynchronisation line, so the elementwise row stands.
+  peaks at 0.0107 on arm64 and 0.0112 on x86_64, about 90x inside the bound, so
+  the elementwise row stands.
 
 ## 4. Target configuration (Qwen2.5-0.5B-Instruct)
 
@@ -156,8 +156,8 @@ those rows would hide real errors, so the protocol removes the drift instead.
 - attn_merge is an exact copy, so its reference is the F64 image of the same F32
   bits: zero error by construction.
 - Composed wiring, bitwise. `models::block()` runs for real. Layer 0 takes the
-  file's x; layer l takes the previous block's out, which the runner checks
-  bitwise against its own chain. Each block checkpoint is then recomputed with
+  file's x; layer l takes the previous block's out. Each block checkpoint is
+  then recomputed with
   the same ops from the block's own consumed bits, using the file's named
   weights, biases, cos/sin, mask and eps. Every comparison is bitwise, so no
   tolerance is involved. The block's scratch holds only the last head's
@@ -181,8 +181,9 @@ those rows would hide real errors, so the protocol removes the drift instead.
 
 ## 6. Compatibility
 
-- Existing call sites compile unchanged. `block_test.cpp` and
-  `attention_test.cpp` pass without modification.
+- Existing call sites compile unchanged, and the ungrouped tests in
+  `block_test.cpp` and `attention_test.cpp` keep their original bodies; this
+  change only adds grouped and biased cases next to them.
 - Bit-identity with 6eb1c40 for `kv_heads == heads` and no bias: a harness
   calling only the legacy API (the 11-argument `block()` and the 6-argument
   `attention()`; six geometries × three seeds × two layers with distinct

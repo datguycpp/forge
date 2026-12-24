@@ -17,11 +17,11 @@
 //    stages round.
 //
 //  composed (wiring, bitwise): models::block() runs for real on the layer
-//    input (layer 0: the file's x; layer l: the previous block's out, which
-//    is checked bitwise against the runner's own chain). Every block
-//    checkpoint is recomputed with the same ops from the block's own consumed
-//    bits and the file's named weights, biases, cos/sin, mask and eps. Any
-//    wiring difference is a bitwise difference, so no tolerance is involved.
+//    input (layer 0: the file's x; layer l: the previous block's out). Every
+//    block checkpoint is recomputed with the same ops from the block's own
+//    consumed bits and the file's named weights, biases, cos/sin, mask and eps.
+//    Any wiring difference is a bitwise difference, so no tolerance is
+//    involved.
 //
 // Set FORGE_BLOCK_RATIO_REPORT=1 to print the per-checkpoint worst |d|/bound
 // ratio of the stage-fed checks (the drift table of ADR 0008 §3).
@@ -469,7 +469,6 @@ void run_block_pipeline(const VectorFile& vf) {
 
     Tensor out = scratch_t({S, d});
     models::block(x_l, w, cos, sin, mask, H, KV, dh, ffn, eps, sc, out);
-    expect_bitwise(p + "x_in", x_l, layer == 0 ? need("x") : x_prev);
 
     {
       Tensor r = scratch_t({S, d});

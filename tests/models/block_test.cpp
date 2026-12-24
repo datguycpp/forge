@@ -694,7 +694,7 @@ TEST(BlockBias, EachBiasIsIndependentlyOptional) {
 TEST(BlockBias, BiasShapesAreCheckedNamed) {
   GqaFixture f;
   Tensor bq_bad = make_f32({kGD + 1}, pattern(kGD + 1, 59));
-  Tensor bv_bad = make_f32({kGD}, pattern(kGD, 61));  // kv width is 4
+  Tensor bv_bad = make_f32({kGD}, pattern(kGD, 61));  // not kGKvDim
   models::BlockScratch sc = f.scratch();
   Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
   models::BlockWeights w = f.weights();

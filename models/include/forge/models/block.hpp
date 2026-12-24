@@ -25,9 +25,12 @@
 // throwing call leaves out and scratch untouched (out-contract class).
 //
 // Sequence per call (one layer; call L times with the out->x_in ping-pong
-// for L layers — out must be disjoint from x_in):
+// for L layers — out must be disjoint from x_in). Grouped-query: H query
+// heads over KV = kv_heads K/V heads (ADR 0008 §2); the ungrouped overloads
+// have KV = H.
 //   norm1    = rmsnorm(x_in, eps)                       [S, d_model]
-//   q,k,v    = scatter_headmajor(norm1 @ wq/wk/wv)       [H|KV, S, d_head]
+//   q,k,v    = scatter_headmajor(norm1 @ wq/wk/wv [+ bq/bk/bv])  [H|KV, S, d_head]
+//              (the optional bias is one F32 row add after the matmul; ADR 0008 §3)
 //   q_rope   = rope(q per head, cos, sin)                [H, S, d_head]
 //   k_rope   = rope(k per KV head, cos, sin)
 //   attn_out = attention(q_rope, k_rope, v, mask)        [H, S, d_head]
@@ -44,7 +47,10 @@
 // (zero arithmetic, the k^T copy family). Checkpoints observable after the
 // call: norm1, q, k, v, q_rope, k_rope, attn_out, attn_merge, o_proj,
 // x_resid (never clobbered), norm2, mlp_gate, mlp_up, mlp_act, mlp_down,
-// out, plus the attention internals in attn.{q_s, k_t, scores(=P), masked}.
+// out, plus the attention internals in attn.{q_s, k_t, scores(=P), masked}
+// (the attention internals hold the LAST head only; every head is checked by
+// the vector runner's op-level replay, and the pre-bias projection is checked
+// there too).
 // `proj` is a transient per-projection temp by design (not a checkpoint).
 
 namespace forge::models {

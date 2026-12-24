@@ -55,7 +55,7 @@ through the ADR 0003 harness).
 | F-10 | RoPE (rotation-only, composed) + measured-floor row derivation + mirror-order note in ops.hpp | forge/hugo | done | P-1, F-9 |
 | F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | done | F-9 |
 | F-12 | SwiGLU (gate * silu(x2) projected matmuls) | forge/greg | done | F-9 |
-| F-13 | Transformer block composition + validated forward pass vs per-layer F64 references (vector batch extension) | forge/greg + forge/hugo | open | F-10, F-11, F-12 |
+| F-13 | Transformer block: grouped-query K/V (kv_heads) and optional q/k/v biases (ADR 0008); `block_pipeline` vectors (2 cases, 2 layers each, per-checkpoint F64) run through `models::block()` by forge_models_tests; PR open, not merged | forge/greg + forge/hugo | review | F-10, F-11, F-12 |
 | F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the M1 kernel (interface confirm, expected no-op) | forge/hugo | open | F-11 |
 
 ### Infrastructure

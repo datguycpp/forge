@@ -147,13 +147,16 @@ double worst_ratio(const Tensor& got, std::span<const double> want,
   return worst;
 }
 
-// One scored checkpoint: the row decides the verdict; the ratio is reported.
+// One scored checkpoint: the row decides the verdict; the ratio is reported
+// with the case name so the drift table can be read per file.
+std::string g_case_name;  // set per file by the test driver
+
 void checkpoint(const std::string& label, const Tensor& got,
                 std::span<const double> want, const ToleranceRow& row) {
   expect_close(label.c_str(), got, want, row);
   if (ratio_report_enabled()) {
-    std::printf("RATIO %s row=%s ratio=%.6g\n", label.c_str(), row.name,
-                worst_ratio(got, want, row));
+    std::printf("RATIO %s %s row=%s ratio=%.6g\n", g_case_name.c_str(),
+                label.c_str(), row.name, worst_ratio(got, want, row));
   }
 }
 
@@ -378,6 +381,7 @@ TEST(BlockVectors, BlockPipelineFilesPassPerLayerReferences) {
     SCOPED_TRACE(path.filename().string());
     const std::string stem = path.stem().string();
     if (seen.count(stem) != 0) seen[stem] = true;
+    g_case_name = stem;
     run_block_pipeline(vf);
   }
   for (const auto& [name, found] : seen) {

@@ -5,46 +5,108 @@
 // dereferences a view's data pointer, so a test that claims a byte_len larger
 // than any real allocation passes a stand-in non-null pointer.
 #include <gtest/gtest.h>
+#include <stdlib.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <new>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "forge_ffi.h"
 
 namespace {
 
 // Allocation-failure injection. g_allocs_until_failure = k lets the next k
-// allocations succeed and makes the (k+1)-th throw std::bad_alloc; -1 (the
-// default) disables injection. g_alloc_calls counts every allocation made
-// through the replaced operator new. Tests are single-threaded.
+// allocations succeed and makes the (k+1)-th fail (throw for the throwing
+// forms, return nullptr for the nothrow forms); -1 (the default) disables
+// injection. g_alloc_calls counts every allocation made through the replaced
+// functions below. Tests are single-threaded.
 std::atomic<long> g_allocs_until_failure{-1};
 std::atomic<long> g_alloc_calls{0};
 
-}  // namespace
-
-// Replaces the throwing operator new / new[] and their delete counterparts
-// (unsized and sized), so new and delete stay paired (malloc/free) under the
-// sanitizers too. Over-aligned and nothrow forms are not replaced; forge_ffi
-// uses only the ordinary form, so each allocation it makes passes through here.
-void* operator new(std::size_t n) {
+// Every allocation form funnels through here, so the counter and the injected
+// failure see all of them. Alignments up to alignof(max_align_t) use malloc;
+// larger ones use posix_memalign, which free() releases.
+void* allocate(std::size_t n, std::size_t align) {
   g_alloc_calls.fetch_add(1);
   const long budget = g_allocs_until_failure.load();
   if (budget == 0) {
     g_allocs_until_failure.store(-1);  // one injected failure, then normal
-    throw std::bad_alloc();
+    return nullptr;
   }
   if (budget > 0) g_allocs_until_failure.store(budget - 1);
-  if (void* p = std::malloc(n ? n : 1)) return p;
+  if (n == 0) n = 1;
+  if (align <= alignof(std::max_align_t)) return std::malloc(n);
+  void* p = nullptr;
+  return posix_memalign(&p, align, n) == 0 ? p : nullptr;
+}
+
+void* allocate_or_throw(std::size_t n, std::size_t align) {
+  if (void* p = allocate(n, align)) return p;
   throw std::bad_alloc();
 }
-void* operator new[](std::size_t n) { return ::operator new(n); }
+
+}  // namespace
+
+// The complete set of global allocation and deallocation functions (C++20:
+// plain, array, nothrow, aligned, aligned-nothrow, sized, and sized aligned).
+// Replacing only some of them mismatches allocators under ASan: libstdc++'s
+// std::stable_sort allocates through the nothrow operator new, and a free()
+// behind the unsized operator delete then reports alloc-dealloc-mismatch. Each
+// allocation and release below is therefore one matched pair on malloc/free or
+// posix_memalign/free.
+void* operator new(std::size_t n) { return allocate_or_throw(n, 0); }
+void* operator new[](std::size_t n) { return allocate_or_throw(n, 0); }
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
+  return allocate(n, 0);
+}
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
+  return allocate(n, 0);
+}
+void* operator new(std::size_t n, std::align_val_t a) {
+  return allocate_or_throw(n, static_cast<std::size_t>(a));
+}
+void* operator new[](std::size_t n, std::align_val_t a) {
+  return allocate_or_throw(n, static_cast<std::size_t>(a));
+}
+void* operator new(std::size_t n, std::align_val_t a,
+                   const std::nothrow_t&) noexcept {
+  return allocate(n, static_cast<std::size_t>(a));
+}
+void* operator new[](std::size_t n, std::align_val_t a,
+                     const std::nothrow_t&) noexcept {
+  return allocate(n, static_cast<std::size_t>(a));
+}
+
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept {
+  std::free(p);
+}
+void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept {
+  std::free(p);
+}
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
+  std::free(p);
+}
+void operator delete(void* p, std::align_val_t,
+                     const std::nothrow_t&) noexcept {
+  std::free(p);
+}
+void operator delete[](void* p, std::align_val_t,
+                       const std::nothrow_t&) noexcept {
+  std::free(p);
+}
 
 namespace {
 
@@ -244,6 +306,43 @@ TEST(FfiLoanAllocationSweep, FailureWhileGrowingTheRecordVectorIsRecoverable) {
   const long growing = CountAllocationsOfTake(4);
   EXPECT_GT(growing, plain) << "the fifth loan did not reallocate the vector";
   SweepAllocationFailures(4, growing);
+}
+
+// The replaced allocator must serve every path a test can reach, not only the
+// ordinary new that forge_ffi uses: nothrow and aligned new/delete, and
+// std::stable_sort, whose temporary buffer libstdc++ takes from the nothrow
+// operator new. A missing pair here is the alloc-dealloc-mismatch that ASan
+// reported on Linux. Injection also applies to the nothrow forms, which report
+// failure by returning nullptr.
+TEST(FfiAllocatorHook, NothrowAlignedAndStableSortRoundTrip) {
+  void* p = ::operator new(64, std::nothrow);
+  ASSERT_NE(p, nullptr);
+  ::operator delete(p, std::nothrow);
+  void* q = ::operator new[](16, std::nothrow);
+  ASSERT_NE(q, nullptr);
+  ::operator delete[](q, std::nothrow);
+  void* a = ::operator new(64, std::align_val_t{64});
+  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(a) % 64, 0u);
+  ::operator delete(a, std::align_val_t{64});
+
+  std::vector<int> small{5, 3, 4, 1, 2};
+  std::stable_sort(small.begin(), small.end());
+  EXPECT_TRUE(std::is_sorted(small.begin(), small.end()));
+
+  // Large enough that stable_sort uses its temporary buffer. Keys repeat and
+  // the second element records insertion order, so sorting by the first element
+  // and checking pair order also checks stability.
+  std::vector<std::pair<int, int>> big;
+  for (int i = 0; i < 4096; ++i) big.emplace_back((i * 7919) % 64, i);
+  std::stable_sort(big.begin(), big.end(), [](const auto& x, const auto& y) {
+    return x.first < y.first;
+  });
+  EXPECT_TRUE(std::is_sorted(big.begin(), big.end()));
+
+  g_allocs_until_failure = 0;
+  void* injected = ::operator new(8, std::nothrow);
+  g_allocs_until_failure = -1;
+  EXPECT_EQ(injected, nullptr);
 }
 
 TEST_F(FfiLoanTest, ErrorReportingItselfDoesNotAllocate) {

@@ -6,17 +6,24 @@
 // constant moves the tested edges with it.
 
 #include <gtest/gtest.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <bit>
 #include <cfenv>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <csignal>
 #include <cstdint>
+#include <cstdio>
 #include <forge/ops.hpp>
 #include <forge/tensor.hpp>
 #include <limits>
+#include <mutex>
+#include <new>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -24,6 +31,7 @@
 #include <vector>
 
 #include "cpu/matmul_kernels.hpp"
+#include "cpu/thread_pool.hpp"
 
 namespace forge {
 namespace {
@@ -189,9 +197,118 @@ TEST(MatmulKernels, LargeShapes) {
   }
 }
 
-// Unaligned operands and output, and guard regions on both sides of out. The
-// operand buffers end exactly at the last element, so a read past the end is
-// ASan's to report.
+// A buffer between two PROT_NONE pages, placed against one of them. Any access
+// outside it on that side faults and kills the test, whatever instruction made
+// it: ASan does not instrument SME2 loads and stores.
+class Fenced {
+ public:
+  Fenced(Dim floats, bool at_end) {
+    const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    const std::size_t bytes = static_cast<std::size_t>(floats) * sizeof(float);
+    const std::size_t inner = (bytes + page - 1) / page * page;
+    size_ = inner + 2 * page;
+    void* const map =
+        mmap(nullptr, size_, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED) throw std::bad_alloc();
+    map_ = static_cast<char*>(map);
+    if (mprotect(map_ + page, inner, PROT_READ | PROT_WRITE) != 0) {
+      munmap(map_, size_);
+      throw std::bad_alloc();
+    }
+    data_ =
+        reinterpret_cast<float*>(map_ + page + (at_end ? inner - bytes : 0));
+  }
+  ~Fenced() { munmap(map_, size_); }
+  Fenced(const Fenced&) = delete;
+  Fenced& operator=(const Fenced&) = delete;
+  float* data() const { return data_; }
+
+ private:
+  char* map_ = nullptr;
+  std::size_t size_ = 0;
+  float* data_ = nullptr;
+};
+
+// Names the case that faulted, then lets the fault kill the process. A fault
+// in an SME2 kernel reaches the handler with the CPU possibly still in
+// streaming mode, where NEON (and so most of libc) is illegal: call write()
+// and nothing else.
+char g_fenced_case[160];
+std::size_t g_fenced_length = 0;
+void report_fault(int) {
+  const ssize_t ignored = write(STDERR_FILENO, g_fenced_case, g_fenced_length);
+  static_cast<void>(ignored);
+}
+
+class ReportFaults {
+ public:
+  ReportFaults() {
+    struct sigaction action{};
+    action.sa_handler = &report_fault;
+    action.sa_flags = SA_RESETHAND;  // the retried access then kills
+    sigaction(SIGBUS, &action, &bus_);
+    sigaction(SIGSEGV, &action, &segv_);
+  }
+  ~ReportFaults() {
+    sigaction(SIGBUS, &bus_, nullptr);
+    sigaction(SIGSEGV, &segv_, nullptr);
+  }
+  ReportFaults(const ReportFaults&) = delete;
+  ReportFaults& operator=(const ReportFaults&) = delete;
+
+ private:
+  struct sigaction bus_{};
+  struct sigaction segv_{};
+};
+
+// Every operand and the output END at an unmapped page, then START right after
+// one, over shapes that reach every path of every kernel: one and two rows
+// (the row paths, narrow and wide), up to half a row tile (the SME2 wide
+// tile), full tiles (packed and unpacked) and every kind of tail. A crash here
+// means a kernel touched memory outside an operand; the shape is printed.
+TEST(MatmulKernels, NoAccessOutsideOperands) {
+  const ReportFaults report;
+  for (const MatmulKernel& kernel : cpu::matmul_kernels()) {
+    const Dim r = kernel.row_tile, cb = kernel.col_tile, kb = kernel.k_block;
+    const std::vector<Dim> ms = unique_positive(
+        {1, 2, 3, r / 2 - 1, r / 2, r / 2 + 1, r - 1, r, r + 1, r + r / 2});
+    const std::vector<Dim> ns = unique_positive(
+        {1, 3, cb / 4 + 1, cb / 2 - 1, cb / 2, cb / 2 + 1, cb - 1, cb, cb + 1,
+         cb + cb / 2 + 1, 2 * cb, 2 * cb + 3});
+    const auto run = [&](Dim m, Dim k, Dim n) {
+      const auto a = random_values(m * k, 21);
+      const auto b = random_values(k * n, 22);
+      const auto want = naive(a, b, m, k, n, kernel.rounding);
+      for (const bool at_end : {true, false}) {
+        const Fenced fa(m * k, at_end), fb(k * n, at_end), fc(m * n, at_end);
+        std::copy(a.begin(), a.end(), fa.data());
+        std::copy(b.begin(), b.end(), fb.data());
+        for (const int t : {1, 3}) {
+          if (t > 1 && !kernel.threadable) continue;
+          g_fenced_length = static_cast<std::size_t>(std::snprintf(
+              g_fenced_case, sizeof g_fenced_case,
+              "fault: %s, operands against the %s guard\n",
+              describe(kernel, m, k, n, t).c_str(), at_end ? "end" : "start"));
+          cpu::matmul_run(kernel, fa.data(), fb.data(), fc.data(), m, k, n, t,
+                          1);
+          ASSERT_EQ(first_difference(fc.data(), want.data(), m * n), -1)
+              << describe(kernel, m, k, n, t);
+        }
+      }
+    };
+    for (const Dim m : ms) {
+      for (const Dim n : ns) {
+        for (const Dim k : unique_positive({1, 5, 8, kb + 3})) run(m, k, n);
+      }
+    }
+    // The row paths over more than one pass of columns.
+    for (const Dim m : {1, 2}) {
+      for (const Dim n : {cb * cb - 1, cb * cb + 5}) run(m, 6, n);
+    }
+  }
+}
+
+// Unaligned operands and output, and guard regions on both sides of out.
 TEST(MatmulKernels, UnalignedPointersAndNoWriteOutsideOut) {
   constexpr float kGuard = -12345.5f;
   constexpr Dim kPad = 96;
@@ -380,6 +497,37 @@ TEST(MatmulKernels, ConcurrentCallersAndRepeatedRuns) {
   for (std::thread& t : callers) t.join();
   ops::set_num_threads(0);
   EXPECT_EQ(wrong, std::vector<int>(8, 0));
+}
+
+// A pool that always ran serially would pass every bit-exactness test. Here
+// two chunks wait for each other, so they can only both arrive if two threads
+// run them at once; the wait gives up after a while instead of hanging.
+struct Meeting {
+  std::mutex mu;
+  std::condition_variable cv;
+  int arrived = 0;
+  bool met[2] = {false, false};
+  std::thread::id id[2];
+};
+
+void meet(void* ctx, int chunk) noexcept {
+  Meeting& m = *static_cast<Meeting*>(ctx);
+  std::unique_lock<std::mutex> lock(m.mu);
+  m.id[chunk] = std::this_thread::get_id();
+  ++m.arrived;
+  m.cv.notify_all();
+  m.met[chunk] = m.cv.wait_for(lock, std::chrono::seconds(20),
+                               [&] { return m.arrived == 2; });
+}
+
+TEST(MatmulKernels, AWorkerThreadTakesPart) {
+  // Twice: the first call starts the worker, the second wakes it.
+  for (int rep = 0; rep < 2; ++rep) {
+    Meeting m;
+    cpu::parallel_chunks(2, 2, &meet, &m);
+    ASSERT_TRUE(m.met[0] && m.met[1]) << "the chunks ran one after the other";
+    EXPECT_NE(m.id[0], m.id[1]);
+  }
 }
 
 // A child of fork() has the pool's memory but none of its threads.

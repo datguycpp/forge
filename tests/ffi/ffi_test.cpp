@@ -16,19 +16,27 @@
 
 namespace {
 
-// Deterministic allocation-failure injection: while set, every C++ allocation
-// throws std::bad_alloc, so the OOM mapping is exercised without exhausting
-// memory. Set only across a single FFI call; the test body does no allocating
-// while it is set.
-std::atomic<bool> g_fail_allocs{false};
+// Allocation-failure injection. g_allocs_until_failure = k lets the next k
+// allocations succeed and makes the (k+1)-th throw std::bad_alloc; -1 (the
+// default) disables injection. g_alloc_calls counts every allocation made
+// through the replaced operator new. Tests are single-threaded.
+std::atomic<long> g_allocs_until_failure{-1};
+std::atomic<long> g_alloc_calls{0};
 
 }  // namespace
 
-// Replacing the global allocation functions is the one hook that makes an
-// allocation inside forge_ffi fail on demand. Every form is replaced so new and
-// delete stay paired (malloc/free) under the sanitizers too.
+// Replaces the throwing operator new / new[] and their delete counterparts
+// (unsized and sized), so new and delete stay paired (malloc/free) under the
+// sanitizers too. Over-aligned and nothrow forms are not replaced; forge_ffi
+// uses only the ordinary form, so each allocation it makes passes through here.
 void* operator new(std::size_t n) {
-  if (g_fail_allocs.load()) throw std::bad_alloc();
+  g_alloc_calls.fetch_add(1);
+  const long budget = g_allocs_until_failure.load();
+  if (budget == 0) {
+    g_allocs_until_failure.store(-1);  // one injected failure, then normal
+    throw std::bad_alloc();
+  }
+  if (budget > 0) g_allocs_until_failure.store(budget - 1);
   if (void* p = std::malloc(n ? n : 1)) return p;
   throw std::bad_alloc();
 }
@@ -151,32 +159,101 @@ TEST_F(FfiLoanTest, NullArgumentsAreInvalidArg) {
 
 // --- no C++ exception crosses the boundary (ADR 0007 §3) --------------------
 
-TEST_F(FfiLoanTest, OutOfMemoryInLoanTakeLeavesPreviousLoanUntouched) {
-  float data[4] = {};
-  int64_t shape[2] = {2, 2};
-  int64_t strides[2] = {2, 1};
-  forge_view_t v = view_of(data, shape, strides, 2, sizeof(data));
-  forge_loan_t* loan = nullptr;
+// A fresh model and session holding `takes` live loans over a 2x2 view; the
+// newest is returned in *prev. Each sweep step builds its own, so every step
+// starts from the same allocator state.
+class SessionWithLoans {
+ public:
+  SessionWithLoans(int takes, forge_loan_t** prev) {
+    EXPECT_EQ(forge_model_open(&model_), FORGE_OK);
+    EXPECT_EQ(forge_session_create(model_, &session_), FORGE_OK);
+    for (int i = 0; i < takes; ++i) {
+      EXPECT_EQ(Take(prev), FORGE_OK) << forge_last_error();
+    }
+  }
+  ~SessionWithLoans() {
+    forge_session_free(session_);
+    forge_model_free(model_);
+  }
+  SessionWithLoans(const SessionWithLoans&) = delete;
+  SessionWithLoans& operator=(const SessionWithLoans&) = delete;
 
-  g_fail_allocs = true;
-  forge_status st = forge_loan_take(session_, &v, &loan);
-  g_fail_allocs = false;
+  forge_status Take(forge_loan_t** out) {
+    return forge_loan_take(session_, &view_, out);
+  }
 
-  EXPECT_EQ(st, FORGE_OOM);
-  EXPECT_EQ(loan, nullptr);
-  EXPECT_TRUE(message_contains("out of memory"));
-  // The failed take must not have bumped the generation.
-  ExpectPreviousLoanConsumable();
+ private:
+  forge_model_t* model_ = nullptr;
+  forge_session_t* session_ = nullptr;
+  float data_[4] = {};
+  int64_t shape_[2] = {2, 2};
+  int64_t strides_[2] = {2, 1};
+  forge_view_t view_ = view_of(data_, shape_, strides_, 2, sizeof(data_));
+};
+
+// Allocations made by one uninjected take on a session holding `takes_before`
+// live loans.
+long CountAllocationsOfTake(int takes_before) {
+  forge_loan_t* prev = nullptr;
+  SessionWithLoans s(takes_before, &prev);
+  forge_loan_t* out = nullptr;
+  g_alloc_calls = 0;
+  EXPECT_EQ(s.Take(&out), FORGE_OK) << forge_last_error();
+  return g_alloc_calls.load();
+}
+
+// Fails the (n+1)-th allocation of a take for n = 0, 1, ... until a take
+// succeeds. `total` is the take's allocation count; the first success must come
+// at n == total, so every allocation point has been failed once. Each failing
+// step must report FORGE_OOM, leave *out untouched and leave the previous loan
+// consumable.
+void SweepAllocationFailures(int takes_before, long total) {
+  for (long n = 0;; ++n) {
+    ASSERT_LE(n, total) << "takes never succeeded";
+    forge_loan_t* prev = nullptr;
+    SessionWithLoans s(takes_before, &prev);
+    forge_loan_t* out = nullptr;
+    g_allocs_until_failure = n;
+    const forge_status st = s.Take(&out);
+    g_allocs_until_failure = -1;
+    if (st == FORGE_OK) {
+      EXPECT_EQ(n, total)
+          << "take succeeded before every allocation was failed";
+      return;
+    }
+    EXPECT_EQ(st, FORGE_OOM) << "failing allocation " << n << " of " << total;
+    EXPECT_EQ(out, nullptr) << "failing allocation " << n;
+    EXPECT_TRUE(message_contains("out of memory")) << forge_last_error();
+    EXPECT_EQ(forge_loan_consume(prev), FORGE_OK)
+        << "previous loan after failing allocation " << n << ": "
+        << forge_last_error();
+  }
+}
+
+TEST(FfiLoanAllocationSweep,
+     FailureAtEveryAllocationLeavesPreviousLoanUntouched) {
+  // One loan already live: the record vector has room, so no growth.
+  SweepAllocationFailures(1, CountAllocationsOfTake(1));
+}
+
+TEST(FfiLoanAllocationSweep, FailureWhileGrowingTheRecordVectorIsRecoverable) {
+  // Four live loans fill the record vector's first capacity, so the fifth take
+  // must reallocate it. The growth is checked by measurement, not assumed: it
+  // shows as extra allocations in the same take.
+  const long plain = CountAllocationsOfTake(1);
+  const long growing = CountAllocationsOfTake(4);
+  EXPECT_GT(growing, plain) << "the fifth loan did not reallocate the vector";
+  SweepAllocationFailures(4, growing);
 }
 
 TEST_F(FfiLoanTest, ErrorReportingItselfDoesNotAllocate) {
   // Consuming the same loan twice takes the stale-loan path, which formats an
   // error message. It must report STALE_LOAN even while allocation is failing,
-  // not turn into an OOM of its own.
+  // not turn into an OOM of its own. The first allocation is failed.
   ASSERT_EQ(forge_loan_consume(good_), FORGE_OK);
-  g_fail_allocs = true;
+  g_allocs_until_failure = 0;
   forge_status st = forge_loan_consume(good_);
-  g_fail_allocs = false;
+  g_allocs_until_failure = -1;
   EXPECT_EQ(st, FORGE_STALE_LOAN);
   EXPECT_TRUE(message_contains("already consumed"));
 }

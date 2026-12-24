@@ -88,15 +88,13 @@ void validate_block_weights(weights, d_model, kv_dim, ffn);    // kv_dim = kv_he
   the block's own `norm1`), scored with the matmul row (its own op, ADR 0003).
 - Row of the post-bias checkpoint (ADR 0006 §2: each checkpoint is scored by
   the row of its own op). A biased `q`/`k`/`v` is the output of the bias add,
-  so it is scored with the **elementwise** row. Its reference is the F64 add of
-  the F32 pre-bias bits (`ref_add(f64(pre32), f64(bias))`), so the row measures
-  the add itself plus the upstream matmul drift the kernel carries into it.
-  Measured worst |d|/bound over both layers (block_pipeline_qwen_like, q/k/v):
-  arm64 0.087 (l1.q), x86_64 (Rosetta) 0.161 (l1.k). Both are below the 0.3
-  resynchronisation line, so the elementwise row stands. Unbiased `q`/`k`/`v`
-  are plain matmul outputs and keep the matmul row. The x86_64 margin is about
-  2x; if a later kernel pushes it past about 0.3, resynchronise per layer (carry
-  each layer's x_in as a file input) rather than loosening the row.
+  so the stage-fed check (§5) scores it with the **elementwise** row, from the
+  carried F32 pre-bias bits (`ref_add(f64(pre32), f64(bias))`). Unbiased
+  `q`/`k`/`v` are matmul outputs and keep the matmul row. Measured worst
+  |d|/bound of the stage-fed post-bias q/k/v (block_pipeline_qwen_like, both
+  layers): arm64 0.0052, x86_64 (Rosetta) 0.0052. The whole block vector set
+  peaks at 0.0107 on arm64 and 0.0112 on x86_64. These are far below the 0.3
+  resynchronisation line, so the elementwise row stands.
 
 ## 4. Target configuration (Qwen2.5-0.5B-Instruct)
 
@@ -136,11 +134,52 @@ Consequences for the block: `d_model = 896`, `heads = 14`, `kv_heads = 2`,
 `d_head = 64`, `kv_dim = 128`, `ffn = 4864`, eps `1e-6`, RoPE base `1e6` (the
 table generator takes the base as a parameter; the committed F-10 tables keep
 base `1e4`). The vector batch's Qwen-like case uses a small geometry
-(heads 4, kv_heads 2, d_head 6, ffn 10) with the target's structure (grouped
+(heads 6, kv_heads 3, d_head 4, ffn 10) with the target's structure (grouped
 K/V, q/k/v biases, eps 1e-6, base 1e6), not the 0.5B dimensions, so the
 vector files stay small.
 
-## 5. Compatibility
+## 5. Vector protocol for block_pipeline
+
+Why the references are carried, not chained. The block vectors' references are
+F64 values from the generator's F32 mirror chain (ADR 0006 §2). The matmul row
+(ADR 0003) lets a kernel err by 2e-5 of scale, and that error flows into every
+later stage. Scored at the tighter rows of those stages, a kernel within its own
+rows fails: with matmul outputs perturbed by ±4e-6 of scale, q_rope reached
+1.3–1.7×, x_resid 2.3–2.8× and attn_merge 3.5–4.3× over their bounds. Loosening
+those rows would hide real errors, so the protocol removes the drift instead.
+
+- Stage-fed values. The generator carries each stage's F32 input bits (the
+  mirror values that stage consumes) as file inputs `l{L}.s.<stage>`. A stage's
+  reference is the F64 computation of exactly those bits, so it carries no
+  upstream error. The runner runs each stage op on the carried bits and scores
+  it with that stage's own row (ADR 0006 §2), for every head.
+- attn_merge is an exact copy, so its reference is the F64 image of the same F32
+  bits: zero error by construction.
+- Composed wiring, bitwise. `models::block()` runs for real. Layer 0 takes the
+  file's x; layer l takes the previous block's out, which the runner checks
+  bitwise against its own chain. Each block checkpoint is then recomputed with
+  the same ops from the block's own consumed bits, using the file's named
+  weights, biases, cos/sin, mask and eps. Every comparison is bitwise, so no
+  tolerance is involved. The block's scratch holds only the last head's
+  attention, so that head is checked stage by stage (q_s, k^T, masked, P) and
+  every head through attn_out.
+- Why the composed level does not compare to file references. A block
+  checkpoint against a file reference always includes upstream drift, and no
+  row bounds that drift without an invented number. The stage-fed level scores
+  every stage's value on exact bits, and the composed level checks that the
+  block wires those stages correctly.
+- Geometry. The qwen-like case is H = 6, KV = 3 (group 2), with S, H, KV, d_head,
+  ffn and H/KV pairwise distinct. KV = 3 keeps `h / KV` in range, so a wrong
+  group map shows as a value error rather than an out-of-bounds read.
+- Acceptance. With matmul outputs perturbed by ±4e-6 of scale (inside the matmul
+  row), no block vector and no block bitwise test fails. Each wiring mutation
+  is caught by a bitwise difference.
+- Known limit. The committed `attention_pipeline_small` (ADR 0006 §1.6) uses the
+  same mirror-chain references for its `masked` checkpoint. Under the same
+  perturbation it fails at the mask_stage row. That file predates F-13 and stays
+  byte-identical here; its stage-fed regeneration is a separate task.
+
+## 6. Compatibility
 
 - Existing call sites compile unchanged. `block_test.cpp` and
   `attention_test.cpp` pass without modification.
@@ -150,7 +189,7 @@ vector files stay small.
   weights, every checkpoint dumped as raw bytes) produces byte-identical output
   from the Release builds of 6eb1c40 and of the F-13 branch.
 
-## 6. Out of scope
+## 7. Out of scope
 
 - KV cache, incremental decoding and non-causal masks (ADR 0006 scope guard).
 - Scaled RoPE variants and sliding-window attention (`use_sliding_window` is

@@ -119,11 +119,14 @@ TEST(MatmulKernels, MatchesReferenceAroundEveryBlockingConstant) {
     const Dim kb = kernel.k_block;
     const std::vector<Dim> ms = unique_positive(
         {1, 2, 3, r - 1, r, r + 1, 2 * r + 1, kernel.rows_path,
-         kernel.rows_path + 1, kernel.pack_rows, kernel.pack_rows + 1, 37});
+         kernel.rows_path + 1, kernel.pack_rows, kernel.pack_rows + 1, 37,
+         // The SME2 wide tile takes up to half a row tile (V rows).
+         r / 2, r / 2 + 1, r + r / 2, r + r / 2 + 1});
     const std::vector<Dim> ks =
         unique_positive({1, 2, 3, 4, 5, 7, kb - 1, kb, kb + 1, 2 * kb + 1});
-    const std::vector<Dim> ns = unique_positive(
-        {1, 2, 3, 5, 7, 13, cb / 2 + 1, cb - 1, cb, cb + 1, 2 * cb + 3});
+    const std::vector<Dim> ns =
+        unique_positive({1, 2, 3, 5, 7, 13, cb / 2 + 1, cb - 1, cb, cb + 1,
+                         cb + cb / 2 + 1, 2 * cb - 1, 2 * cb, 2 * cb + 3});
     for (const Dim m : ms) {
       for (const Dim k : ks) {
         for (const Dim n : ns) {

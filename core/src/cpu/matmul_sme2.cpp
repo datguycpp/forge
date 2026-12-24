@@ -9,11 +9,13 @@
 // link (rustc, over our static archive) does not have. The one case that
 // routine handles, a caller with a lazy ZA save pending, runs NEON instead.
 //
-// Two shapes of kernel, both keeping one ascending-k accumulator per element
+// Three shapes of kernel, all keeping one ascending-k accumulator per element
 // in ZA:
 //   - panel: a 2V x 2V block of c in the four tiles ZA0..ZA3. Each k adds the
 //     outer product a[rows, k] x b[k, cols] (FMOPA). a has to be transposed
 //     first; b is read in place.
+//   - wide: V x 4V, the same with the tiles side by side, for up to V rows
+//     (which would leave half of a square block's tiles idle).
 //   - rows: one row of c spread over ZA array vector groups. Each k adds
 //     a[k] * b[k, cols] (multi-vector FMLA). Nothing is transposed.
 
@@ -41,7 +43,7 @@ constexpr Dim kPanelFloats = 16384;
 // The FMLA row path takes one row of any width, and up to this many rows while
 // a row is one pass over k (n <= col_tile^2); otherwise the FMOPA panel is
 // faster (measured on Apple M4).
-constexpr Dim kRowsPath = 3;
+constexpr Dim kRowsPath = 2;
 
 bool has_sme2() noexcept {
 #if defined(__APPLE__)
@@ -179,6 +181,51 @@ __arm_locally_streaming __attribute__((target("sme2"))) void panel(
   }
 }
 
+// m <= V rows: the four tiles side by side as V x 4V, so that few rows still
+// feed all four. ap holds V rows per step.
+__arm_locally_streaming __attribute__((target("sme2"))) void wide(
+    const float* ap, const float* b, Dim ldb, float* c, Dim ldc, Dim m, Dim kc,
+    Dim n, bool first) noexcept __arm_inout("za") {
+  const Dim v = static_cast<Dim>(svcntw());
+  const Dim width = 4 * v;
+  const svbool_t p0 = svwhilelt_b32(std::int64_t{0}, m);
+  for (Dim j = 0; j < n; j += width) {
+    const Dim cols = n - j < width ? n - j : width;
+    const svbool_t q0 = svwhilelt_b32(std::int64_t{0}, cols);
+    const svbool_t q1 = svwhilelt_b32(v, cols);
+    const svbool_t q2 = svwhilelt_b32(2 * v, cols);
+    const svbool_t q3 = svwhilelt_b32(3 * v, cols);
+    const svcount_t cn = svwhilelt_c32(std::int64_t{0}, cols, 4);
+    svzero_za();
+    if (!first) {
+      for (Dim r = 0; r < m; ++r) {
+        const std::uint32_t slice = static_cast<std::uint32_t>(r);
+        const float* src = c + r * ldc + j;
+        svld1_hor_za32(0, slice, q0, src);
+        if (cols > v) svld1_hor_za32(1, slice, q1, src + v);
+        if (cols > 2 * v) svld1_hor_za32(2, slice, q2, src + 2 * v);
+        if (cols > 3 * v) svld1_hor_za32(3, slice, q3, src + 3 * v);
+      }
+    }
+    for (Dim p = 0; p < kc; ++p) {
+      const svfloat32_t x = svld1_f32(p0, ap + p * v);
+      const svfloat32x4_t y = svld1_f32_x4(cn, b + p * ldb + j);
+      svmopa_za32_f32_m(0, p0, q0, x, svget4(y, 0));
+      svmopa_za32_f32_m(1, p0, q1, x, svget4(y, 1));
+      svmopa_za32_f32_m(2, p0, q2, x, svget4(y, 2));
+      svmopa_za32_f32_m(3, p0, q3, x, svget4(y, 3));
+    }
+    for (Dim r = 0; r < m; ++r) {
+      const std::uint32_t slice = static_cast<std::uint32_t>(r);
+      float* dst = c + r * ldc + j;
+      svst1_hor_za32(0, slice, q0, dst);
+      if (cols > v) svst1_hor_za32(1, slice, q1, dst + v);
+      if (cols > 2 * v) svst1_hor_za32(2, slice, q2, dst + 2 * v);
+      if (cols > 3 * v) svst1_hor_za32(3, slice, q3, dst + 3 * v);
+    }
+  }
+}
+
 // One row of c. ZA holds 4V array vectors; a vg1x4 group takes four of them,
 // so V groups cover 4V * V columns per pass over k.
 __arm_locally_streaming __attribute__((target("sme2"))) void one_row(
@@ -246,6 +293,7 @@ void kernel(const float* a, Dim lda, const float* b, Dim ldb, float* c, Dim ldc,
   }
   const RowFn row = reinterpret_cast<RowFn>(&one_row);
   const PanelFn block = reinterpret_cast<PanelFn>(&panel);
+  const PanelFn short_block = reinterpret_cast<PanelFn>(&wide);
   const Dim width = 2 * streaming_vl_floats();
   if (m == 1 || (m <= kRowsPath && n <= width * width)) {
     za_on();
@@ -262,8 +310,11 @@ void kernel(const float* a, Dim lda, const float* b, Dim ldb, float* c, Dim ldc,
     const Dim kc = k - k0 < k_block ? k - k0 : k_block;
     for (Dim i = 0; i < m; i += width) {
       const Dim rows = m - i < width ? m - i : width;
-      transpose_panel(a + i * lda + k0, lda, rows, kc, width, ap);
-      block(ap, b + k0 * ldb, ldb, c + i * ldc, ldc, rows, kc, n, k0 == 0);
+      const bool narrow = rows <= width / 2 && n > width;
+      transpose_panel(a + i * lda + k0, lda, rows, kc,
+                      narrow ? width / 2 : width, ap);
+      (narrow ? short_block : block)(ap, b + k0 * ldb, ldb, c + i * ldc, ldc,
+                                     rows, kc, n, k0 == 0);
     }
   }
   za_off();

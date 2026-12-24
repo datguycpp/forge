@@ -392,5 +392,245 @@ TEST(Block, ThrowLeavesOutUnchanged) {
   for (Dim i = 0; i < f.out.numel(); ++i) EXPECT_EQ(p[i], sentinel);
 }
 
+// --- grouped-query geometry (ADR 0008 §2) ------------------------------------
+// H = 4 query heads over KV = 2 KV heads, d_head = 2 (d_model = 8), S = 3,
+// ffn = 6: pairwise-distinct S, H, KV, d_head, ffn so index mix-ups cannot
+// cancel.
+
+constexpr Dim kGH = 4;
+constexpr Dim kGKV = 2;
+constexpr Dim kGDh = 2;
+constexpr Dim kGD = kGH * kGDh;
+constexpr Dim kGFfn = 6;
+constexpr Dim kGS = 3;
+constexpr Dim kGKvDim = kGKV * kGDh;
+
+// Composed grouped reference: the same ops in the block's order, with query
+// head h reading KV head h / (H / KV). Built from ops, never fused.
+void gqa_reference(const Tensor& x_in, const Tensor& wq, const Tensor& wk,
+                   const Tensor& wv, const Tensor& wo, const Tensor& wg,
+                   const Tensor& wu, const Tensor& wd, const Tensor& cos,
+                   const Tensor& sin, const Tensor& mask, Tensor& out) {
+  const Dim S = kGS, H = kGH, KV = kGKV, dh = kGDh, D = kGD, F = kGFfn;
+  auto view_hd = [&](const Tensor& t, Dim h, Dim rows) {
+    return Tensor::view(static_cast<const float*>(t.data()) + h * rows * dh,
+                        {rows, dh}, DType::F32, {dh, 1});
+  };
+  auto scatter = [&](const Tensor& src, Dim heads, Tensor& dst) {
+    const auto* sp = static_cast<const float*>(src.data());
+    auto* dp = static_cast<float*>(dst.data());
+    for (Dim i = 0; i < S; ++i)
+      for (Dim h = 0; h < heads; ++h)
+        std::copy_n(sp + i * heads * dh + h * dh, dh, dp + (h * S + i) * dh);
+  };
+  Tensor norm1 = Tensor::empty({S, D}, DType::F32);
+  ops::rmsnorm(x_in, norm1, kEps);
+  Tensor proj_q = Tensor::empty({S, D}, DType::F32);
+  Tensor proj_kv = Tensor::empty({S, kGKvDim}, DType::F32);
+  Tensor q = Tensor::empty({H, S, dh}, DType::F32);
+  Tensor k = Tensor::empty({KV, S, dh}, DType::F32);
+  Tensor v = Tensor::empty({KV, S, dh}, DType::F32);
+  ops::matmul(norm1, wq, proj_q);
+  scatter(proj_q, H, q);
+  ops::matmul(norm1, wk, proj_kv);
+  scatter(proj_kv, KV, k);
+  ops::matmul(norm1, wv, proj_kv);
+  scatter(proj_kv, KV, v);
+
+  ops::RopeScratch rope{Tensor::empty({S, dh / 2}, DType::F32),
+                        Tensor::empty({S, dh / 2}, DType::F32),
+                        Tensor::empty({S, dh / 2}, DType::F32),
+                        Tensor::empty({S, dh / 2}, DType::F32),
+                        Tensor::empty({S, dh / 2}, DType::F32)};
+  Tensor q_r = Tensor::empty({H, S, dh}, DType::F32);
+  Tensor k_r = Tensor::empty({KV, S, dh}, DType::F32);
+  for (Dim h = 0; h < H; ++h) {
+    Tensor dst = Tensor::view(static_cast<float*>(q_r.data()) + h * S * dh,
+                              {S, dh}, DType::F32, {dh, 1});
+    ops::rope(view_hd(q, h, S), cos, sin, rope, dst);
+  }
+  for (Dim kv = 0; kv < KV; ++kv) {
+    Tensor dst = Tensor::view(static_cast<float*>(k_r.data()) + kv * S * dh,
+                              {S, dh}, DType::F32, {dh, 1});
+    ops::rope(view_hd(k, kv, S), cos, sin, rope, dst);
+  }
+
+  Tensor attn = Tensor::empty({H, S, dh}, DType::F32);
+  for (Dim h = 0; h < H; ++h) {
+    const Dim kv = h / (H / KV);
+    Tensor q_s = Tensor::empty({S, dh}, DType::F32);
+    Tensor k_t = Tensor::empty({dh, S}, DType::F32);
+    Tensor scores = Tensor::empty({S, S}, DType::F32);
+    Tensor masked = Tensor::empty({S, S}, DType::F32);
+    const Tensor q_h = view_hd(q_r, h, S);
+    const Tensor k_h = view_hd(k_r, kv, S);
+    const Tensor v_h = view_hd(v, kv, S);
+    Tensor out_h = Tensor::view(static_cast<float*>(attn.data()) + h * S * dh,
+                                {S, dh}, DType::F32, {dh, 1});
+    const float alpha = 1.0f / std::sqrt(static_cast<float>(dh));
+    ops::scale(q_h, alpha, q_s);
+    for (Dim r = 0; r < S; ++r)
+      for (Dim c = 0; c < dh; ++c)
+        static_cast<float*>(k_t.data())[c * S + r] =
+            static_cast<const float*>(k_h.data())[r * dh + c];
+    ops::matmul(q_s, k_t, scores);
+    ops::add(scores, mask, masked);
+    ops::softmax(masked, scores);
+    ops::matmul(scores, v_h, out_h);
+  }
+  Tensor merged = Tensor::empty({S, D}, DType::F32);
+  {
+    const auto* ap = static_cast<const float*>(attn.data());
+    auto* mp = static_cast<float*>(merged.data());
+    for (Dim i = 0; i < S; ++i)
+      for (Dim h = 0; h < H; ++h)
+        std::copy_n(ap + (h * S + i) * dh, dh, mp + i * D + h * dh);
+  }
+  Tensor o = Tensor::empty({S, D}, DType::F32);
+  Tensor xr = Tensor::empty({S, D}, DType::F32);
+  Tensor norm2 = Tensor::empty({S, D}, DType::F32);
+  Tensor g = Tensor::empty({S, F}, DType::F32);
+  Tensor u = Tensor::empty({S, F}, DType::F32);
+  Tensor act = Tensor::empty({S, F}, DType::F32);
+  Tensor down = Tensor::empty({S, D}, DType::F32);
+  ops::matmul(merged, wo, o);
+  ops::add(x_in, o, xr);
+  ops::rmsnorm(xr, norm2, kEps);
+  ops::matmul(norm2, wg, g);
+  ops::matmul(norm2, wu, u);
+  ops::swiglu(g, u, act);
+  ops::matmul(act, wd, down);
+  ops::add(xr, down, out);
+}
+
+struct GqaFixture {
+  Tensor x, cos, sin, mask, wq, wk, wv, wo, wg, wu, wd;
+  GqaFixture()
+      : x(make_f32({kGS, kGD}, pattern(kGS * kGD, 21))),
+        cos(make_f32({kGS, kGDh / 2}, pattern(kGS * kGDh / 2, 23))),
+        sin(make_f32({kGS, kGDh / 2}, pattern(kGS * kGDh / 2, 25))),
+        mask(make_causal_mask(kGS)),
+        wq(make_f32({kGD, kGD}, pattern(kGD * kGD, 27))),
+        wk(make_f32({kGD, kGKvDim}, pattern(kGD * kGKvDim, 29))),
+        wv(make_f32({kGD, kGKvDim}, pattern(kGD * kGKvDim, 31))),
+        wo(make_f32({kGD, kGD}, pattern(kGD * kGD, 33))),
+        wg(make_f32({kGD, kGFfn}, pattern(kGD * kGFfn, 35))),
+        wu(make_f32({kGD, kGFfn}, pattern(kGD * kGFfn, 37))),
+        wd(make_f32({kGFfn, kGD}, pattern(kGFfn * kGD, 39))) {}
+
+  models::BlockWeights weights() const {
+    return models::BlockWeights{wq, wk, wv, wo, wg, wu, wd};
+  }
+  models::BlockScratch scratch() const {
+    const Dim S = kGS, dh = kGDh, D = kGD, F = kGFfn, half = kGDh / 2;
+    auto e = [](std::vector<Dim> sz) { return Tensor::empty(sz, DType::F32); };
+    return models::BlockScratch{
+        models::AttentionScratch{e({S, dh}), e({dh, S}), e({S, S}), e({S, S})},
+        ops::RopeScratch{e({S, half}), e({S, half}), e({S, half}), e({S, half}),
+                         e({S, half})},
+        e({S, D}),
+        e({S, D}),
+        e({S, D}),
+        e({kGH, S, dh}),   // q
+        e({kGKV, S, dh}),  // k
+        e({kGKV, S, dh}),  // v
+        e({kGH, S, dh}),   // q_rope
+        e({kGKV, S, dh}),  // k_rope
+        e({kGH, S, dh}),   // attn_out
+        e({S, D}),
+        e({S, D}),
+        e({S, D}),
+        e({S, F}),
+        e({S, F}),
+        e({S, F}),
+        e({S, D})};
+  }
+};
+
+TEST(BlockGqa, MatchesComposedGroupedChainBitwise) {
+  GqaFixture f;
+  models::BlockScratch sc = f.scratch();
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  models::block(f.x, f.weights(), f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn,
+                kEps, sc, out);
+  Tensor want = Tensor::empty({kGS, kGD}, DType::F32);
+  gqa_reference(f.x, f.wq, f.wk, f.wv, f.wo, f.wg, f.wu, f.wd, f.cos, f.sin,
+                f.mask, want);
+  EXPECT_EQ(std::memcmp(out.data(), want.data(), kGS * kGD * 4), 0);
+}
+
+TEST(BlockGqa, KvHeadsMustDivideHeads) {
+  GqaFixture f;
+  models::BlockScratch sc = f.scratch();
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  try {
+    models::block(f.x, f.weights(), f.cos, f.sin, f.mask, kGH, 3, kGDh, kGFfn,
+                  kEps, sc, out);
+    FAIL() << "expected throw";
+  } catch (const std::invalid_argument& e) {
+    EXPECT_NE(std::string(e.what()).find("block: heads must be a multiple"),
+              std::string::npos)
+        << e.what();
+  }
+}
+
+TEST(BlockGqa, WkWrongWidthThrowsNamed) {
+  GqaFixture f;
+  // wk at the full query width is the ungrouped shape, not the GQA one.
+  Tensor wk_full = make_f32({kGD, kGD}, pattern(kGD * kGD, 41));
+  models::BlockWeights w{f.wq, wk_full, f.wv, f.wo, f.wg, f.wu, f.wd};
+  models::BlockScratch sc = f.scratch();
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  try {
+    models::block(f.x, w, f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn, kEps,
+                  sc, out);
+    FAIL() << "expected throw";
+  } catch (const std::invalid_argument& e) {
+    EXPECT_NE(std::string(e.what()).find("block: weights.wk"),
+              std::string::npos)
+        << e.what();
+  }
+}
+
+TEST(BlockGqa, KScratchMustBeKvHeadsShaped) {
+  GqaFixture f;
+  models::BlockScratch sc = f.scratch();
+  sc.k = Tensor::empty({kGH, kGS, kGDh}, DType::F32);  // H, not KV
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  try {
+    models::block(f.x, f.weights(), f.cos, f.sin, f.mask, kGH, kGKV, kGDh,
+                  kGFfn, kEps, sc, out);
+    FAIL() << "expected throw";
+  } catch (const std::invalid_argument& e) {
+    EXPECT_NE(std::string(e.what()).find("block: scratch.k"), std::string::npos)
+        << e.what();
+  }
+}
+
+TEST(BlockGqa, ThrowLeavesOutAndScratchUntouched) {
+  GqaFixture f;
+  Tensor wk_bad = make_f32({kGD, kGD}, pattern(kGD * kGD, 43));
+  models::BlockWeights w{f.wq, wk_bad, f.wv, f.wo, f.wg, f.wu, f.wd};
+  models::BlockScratch sc = f.scratch();
+  const float sentinel = 9.5f;
+  auto fill = [&](Tensor& t) {
+    auto* p = static_cast<float*>(t.data());
+    for (Dim i = 0; i < t.numel(); ++i) p[i] = sentinel;
+  };
+  fill(sc.k_rope);
+  fill(sc.q_rope);
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  fill(out);
+  EXPECT_THROW(models::block(f.x, w, f.cos, f.sin, f.mask, kGH, kGKV, kGDh,
+                             kGFfn, kEps, sc, out),
+               std::invalid_argument);
+  for (Dim i = 0; i < out.numel(); ++i) {
+    EXPECT_EQ(static_cast<const float*>(out.data())[i], sentinel);
+  }
+  for (Dim i = 0; i < sc.k_rope.numel(); ++i) {
+    EXPECT_EQ(static_cast<const float*>(sc.k_rope.data())[i], sentinel);
+  }
+}
+
 }  // namespace
 }  // namespace forge

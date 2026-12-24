@@ -27,9 +27,9 @@
 // Sequence per call (one layer; call L times with the out->x_in ping-pong
 // for L layers — out must be disjoint from x_in):
 //   norm1    = rmsnorm(x_in, eps)                       [S, d_model]
-//   q,k,v    = scatter_headmajor(norm1 @ wq/wk/wv)       [H, S, d_head]
+//   q,k,v    = scatter_headmajor(norm1 @ wq/wk/wv)       [H|KV, S, d_head]
 //   q_rope   = rope(q per head, cos, sin)                [H, S, d_head]
-//   k_rope   = rope(k per head, cos, sin)
+//   k_rope   = rope(k per KV head, cos, sin)
 //   attn_out = attention(q_rope, k_rope, v, mask)        [H, S, d_head]
 //   attn_merge = scatter_rowmajor(attn_out)             [S, d_model]
 //   o_proj   = attn_merge @ wo                           [S, d_model]
@@ -49,10 +49,12 @@
 
 namespace forge::models {
 
-// Read-only weight views, [in, out] for the matmul convention:
-//   wq/wk/wv/wo  [d_model, d_model]   wo consumes the merged attention rows
-//   w_gate/w_up  [d_model, ffn]
-//   w_down       [ffn, d_model]
+// Read-only weight views, [in, out] for the matmul convention (ADR 0008 §1):
+//   wq  [d_model, heads*d_head]      wk/wv [d_model, kv_heads*d_head]
+//   wo  [heads*d_head, d_model]      wo consumes the merged attention rows
+//   w_gate/w_up  [d_model, ffn]      w_down [ffn, d_model]
+// kv_heads == heads is the ungrouped case (every existing caller). With
+// d_model == heads*d_head the q/o widths equal d_model.
 struct BlockWeights {
   const Tensor& wq;
   const Tensor& wk;
@@ -73,10 +75,10 @@ struct BlockScratch {
   Tensor norm2;           // [S, d_model]  F-14 norm-out #2
   Tensor proj;            // [S, d_model]  projection temp (not observable)
   Tensor q;               // [H, S, d_head] head-major projection
-  Tensor k;               // [H, S, d_head]
-  Tensor v;               // [H, S, d_head]
+  Tensor k;               // [kv_heads, S, d_head]
+  Tensor v;               // [kv_heads, S, d_head]
   Tensor q_rope;    // [H, S, d_head] post-rope q (rope out disjoint from its x)
-  Tensor k_rope;    // [H, S, d_head] post-rope k
+  Tensor k_rope;    // [kv_heads, S, d_head] post-rope k
   Tensor attn_out;  // [H, S, d_head]
   Tensor attn_merge;  // [S, d_model]  merged heads (o-proj input)
   Tensor o_proj;      // [S, d_model]
@@ -90,12 +92,24 @@ struct BlockScratch {
 // Load-time weight audit: F32, contiguous, exact shapes for the geometry.
 // block() re-runs the same checks per call; calling this at load gives the
 // failure at the earliest point with block: weights.<name>: diagnostics.
+// The 3-argument form is the ungrouped case (kv_dim == d_model).
 void validate_block_weights(const BlockWeights& weights, Dim d_model, Dim ffn);
+// kv_dim = kv_heads * d_head: the wk/wv column count (ADR 0008 §1).
+void validate_block_weights(const BlockWeights& weights, Dim d_model,
+                            Dim kv_dim, Dim ffn);
 
 // One pre-norm transformer layer. heads/d_head/ffn/eps are the geometry;
 // d_model is x_in's second dim and must equal heads * d_head (d_head even).
+// The 11-argument form is the ungrouped case: kv_heads == heads.
 void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
            const Tensor& sin, const Tensor& mask, Dim heads, Dim d_head,
            Dim ffn, float eps, BlockScratch& scratch, Tensor& out);
+
+// Grouped-query form (ADR 0008 §2): kv_heads divides heads; query head h
+// reads KV head h / (heads / kv_heads). k, v, k_rope scratch are
+// [kv_heads, S, d_head]; the KV tensors are never repeated to `heads`.
+void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
+           const Tensor& sin, const Tensor& mask, Dim heads, Dim kv_heads,
+           Dim d_head, Dim ffn, float eps, BlockScratch& scratch, Tensor& out);
 
 }  // namespace forge::models

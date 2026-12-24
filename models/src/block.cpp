@@ -70,12 +70,17 @@ struct Member {
 }  // namespace
 
 void validate_block_weights(const BlockWeights& weights, Dim d_model, Dim ffn) {
-  if (d_model <= 0 || ffn <= 0) {
+  validate_block_weights(weights, d_model, d_model, ffn);
+}
+
+void validate_block_weights(const BlockWeights& weights, Dim d_model,
+                            Dim kv_dim, Dim ffn) {
+  if (d_model <= 0 || kv_dim <= 0 || ffn <= 0) {
     throw std::invalid_argument("block: weights: geometry must be positive");
   }
   check_weight(weights.wq, d_model, d_model, "wq");
-  check_weight(weights.wk, d_model, d_model, "wk");
-  check_weight(weights.wv, d_model, d_model, "wv");
+  check_weight(weights.wk, d_model, kv_dim, "wk");
+  check_weight(weights.wv, d_model, kv_dim, "wv");
   check_weight(weights.wo, d_model, d_model, "wo");
   check_weight(weights.w_gate, d_model, ffn, "w_gate");
   check_weight(weights.w_up, d_model, ffn, "w_up");
@@ -85,9 +90,20 @@ void validate_block_weights(const BlockWeights& weights, Dim d_model, Dim ffn) {
 void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
            const Tensor& sin, const Tensor& mask, Dim heads, Dim d_head,
            Dim ffn, float eps, BlockScratch& scratch, Tensor& out) {
+  block(x_in, weights, cos, sin, mask, heads, heads, d_head, ffn, eps, scratch,
+        out);
+}
+
+void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
+           const Tensor& sin, const Tensor& mask, Dim heads, Dim kv_heads,
+           Dim d_head, Dim ffn, float eps, BlockScratch& scratch, Tensor& out) {
   // --- block-level prelude (before any stage runs) -------------------------
-  if (heads <= 0 || d_head <= 0 || ffn <= 0) {
-    throw std::invalid_argument("block: heads, d_head, ffn must be positive");
+  if (heads <= 0 || kv_heads <= 0 || d_head <= 0 || ffn <= 0) {
+    throw std::invalid_argument(
+        "block: heads, kv_heads, d_head, ffn must be positive");
+  }
+  if (heads % kv_heads != 0) {
+    throw std::invalid_argument("block: heads must be a multiple of kv_heads");
   }
   if (d_head % 2 != 0) {
     throw std::invalid_argument("block: d_head must be even (rope half-split)");
@@ -123,7 +139,8 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
 
   // Weights: the per-call shape/dtype/layout pass (cheap, O(1)); the
   // load-time home for the same checks is validate_block_weights().
-  validate_block_weights(weights, d_model, ffn);
+  const Dim kv_dim = kv_heads * d_head;  // wk/wv column count
+  validate_block_weights(weights, d_model, kv_dim, ffn);
 
   // Scratch sizing: every member against the geometry (allocate-once,
   // validate-per-call at block granularity).
@@ -178,10 +195,10 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
       {&scratch.norm2, &n_norm2, {s, d_model}},
       {&scratch.proj, &n_proj, {s, d_model}},
       {&scratch.q, &n_q, {heads, s, d_head}},
-      {&scratch.k, &n_k, {heads, s, d_head}},
-      {&scratch.v, &n_v, {heads, s, d_head}},
+      {&scratch.k, &n_k, {kv_heads, s, d_head}},
+      {&scratch.v, &n_v, {kv_heads, s, d_head}},
       {&scratch.q_rope, &n_qr, {heads, s, d_head}},
-      {&scratch.k_rope, &n_kr, {heads, s, d_head}},
+      {&scratch.k_rope, &n_kr, {kv_heads, s, d_head}},
       {&scratch.attn_out, &n_ao, {heads, s, d_head}},
       {&scratch.attn_merge, &n_am, {s, d_model}},
       {&scratch.o_proj, &n_op, {s, d_model}},
@@ -239,24 +256,31 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
   // --- the layer -----------------------------------------------------------
   ops::rmsnorm(x_in, scratch.norm1, eps);
 
-  // proj is rewritten per projection; re-read the data pointer after each
-  // matmul.
+  // proj is rewritten per projection; the matmul output is a contiguous
+  // [S, kv_dim] prefix view of proj's storage when kv_dim < d_model (the
+  // GQA K/V projections; zero extra allocation). Data pointers are re-read
+  // after each matmul.
   ops::matmul(scratch.norm1, weights.wq, scratch.proj);
   scatter_to_heads(static_cast<const float*>(scratch.proj.data()), s, heads,
                    d_head, static_cast<float*>(scratch.q.data()));
-  ops::matmul(scratch.norm1, weights.wk, scratch.proj);
-  scatter_to_heads(static_cast<const float*>(scratch.proj.data()), s, heads,
+  Tensor kv_proj = Tensor::view(static_cast<float*>(scratch.proj.data()),
+                                {s, kv_dim}, DType::F32, {kv_dim, 1});
+  ops::matmul(scratch.norm1, weights.wk, kv_proj);
+  scatter_to_heads(static_cast<const float*>(kv_proj.data()), s, kv_heads,
                    d_head, static_cast<float*>(scratch.k.data()));
-  ops::matmul(scratch.norm1, weights.wv, scratch.proj);
-  scatter_to_heads(static_cast<const float*>(scratch.proj.data()), s, heads,
+  ops::matmul(scratch.norm1, weights.wv, kv_proj);
+  scatter_to_heads(static_cast<const float*>(kv_proj.data()), s, kv_heads,
                    d_head, static_cast<float*>(scratch.v.data()));
 
   for (Dim h = 0; h < heads; ++h) {
     const Tensor q_h = detail::head_ro_view(scratch.q, h, s, d_head);
     Tensor q_rope_h = detail::head_rw_view(scratch.q_rope, h, s, d_head);
     ops::rope(q_h, cos, sin, scratch.rope, q_rope_h);
-    const Tensor k_h = detail::head_ro_view(scratch.k, h, s, d_head);
-    Tensor k_rope_h = detail::head_rw_view(scratch.k_rope, h, s, d_head);
+  }
+  // Rope on k runs once per KV head (not per query head).
+  for (Dim kv = 0; kv < kv_heads; ++kv) {
+    const Tensor k_h = detail::head_ro_view(scratch.k, kv, s, d_head);
+    Tensor k_rope_h = detail::head_rw_view(scratch.k_rope, kv, s, d_head);
     ops::rope(k_h, cos, sin, scratch.rope, k_rope_h);
   }
 

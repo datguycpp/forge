@@ -57,6 +57,7 @@ through the ADR 0003 harness).
 | F-12 | SwiGLU (gate * silu(x2) projected matmuls) | forge/greg | done | F-9 |
 | F-13 | Transformer block: grouped-query K/V (kv_heads) and optional q/k/v biases (ADR 0008); `block_pipeline` vectors (2 cases, 2 layers each, per-checkpoint F64) run through `models::block()` by forge_models_tests; PR open, not merged | forge/greg + forge/hugo | review | F-10, F-11, F-12 |
 | F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the M1 kernel (interface confirm, expected no-op) | forge/hugo | open | F-11 |
+| F-15 | Fast CPU matmul (SME2, NEON, AVX2, SSE2, portable) with a thread pool, bit-exact to `matmul_naive`; benchmarks and ADR 0009 | forge | review | F-13 |
 
 ### Infrastructure
 
@@ -77,6 +78,9 @@ through the ADR 0003 harness).
   Contract text: ADR 0005.
 - **Contiguous-only revisit**: threshold is a room decision taken off I-5's
   prototype numbers, not a priori argument (walter/tessa/hugo, 2026-12-22).
+- **CPU optimization brought forward** from Phases 5–6 at the user's request
+  on 2026-12-25 (F-15, ADR 0009). The naive matmul stays as the public
+  reference, `ops::matmul_naive`.
 
 ## Completed
 

@@ -98,3 +98,138 @@ comparison against `std::fma` and multiply-then-add loops):
 - `N == 1`: a vectorized body multiplies four elements (`fmul.4s`) and adds
   them one by one (`fadd`), unfused; the `K % 4` remainder is fused. One call,
   even one output element, mixes both.
+
+## After: blocked kernels (F-15, ADR 0009)
+
+Same host, protocol and benchmark cases as the baseline, run on the final
+kernel code. Load average was 2.5 to 3.2 around the run. A second, shorter run
+of three cases afterwards (without interleaving) agreed with it within 1%.
+`ops::matmul` picks SME2 or NEON by shape, with up to 4 threads for NEON.
+
+The shape and per-kernel cases need the current `lab/ops_bench.cpp`; the
+Accelerate column needs `-DFORGE_BENCH_ACCELERATE=ON` (macOS, default OFF).
+
+### Block, attention and matmul, before and after
+
+| Case | before (median) | after median | min | cv | speedup | GFLOP/s |
+|---|---|---|---|---|---|---|
+| Block/1 | 12.8 ms | 887 us | 885 us | 1.5% | 14.5x | - |
+| Block/16 | 192 ms | 1.31 ms | 1.3 ms | 0.7% | 147x | - |
+| Block/128 | 1.53 s | 5.72 ms | 5.7 ms | 0.7% | 267x | - |
+| Block/512 | 6.32 s | 24.3 ms | 24.1 ms | 1.5% | 260x | - |
+| Attention/1 | 4.36 us | 4.63 us | 4.56 us | 4.5% | 0.942x | - |
+| Attention/16 | 164 us | 25.8 us | 25.7 us | 0.8% | 6.35x | - |
+| Attention/128 | 13.4 ms | 580 us | 578 us | 0.5% | 23.1x | - |
+| Attention/512 | 261 ms | 7.62 ms | 7.6 ms | 0.4% | 34.3x | - |
+| Matmul/64 | 99.1 us | 700 ns | 691 ns | 4.6% | 142x | 749 |
+| Matmul/128 | 1.08 ms | 3.89 us | 3.88 us | 1.1% | 277x | 1.08e+03 |
+| Matmul/256 | 10.4 ms | 24.9 us | 24.7 us | 0.5% | 417x | 1.35e+03 |
+| Matmul/512 | 96.1 ms | 183 us | 171 us | 5.6% | 525x | 1.47e+03 |
+| MatmulShape/1/1/64 | 39.9 ns | 31.6 ns | 31.3 ns | 0.8% | 1.26x | 4.05 |
+| MatmulShape/1/64/1 | 32.3 ns | 61.4 ns | 61.1 ns | 4.1% | 0.526x | 2.09 |
+| MatmulShape/1/896/128 | 87.3 us | 1.03 us | 949 ns | 4.8% | 85.2x | 224 |
+| MatmulShape/1/896/896 | 612 us | 7.8 us | 7.79 us | 0.3% | 78.6x | 206 |
+| MatmulShape/1/896/4864 | 3.39 ms | 160 us | 139 us | 6.5% | 21.2x | 54.5 |
+| MatmulShape/1/4864/896 | 3.66 ms | 150 us | 142 us | 4.7% | 24.4x | 58 |
+| MatmulShape/16/16/64 | 4.77 us | 86.4 ns | 84.8 ns | 1.4% | 55.2x | 379 |
+| MatmulShape/16/64/16 | 6.26 us | 299 ns | 297 ns | 4.6% | 21x | 110 |
+| MatmulShape/16/896/128 | 1.39 ms | 3.14 us | 3.07 us | 1.1% | 445x | 1.17e+03 |
+| MatmulShape/16/896/896 | 9.8 ms | 14.7 us | 14.4 us | 7.7% | 666x | 1.75e+03 |
+| MatmulShape/16/896/4864 | 54.5 ms | 198 us | 191 us | 13.1% | 276x | 705 |
+| MatmulShape/16/4864/896 | 58.7 ms | 200 us | 192 us | 3.1% | 293x | 696 |
+| MatmulShape/128/64/128 | 371 us | 1.99 us | 1.96 us | 3.6% | 186x | 1.05e+03 |
+| MatmulShape/128/128/64 | 535 us | 2.8 us | 2.77 us | 4.8% | 191x | 749 |
+| MatmulShape/128/896/128 | 11.2 ms | 28.7 us | 28.6 us | 0.2% | 390x | 1.02e+03 |
+| MatmulShape/128/896/896 | 78.4 ms | 123 us | 119 us | 5.6% | 638x | 1.67e+03 |
+| MatmulShape/128/896/4864 | 436 ms | 1.12 ms | 1.01 ms | 4.7% | 389x | 996 |
+| MatmulShape/128/4864/896 | 470 ms | 850 us | 845 us | 0.5% | 553x | 1.31e+03 |
+| MatmulShape/512/64/512 | 6.3 ms | 26.4 us | 25.9 us | 1.9% | 239x | 1.27e+03 |
+| MatmulShape/512/512/64 | 11.6 ms | 47.4 us | 47 us | 3.7% | 244x | 708 |
+| MatmulShape/512/896/128 | 44.7 ms | 115 us | 114 us | 0.5% | 389x | 1.02e+03 |
+| MatmulShape/512/896/896 | 314 ms | 491 us | 478 us | 2.9% | 639x | 1.67e+03 |
+| MatmulShape/512/896/4864 | 1.74 s | 3.87 ms | 3.84 ms | 3.2% | 449x | 1.15e+03 |
+| MatmulShape/512/4864/896 | 1.87 s | 3.02 ms | 2.97 ms | 0.8% | 621x | 1.48e+03 |
+
+### Each kernel alone, and Accelerate
+
+Median of 5 (cv in brackets). `tN` is the thread count. All kernels are
+bit-identical to `matmul_naive` with their rounding; Accelerate is not.
+
+| M x K x N | portable t1 | portable t4 | neon t1 | neon t4 | sme2 | Accelerate |
+|---|---|---|---|---|---|---|
+| 1 x 896 x 4864 | 208 us (4.3%) | 95.9 us (3.6%) | 202 us (1.0%) | 93.8 us (10.3%) | 149 us (11.3%) | 145 us (3.1%) |
+| 16 x 896 x 896 | 1 ms (0.3%) | 284 us (1.9%) | 225 us (2.8%) | 81.9 us (2.9%) | 14.6 us (7.9%) | 14 us (9.3%) |
+| 64 x 64 x 64 | 17.4 us (0.1%) | 17.4 us (0.6%) | 4.35 us (6.3%) | 4.35 us (3.2%) | 679 ns (1.3%) | 489 ns (0.2%) |
+| 128 x 64 x 128 | 65.5 us (5.4%) | 65.7 us (1.8%) | 17.7 us (4.9%) | 17.4 us (0.2%) | 1.96 us (4.5%) | 1.44 us (3.3%) |
+| 128 x 896 x 896 | 5.26 ms (3.7%) | 2.16 ms (1.4%) | 1.75 ms (2.6%) | 627 us (2.0%) | 120 us (3.0%) | 117 us (3.7%) |
+| 128 x 896 x 4864 | 30.1 ms (2.8%) | 12 ms (2.0%) | 11 ms (2.2%) | 3.65 ms (7.3%) | 1.11 ms (8.6%) | 809 us (4.6%) |
+| 128 x 4864 x 896 | 27.6 ms (0.5%) | 12.2 ms (1.1%) | 10.3 ms (1.6%) | 3.44 ms (2.3%) | 864 us (4.9%) | 840 us (3.7%) |
+| 512 x 896 x 4864 | 111 ms (1.4%) | 35.7 ms (1.2%) | 41.7 ms (2.2%) | 14.1 ms (3.6%) | 3.92 ms (2.0%) | 2.33 ms (4.5%) |
+
+Readings:
+
+- Two cases got slower: `MatmulShape/1/64/1` (about 30 ns more per call) and,
+  slightly and near its noise, `Attention/1`. Both are tiny products, where the
+  cost of choosing a kernel is visible.
+- One row times a wide matrix (the decode step's `1 x 896 x 4864`) is bound by
+  memory. NEON on 4 threads was faster there than the single-threaded SME2 row
+  path. Dispatch does not use that: it needs its own measurement inside a whole
+  block, where the pool's wake-up time counts.
+- Accelerate is faster than our SME2 kernel at some shapes (up to about 1.7x at
+  `512 x 896 x 4864`, 1.4x at `128 x 896 x 4864`, 1.4x at `64 x 64 x 64`) and
+  level at others. It stays benchmark-only: its accumulation order is not
+  documented, so it cannot meet the bit-exact definition (ADR 0009).
+
+### Where the block's time goes now
+
+`sample`, top-of-stack shares, rounded:
+
+| Case | matmul | softmax + `expf` | everything else |
+|---|---|---|---|
+| Block/1 | about 97% | under 1% | about 2% |
+| Block/128 | about 88% | about 9% | about 3% |
+| Block/512 | about 80% | about 16% | about 4% |
+| Attention/128 | about 28% | about 63% | about 9% |
+| Attention/512 | about 31% | about 60% | about 9% |
+
+Matmul still dominates the block. Inside attention, softmax (mostly `expf`) is
+now the largest cost.
+
+### `matmul_nt` (ADR 0006): not built
+
+The `k^T` copy is inlined into `models::attention`, so its samples count there:
+about 1% of `Attention/128` and under 1% of `Attention/512`. A matmul that
+reads `b` transposed would not be worth another kernel family now.
+
+## Crossovers and constants
+
+Chosen from a scratch timer (single runs, not the protocol above).
+
+| Constant | Value |
+|---|---|
+| SME2 tile | `2V x 2V`; `V x 4V` when at most `V` rows and more than `2V` columns are left |
+| SME2 packed panel | 16384 floats (64 KiB), so the k block is `8192 / V` |
+| SME2 row path | 1 row, or 2 rows with `n <= (2V)^2` |
+| SME2 used at all | `n >= 2V` and `m*k*n >= 4096`, otherwise NEON |
+| NEON | 4 x 16 tile, k block 128, row path for 1 row, `b` never packed |
+| AVX2+FMA | 6 x 16 tile, k block 256 (not tuned natively) |
+| SSE2 | 4 x 8 tile, k block 256 (not tuned natively) |
+| Portable | 4 x 4 tile, k block 256 |
+| Threading starts | `m*k*n >= 2^21` (non-SME kernels) |
+| Default threads | performance cores, at most 8 |
+
+`V` is the streaming vector length in floats (16 on this M4).
+
+## Tried and not kept
+
+- NEON: 6-row and 8-row tiles, a k block of 256, a narrower 2-vector tile, and
+  packing `b` were all slower or no faster than the kept settings.
+- SME2: a packed panel of 8192 floats was slightly slower and one of 32768 much
+  slower at wide shapes. The row path for 3 rows lost to the wide tile.
+- Threads below the crossover made products slower, not faster.
+
+## Not measured
+
+- x86-64 speed: only run under Rosetta here, which says nothing about real
+  hardware. The x86 blocking constants are unverified.
+- Linux and GCC, and any machine with a different SME vector length.

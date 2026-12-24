@@ -1,0 +1,161 @@
+# 0009 — CPU matmul kernels and threading
+
+Status: accepted (F-15). Extends ADR 0002 §5 (thread-safety) and ADR 0003 §2
+(matmul row derivation). ADR 0004 stays reserved for backend dispatch: what is
+chosen here is a kernel inside the CPU backend, not a backend.
+
+## Context
+
+The naive i-j-k matmul took over 99% of a transformer block at Qwen2.5-0.5B
+dimensions. Numbers, before and after, are in
+`docs/benchmarks/2026-12-25-cpu-kernels.md`.
+
+## 1. The definition is unchanged, and now explicit
+
+Each output element is one F32 accumulator that starts at +0 and takes the K
+terms in ascending k. A step is either fused or a rounded multiply then a
+rounded add:
+
+- **Fused:** arm64, and x86-64 with AVX2 and FMA.
+- **Multiply then add:** x86-64 without them, and every other target.
+
+The mode is fixed for the life of the process (`ops::matmul_rounding()`).
+`ops::matmul_naive(a, b, out, rounding)` is the public reference and names its
+mode instead of leaving it to the compiler. The files that could contract are
+built with `-ffp-contract=off`. The old kernel cannot be matched as a whole:
+AppleClang on arm64 fused it for N > 1 but mixed both modes for N = 1.
+
+Every kernel matches the reference bit for bit. The exception is which NaN is
+produced: position is the contract, payload and sign are not. Blocking keeps
+this by parking the accumulator in the output between k blocks and continuing
+from it. No kernel skips a zero multiplicand (0 × Inf is NaN).
+
+## 2. Kernels and dispatch
+
+`core/src/cpu` holds five kernels; an internal list
+(`cpu::matmul_kernels()`) lets tests and benchmarks run each one.
+
+| Kernel | Compiled for | Selected at run time when | Mode |
+|---|---|---|---|
+| SME2 | arm64, compiler passes the SME2 check | `FEAT_SME2` (macOS sysctl, Linux `HWCAP2_SME2`) | fused |
+| NEON | arm64 | always | fused |
+| AVX2+FMA | x86-64 | CPUID reports both and XCR0 has the YMM state | fused |
+| SSE2 | x86-64 | no AVX2+FMA | mul, add |
+| Portable | everything | no other kernel | mul, add |
+
+- ISA extensions are enabled per function with target attributes, not per file
+  with `-m` flags, so no AVX copy of a shared inline function can reach a
+  baseline CPU.
+- `FORGE_ENABLE_SME2=OFF` leaves SME2 out, as does a compiler that cannot build
+  it.
+- On an SME2 machine, `ops::matmul` uses NEON for products narrower than one
+  SME2 column tile or with `M*K*N < 4096`.
+- SME2 reads the streaming vector length at run time and assumes no value.
+
+### SME2 and ZA
+
+The kernels switch ZA on and off themselves and are declared
+`__arm_inout("za")`. `__arm_new("za")` would need `__arm_tpidr2_save` from
+compiler-rt, which a `-nodefaultlibs` link does not provide; the Rust crate
+links the static archive that way and failed to link. The case that routine
+serves, a caller with a lazy ZA save pending (`TPIDR2_EL0 != 0`), runs the NEON
+kernel instead. That branch has no test: it needs a caller that holds live ZA
+state.
+
+## 3. Workspace
+
+No heap allocation and no tensor allocation (ADR 0002 §6). The only buffers are
+on the calling thread's stack:
+
+- SME2: the transposed panel of `a`, 64 KiB.
+- x86-64 and portable: the packed strip of `b`, `k block × tile width` floats
+  (at most 16 KiB).
+- NEON: none; `b` is read in place.
+
+## 4. Threading
+
+SME2 is not threaded: the M4 has one SME unit per core cluster. The other
+kernels split the output into rectangles, each computed over the whole of k, so
+the split cannot change a bit.
+
+- One persistent pool, created on first use, with detached workers. It is
+  never destroyed, so no worker can touch a dead object during process exit.
+- One job at a time. A concurrent or nested caller finds the pool busy and
+  runs on its own thread.
+- A forked child has no workers; it detects this by process id and runs
+  serially.
+- Workers copy the caller's floating-point environment.
+- Workers run only `noexcept` kernels. If a thread cannot be created, the job
+  runs with those that exist.
+- Products below `M*K*N = 2^21` stay on the caller: threading them was slower.
+- `ops::set_num_threads(n)`: 1 never touches the pool, 0 restores the default
+  (performance cores, at most 8; half the logical CPUs on x86-64), at most 64.
+
+**Relation to ADR 0002 §5.** That section says `ops::` functions use no global
+state and may run concurrently. The pool and the thread count are process-wide
+state. Both change only speed: results do not depend on them, and concurrent
+calls on distinct outputs stay safe. This is the exception, and it is limited
+to that.
+
+## 5. Accelerate: benchmark only
+
+`cblas_sgemm` is faster than the SME2 kernel at some shapes (up to about 1.7×
+in our measurements). It is not used: its accumulation order is not documented,
+so it cannot meet §1, and results would depend on the OS version.
+`FORGE_BENCH_ACCELERATE` (default OFF) adds it to `forge_bench`.
+
+## 6. Accuracy
+
+The ADR 0003 matmul row and its tolerances are unchanged. The margin was
+measured again for every kernel with `forge_matmul_margin`; the table is in
+ADR 0003 §2. The worst case at the validated limit K = 16384 is 4.3×.
+
+FMOPA, FMLA to ZA, NEON and AVX2 FMA steps agree bit for bit with `std::fma` on
+the inputs tested, subnormals included. Arm documents that ZA-targeting
+instructions do not set the FPSR exception flags and produce default NaNs; do
+not rely on FP exception flags after a matmul.
+
+## 7. Testing
+
+`tests/core/ops_matmul_kernels_test.cpp` compares every available kernel with
+the reference bitwise:
+
+- Shapes derived from each kernel's exported blocking constants (±1 around
+  each), primes, tall, wide, empty and K = 0.
+- Thread counts 1, 2, 3 and more than the cores, with the size threshold
+  lowered so small shapes split too.
+- Unaligned pointers, NaN, Inf, subnormal and signed-zero inputs, guard bytes
+  around the output, concurrent callers and repeated runs.
+
+A deliberately dropped k step at a block edge made five tests fail. The CI
+`tsan` job (`FORGE_ENABLE_TSAN`) runs the suite under ThreadSanitizer.
+
+## 8. Known gaps
+
+- **CI may not run SME2.** GitHub's documentation lists the `macos-latest`
+  runner as an M1, which has no SME. The SME2 path is verified on a developer
+  M4 only.
+- The x86-64 kernels were run under Rosetta only. Their speed and blocking
+  constants are unverified on real hardware.
+- The GCC and Linux build of these files was not run locally.
+- Only one SME vector length (512 bits) was run.
+- A single wide row is memory-bound, and threaded NEON beat SME2 on it in an
+  isolated benchmark. Dispatch does not use this yet.
+
+## 9. Not covered here
+
+The exp-based ops (softmax, sigmoid, SiLU) are a later step. Softmax is now the
+largest cost inside attention.
+
+## References
+
+- Arm C Language Extensions: <https://arm-software.github.io/acle/main/acle.html>
+- Arm, FMOPA (non-widening):
+  <https://support.arm.com/documentation/111108/2026-12/SME-Instructions/FMOPA--non-widening---Floating-point-outer-product--accumulating->
+- Arm Architecture Reference Manual, floating-point behaviour of instructions
+  targeting ZA (D22.6 and the SME supplement, B3.5).
+- Apple, determining instruction set characteristics:
+  <https://developer.apple.com/documentation/kernel/1387446-sysctlbyname/determining_instruction_set_characteristics>
+- Linux arm64 ELF hwcaps: <https://docs.kernel.org/arch/arm64/elf_hwcaps.html>
+- GitHub-hosted runners:
+  <https://docs.github.com/en/actions/reference/runners/github-hosted-runners>

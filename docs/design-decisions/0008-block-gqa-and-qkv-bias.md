@@ -84,10 +84,19 @@ void validate_block_weights(weights, d_model, kv_dim, ffn);    // kv_dim = kv_he
   disjointness checks against out and every scratch member, and
   `validate_block_weights`. A throwing call leaves out and scratch untouched.
 - Verification: the pre-bias projection is observable only inside the block's
-  `proj` transient, so the vector runner checks the pre-bias checkpoint at the
-  op level (matmul on the block's own `norm1`), and the post-bias `q`/`k`/`v`
-  through the block's scratch. Both use the matmul row (ADR 0003): the bias add
-  is one F32 rounding inside the projection's own budget.
+  `proj` transient, so the vector runner checks it at the op level (matmul on
+  the block's own `norm1`), scored with the matmul row (its own op, ADR 0003).
+- Row of the post-bias checkpoint (ADR 0006 §2: each checkpoint is scored by
+  the row of its own op). A biased `q`/`k`/`v` is the output of the bias add,
+  so it is scored with the **elementwise** row. Its reference is the F64 add of
+  the F32 pre-bias bits (`ref_add(f64(pre32), f64(bias))`), so the row measures
+  the add itself plus the upstream matmul drift the kernel carries into it.
+  Measured worst |d|/bound over both layers (block_pipeline_qwen_like, q/k/v):
+  arm64 0.087 (l1.q), x86_64 (Rosetta) 0.161 (l1.k). Both are below the 0.3
+  resynchronisation line, so the elementwise row stands. Unbiased `q`/`k`/`v`
+  are plain matmul outputs and keep the matmul row. The x86_64 margin is about
+  2x; if a later kernel pushes it past about 0.3, resynchronise per layer (carry
+  each layer's x_in as a file input) rather than loosening the row.
 
 ## 4. Target configuration (Qwen2.5-0.5B-Instruct)
 

@@ -79,9 +79,15 @@ forge_status forge_session_free(forge_session_t* session);
 //   * data, shape and strides are non-null, even when the shape holds a
 //     zero-size dimension;
 //   * shape and stride entries are >= 0; a stride of 0 is allowed;
+//   * the element count (the product of the shape, multiplied in dimension
+//     order) must not overflow int64. Dimensions after the first zero cannot
+//     overflow it, but dimensions before it can: {INT64_MAX, 2, 0} is rejected
+//     even though the view holds no elements, and {INT64_MAX, 0, 2} is
+//     accepted;
 //   * required_elements(shape, strides) <= byte_len / 4, where the span
-//     (largest element offset + 1, or 0 when any dimension is zero) is
-//     computed without overflow. A zero-size view therefore fits any byte_len.
+//     (largest element offset + 1, or 0 for a zero-size view) is computed
+//     without overflow. A zero-size view that passes the element-count check
+//     therefore fits any byte_len.
 // byte_len is unsigned and is never reinterpreted as signed.
 forge_status forge_loan_take(forge_session_t* session, const forge_view_t* view,
                              forge_loan_t** out);

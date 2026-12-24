@@ -341,6 +341,24 @@ TEST_F(FfiLoanTest, ZeroSizeViewWithNullDataIsRejected) {
                  "forge_loan_take: view pointers must be non-null");
 }
 
+TEST_F(FfiLoanTest, ZeroSizeDimensionFollowsDimensionOrderForOverflow) {
+  // The element count is multiplied in dimension order (shape.hpp numel). A
+  // zero dimension resets the running product to 0, so an overflow that comes
+  // before the first zero rejects the view, while one after it is never
+  // reached.
+  float data[1] = {};
+  int64_t strides[3] = {1, 1, 1};
+  int64_t overflow_first[3] = {INT64_MAX, 2, 0};
+  ExpectRejected(view_of(data, overflow_first, strides, 3, 0),
+                 "forge_loan_take: shape: element count overflows");
+  int64_t zero_first[3] = {INT64_MAX, 0, 2};
+  forge_view_t v = view_of(data, zero_first, strides, 3, 0);
+  forge_loan_t* loan = nullptr;
+  ASSERT_EQ(forge_loan_take(session_, &v, &loan), FORGE_OK)
+      << forge_last_error();
+  EXPECT_EQ(forge_loan_consume(loan), FORGE_OK);
+}
+
 TEST_F(FfiLoanTest, ByteLenAboveInt64MaxIsTreatedAsUnsigned) {
   // byte_len = 2^63 + 3 is above INT64_MAX. Read as unsigned it holds
   // floor((2^63+3)/4) = 2^61 elements; a signed reading would be negative and

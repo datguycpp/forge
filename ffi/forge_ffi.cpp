@@ -98,8 +98,10 @@ forge_status check_view(const char* where, const forge_view_t& v) {
       return FORGE_INVALID_ARG;
     }
   }
-  // Overflow-safe span, shared with the vector reader. A zero-size dimension
-  // gives 0, so it fits any byte_len.
+  // Overflow-safe span, shared with the vector reader. The element count is the
+  // product of the shape in dimension order (shape.hpp numel): an overflow
+  // before the first zero dimension rejects the view, and a zero-size view
+  // that gets through gives 0 and fits any byte_len.
   const forge::Dim needed = forge::required_elements(sizes, strides);
   // byte_len is unsigned and is compared unsigned: a value above INT64_MAX is
   // a large buffer, not a negative one.

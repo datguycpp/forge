@@ -60,7 +60,7 @@ through backend interfaces, never called directly by model logic.
 - CPU kernels (`core/src/cpu/`, ADR 0009): matmul, the exp-based ops, softmax and
   rmsnorm pick a kernel at run time from what the CPU supports. Matmul is
   bit-identical to `ops::matmul_naive` with the same rounding, at any thread
-  count. Large matmuls share one process-wide thread pool, set with
+  count, except for a NaN's payload and sign. Large matmuls share one process-wide thread pool, set with
   `ops::set_num_threads`. This is a choice inside the CPU backend, not the
   backend dispatch of ADR 0004.
 - `ModelDefinition`: not built; lands with model loading (Phase 3).
@@ -98,7 +98,8 @@ through backend interfaces, never called directly by model logic.
 ## 5. ADRs
 
 - ADR 0001 — Repository bootstrap and coordination model (accepted)
-- ADR 0002 — Tensor core interfaces, rev 2 (accepted; implemented in `core/`)
+- ADR 0002 — Tensor core interfaces, rev 2 (its header still says "proposed";
+  implemented in `core/`)
 - ADR 0003 — Numerical validation harness and tolerance criterion,
   criterion revision 1 (accepted; implemented in `tests/` + `tools/`)
 - ADR 0004 — Backend dispatch design (planned; deferred until a second

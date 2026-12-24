@@ -56,8 +56,8 @@ Goal: a working decoder-only transformer with validated forward-pass execution
 | F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | done | F-9 |
 | F-12 | SwiGLU (`silu(gate) * up`; the projections are in the block, F-13) | forge/greg | done | F-9 |
 | F-13 | Transformer block: grouped-query K/V (kv_heads) and optional q/k/v biases (ADR 0008); `block_pipeline` vectors (2 cases, 2 layers each, per-checkpoint F64) run through `models::block()` by forge_models_tests | forge/greg + forge/hugo | done | F-10, F-11, F-12 |
-| F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the M1 kernel (interface confirm, expected no-op) | forge/hugo | open | F-11 |
-| F-15 | Fast CPU kernels: matmul (SME2, NEON, AVX2, SSE2, portable) with a thread pool, bit-exact to `matmul_naive`; vectorized exp ops, softmax and rmsnorm; benchmarks and ADR 0009 | forge | done | F-13 |
+| F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the current kernel (vectorized by F-15) (interface confirm, expected no-op) | forge/hugo | open | F-11 |
+| F-15 | Fast CPU kernels: matmul (SME2, NEON, AVX2, SSE2, portable) with a thread pool, bit-exact to `matmul_naive` with the same rounding (NaN payload and sign aside); vectorized exp ops, softmax and rmsnorm; benchmarks and ADR 0009 | forge | done | F-13 |
 | F-16 | Assembled decoder: embedding, a stack of blocks, final norm and logits, with validated intermediate outputs (the rest of the Phase 2 exit criterion) | unassigned | open | F-9, F-13 |
 
 ### Infrastructure
@@ -108,7 +108,7 @@ Goal: a working decoder-only transformer with validated forward-pass execution
 - [x] F-7 — Numerical validation harness: fixtures, hermetic vector reader, certifying generator, 25-case vector batch (ADR 0003; criterion design walter/tessa, implementation hugo)
 - [x] F-5 — Matrix multiplication (naive i-j-k F32 reference) + out-contract tests (forge/greg)
 - [x] I-4 — Benchmark baseline: pinned Google Benchmark `forge_bench` (one benchmark per op family + allocation) + `docs/benchmarks/` M1 baseline report (forge/greg)
-- [x] R-2 — FFI proof: `forge_ffi.h` C ABI + translation layer, Rust handle wrappers with Drop frees, single-loan generation rule, integration tests (forge/bob; loan-lifetime UAF caught by the R-5 ASan leg, fixed before merge)
+- [x] R-2 — FFI proof: `forge_ffi.h` C ABI + translation layer, Rust wrappers (model and session freed on drop, loans with their session), single-loan generation rule, integration tests (forge/bob; loan-lifetime UAF caught by the R-5 ASan leg, fixed before merge)
 - [x] R-5 — Rust CI leg: toolchain pin + `cargo test`/`clippy` fifth leg + `cargo fmt --check` + `FORGE_CORE_LIB_DIR` linkage + ASan-over-FFI proof; corrosion verified spike, deferred to Phase 5 (forge/greg)
 - [x] F-11 — Attention composition: `ops::scale`, models-layer `attention` helper + `AttentionScratch` (ADR 0006), `mask_stage` + `masked_softmax` rows, standalone masked vectors, staged `attention_pipeline_small` pipeline vectors (forge/greg; harness half hugo, conformance tessa)
 - [x] F-12 — SwiGLU: `ops::swiglu` single-pass op, own declared row (`swiglu`, 1e-6/1e-5, floor 1.02e-07 benign, 3.74e-08 regime-edge), 4 vector cases, 12 tests (forge/greg implementing tessa's pin; conformance tessa, review bob)

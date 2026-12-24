@@ -55,6 +55,13 @@ namespace forge::models {
 //   w_gate/w_up  [d_model, ffn]      w_down [ffn, d_model]
 // kv_heads == heads is the ungrouped case (every existing caller). With
 // d_model == heads*d_head the q/o widths equal d_model.
+//
+// Optional q/k/v biases (ADR 0008 §3, Qwen2 attention): rank-1 F32 contiguous
+// views, bq [heads*d_head], bk/bv [kv_heads*d_head]. Each is independently
+// optional: nullptr means no bias for that projection (the default, so every
+// bias-free aggregate initialisation compiles unchanged). There is no o_proj
+// bias: Qwen2 and the ungrouped block have none. Applied as one F32 add per
+// element right after the projection matmul (the matmul's rounding first).
 struct BlockWeights {
   const Tensor& wq;
   const Tensor& wk;
@@ -63,6 +70,9 @@ struct BlockWeights {
   const Tensor& w_gate;
   const Tensor& w_up;
   const Tensor& w_down;
+  const Tensor* bq = nullptr;
+  const Tensor* bk = nullptr;
+  const Tensor* bv = nullptr;
 };
 
 // Dumb data: no methods, no hidden allocation; the caller owns every member.

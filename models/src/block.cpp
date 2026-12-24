@@ -61,6 +61,29 @@ void check_weight(const Tensor& t, Dim rows, Dim cols, const char* name) {
   require_rank2(t, rows, cols, what);
 }
 
+// Optional bias: rank-1 F32 contiguous [width]; the caller checks nullptr.
+void check_bias(const Tensor& t, Dim width, const char* name) {
+  const std::string what = std::string("weights.") + name;
+  require_f32_contiguous(t, what);
+  if (t.sizes().size() != 1 || t.sizes()[0] != width) {
+    throw std::invalid_argument("block: " + what + ": shape mismatch");
+  }
+}
+
+// Row-wise bias add on a contiguous [rows, width] buffer: one F32 add per
+// element, applied after the matmul has rounded its output (ADR 0008 §3).
+// ops::add has no broadcasting (ADR 0002 §6), so the row add lives here. It is
+// a plain add with no multiply, so no FMA contraction can cross the matmul
+// boundary: the matmul result is already stored in `m`.
+void add_bias_rows(float* m, Dim rows, Dim width, const float* bias) {
+  for (Dim i = 0; i < rows; ++i) {
+    float* row = m + i * width;
+    for (Dim j = 0; j < width; ++j) {
+      row[j] = row[j] + bias[j];
+    }
+  }
+}
+
 struct Member {
   const Tensor* t;
   const std::string* name;
@@ -85,6 +108,9 @@ void validate_block_weights(const BlockWeights& weights, Dim d_model,
   check_weight(weights.w_gate, d_model, ffn, "w_gate");
   check_weight(weights.w_up, d_model, ffn, "w_up");
   check_weight(weights.w_down, ffn, d_model, "w_down");
+  if (weights.bq != nullptr) check_bias(*weights.bq, d_model, "bq");
+  if (weights.bk != nullptr) check_bias(*weights.bk, kv_dim, "bk");
+  if (weights.bv != nullptr) check_bias(*weights.bv, kv_dim, "bv");
 }
 
 void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
@@ -180,6 +206,9 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
   const std::string n_wg = "weights.w_gate";
   const std::string n_wu = "weights.w_up";
   const std::string n_wd = "weights.w_down";
+  const std::string n_bq = "weights.bq";
+  const std::string n_bk = "weights.bk";
+  const std::string n_bv = "weights.bv";
 
   const std::vector<Member> members = {
       {&scratch.attn.q_s, &n_attn_qs, {s, d_head}},
@@ -223,11 +252,14 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
 
   // Disjointness: out + every scratch member against every input (weights
   // included) and pairwise among themselves.
-  const std::pair<const Tensor*, const std::string*> inputs[] = {
+  std::vector<std::pair<const Tensor*, const std::string*>> inputs = {
       {&x_in, &n_xin},        {&mask, &n_mask},        {&cos, &n_cos},
       {&sin, &n_sin},         {&weights.wq, &n_wq},    {&weights.wk, &n_wk},
       {&weights.wv, &n_wv},   {&weights.wo, &n_wo},    {&weights.w_gate, &n_wg},
       {&weights.w_up, &n_wu}, {&weights.w_down, &n_wd}};
+  if (weights.bq != nullptr) inputs.emplace_back(weights.bq, &n_bq);
+  if (weights.bk != nullptr) inputs.emplace_back(weights.bk, &n_bk);
+  if (weights.bv != nullptr) inputs.emplace_back(weights.bv, &n_bv);
   for (std::size_t i = 0; i < members.size(); ++i) {
     const Tensor& owned = *members[i].t;
     const std::string& oname = *members[i].name;
@@ -261,14 +293,26 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
   // GQA K/V projections; zero extra allocation). Data pointers are re-read
   // after each matmul.
   ops::matmul(scratch.norm1, weights.wq, scratch.proj);
+  if (weights.bq != nullptr) {
+    add_bias_rows(static_cast<float*>(scratch.proj.data()), s, d_model,
+                  static_cast<const float*>(weights.bq->data()));
+  }
   scatter_to_heads(static_cast<const float*>(scratch.proj.data()), s, heads,
                    d_head, static_cast<float*>(scratch.q.data()));
   Tensor kv_proj = Tensor::view(static_cast<float*>(scratch.proj.data()),
                                 {s, kv_dim}, DType::F32, {kv_dim, 1});
   ops::matmul(scratch.norm1, weights.wk, kv_proj);
+  if (weights.bk != nullptr) {
+    add_bias_rows(static_cast<float*>(kv_proj.data()), s, kv_dim,
+                  static_cast<const float*>(weights.bk->data()));
+  }
   scatter_to_heads(static_cast<const float*>(kv_proj.data()), s, kv_heads,
                    d_head, static_cast<float*>(scratch.k.data()));
   ops::matmul(scratch.norm1, weights.wv, kv_proj);
+  if (weights.bv != nullptr) {
+    add_bias_rows(static_cast<float*>(kv_proj.data()), s, kv_dim,
+                  static_cast<const float*>(weights.bv->data()));
+  }
   scatter_to_heads(static_cast<const float*>(kv_proj.data()), s, kv_heads,
                    d_head, static_cast<float*>(scratch.v.data()));
 

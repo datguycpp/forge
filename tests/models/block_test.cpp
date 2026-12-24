@@ -407,10 +407,26 @@ constexpr Dim kGKvDim = kGKV * kGDh;
 
 // Composed grouped reference: the same ops in the block's order, with query
 // head h reading KV head h / (H / KV). Built from ops, never fused.
+// Row bias as ops: the bias is expanded to [S, width] and added with ops::add
+// (the reference never shares the block's row-add loop).
+Tensor add_row_bias(const Tensor& proj, const Tensor& bias) {
+  const Dim rows = proj.sizes()[0], width = proj.sizes()[1];
+  Tensor full = Tensor::empty({rows, width}, DType::F32);
+  const auto* b = static_cast<const float*>(bias.data());
+  auto* f = static_cast<float*>(full.data());
+  for (Dim i = 0; i < rows; ++i)
+    for (Dim j = 0; j < width; ++j) f[i * width + j] = b[j];
+  Tensor out = Tensor::empty({rows, width}, DType::F32);
+  ops::add(proj, full, out);
+  return out;
+}
+
 void gqa_reference(const Tensor& x_in, const Tensor& wq, const Tensor& wk,
                    const Tensor& wv, const Tensor& wo, const Tensor& wg,
                    const Tensor& wu, const Tensor& wd, const Tensor& cos,
-                   const Tensor& sin, const Tensor& mask, Tensor& out) {
+                   const Tensor& sin, const Tensor& mask, Tensor& out,
+                   const Tensor* bq = nullptr, const Tensor* bk = nullptr,
+                   const Tensor* bv = nullptr) {
   const Dim S = kGS, H = kGH, KV = kGKV, dh = kGDh, D = kGD, F = kGFfn;
   auto view_hd = [&](const Tensor& t, Dim h, Dim rows) {
     return Tensor::view(static_cast<const float*>(t.data()) + h * rows * dh,
@@ -431,10 +447,13 @@ void gqa_reference(const Tensor& x_in, const Tensor& wq, const Tensor& wk,
   Tensor k = Tensor::empty({KV, S, dh}, DType::F32);
   Tensor v = Tensor::empty({KV, S, dh}, DType::F32);
   ops::matmul(norm1, wq, proj_q);
+  if (bq) proj_q = add_row_bias(proj_q, *bq);
   scatter(proj_q, H, q);
   ops::matmul(norm1, wk, proj_kv);
+  if (bk) proj_kv = add_row_bias(proj_kv, *bk);
   scatter(proj_kv, KV, k);
   ops::matmul(norm1, wv, proj_kv);
+  if (bv) proj_kv = add_row_bias(proj_kv, *bv);
   scatter(proj_kv, KV, v);
 
   ops::RopeScratch rope{Tensor::empty({S, dh / 2}, DType::F32),
@@ -629,6 +648,131 @@ TEST(BlockGqa, ThrowLeavesOutAndScratchUntouched) {
   }
   for (Dim i = 0; i < sc.k_rope.numel(); ++i) {
     EXPECT_EQ(static_cast<const float*>(sc.k_rope.data())[i], sentinel);
+  }
+}
+
+// --- q/k/v biases (ADR 0008 §3) ---------------------------------------------
+
+TEST(BlockBias, QwenLikeBiasesMatchComposedReferenceBitwise) {
+  GqaFixture f;
+  Tensor bq = make_f32({kGD}, pattern(kGD, 51));
+  Tensor bk = make_f32({kGKvDim}, pattern(kGKvDim, 53));
+  Tensor bv = make_f32({kGKvDim}, pattern(kGKvDim, 55));
+  models::BlockWeights w = f.weights();
+  w.bq = &bq;
+  w.bk = &bk;
+  w.bv = &bv;
+  models::BlockScratch sc = f.scratch();
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  models::block(f.x, w, f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn, kEps, sc,
+                out);
+  Tensor want = Tensor::empty({kGS, kGD}, DType::F32);
+  gqa_reference(f.x, f.wq, f.wk, f.wv, f.wo, f.wg, f.wu, f.wd, f.cos, f.sin,
+                f.mask, want, &bq, &bk, &bv);
+  EXPECT_EQ(std::memcmp(out.data(), want.data(), kGS * kGD * 4), 0);
+}
+
+TEST(BlockBias, EachBiasIsIndependentlyOptional) {
+  // Only bk is present: the other projections run without a bias.
+  GqaFixture f;
+  Tensor bk = make_f32({kGKvDim}, pattern(kGKvDim, 57));
+  models::BlockWeights w = f.weights();
+  w.bk = &bk;
+  models::BlockScratch sc = f.scratch();
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  models::block(f.x, w, f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn, kEps, sc,
+                out);
+  Tensor want = Tensor::empty({kGS, kGD}, DType::F32);
+  gqa_reference(f.x, f.wq, f.wk, f.wv, f.wo, f.wg, f.wu, f.wd, f.cos, f.sin,
+                f.mask, want, nullptr, &bk, nullptr);
+  EXPECT_EQ(std::memcmp(out.data(), want.data(), kGS * kGD * 4), 0);
+  // Biases are not silently dropped: the result differs from the bias-free
+  // block.
+  models::BlockScratch sc0 = f.scratch();
+  Tensor free_out = Tensor::empty({kGS, kGD}, DType::F32);
+  models::block(f.x, f.weights(), f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn,
+                kEps, sc0, free_out);
+  EXPECT_NE(std::memcmp(out.data(), free_out.data(), kGS * kGD * 4), 0);
+}
+
+TEST(BlockBias, BiasShapesAreCheckedNamed) {
+  GqaFixture f;
+  Tensor bq_bad = make_f32({kGD + 1}, pattern(kGD + 1, 59));
+  Tensor bv_bad = make_f32({kGD}, pattern(kGD, 61));  // kv width is 4
+  models::BlockScratch sc = f.scratch();
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  models::BlockWeights w = f.weights();
+  w.bq = &bq_bad;
+  try {
+    models::block(f.x, w, f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn, kEps,
+                  sc, out);
+    FAIL() << "expected throw";
+  } catch (const std::invalid_argument& e) {
+    EXPECT_NE(std::string(e.what()).find("block: weights.bq"),
+              std::string::npos)
+        << e.what();
+  }
+  w.bq = nullptr;
+  w.bv = &bv_bad;
+  try {
+    models::block(f.x, w, f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn, kEps,
+                  sc, out);
+    FAIL() << "expected throw";
+  } catch (const std::invalid_argument& e) {
+    EXPECT_NE(std::string(e.what()).find("block: weights.bv"),
+              std::string::npos)
+        << e.what();
+  }
+  EXPECT_THROW(models::validate_block_weights(w, kGD, kGKvDim, kGFfn),
+               std::invalid_argument);
+}
+
+TEST(BlockBias, BiasOverlappingScratchThrowsNamed) {
+  GqaFixture f;
+  models::BlockScratch sc = f.scratch();
+  Tensor bq_alias =
+      Tensor::view(static_cast<float*>(sc.proj.data()), {kGD}, DType::F32, {1});
+  models::BlockWeights w = f.weights();
+  w.bq = &bq_alias;
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  try {
+    models::block(f.x, w, f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn, kEps,
+                  sc, out);
+    FAIL() << "expected throw";
+  } catch (const std::invalid_argument& e) {
+    EXPECT_NE(std::string(e.what()).find("block: scratch.proj overlaps "
+                                         "weights.bq"),
+              std::string::npos)
+        << e.what();
+  }
+}
+
+TEST(BlockBias, ThrowLeavesOutAndScratchUntouched) {
+  GqaFixture f;
+  Tensor bq_bad = make_f32({kGD + 2}, pattern(kGD + 2, 63));
+  models::BlockWeights w = f.weights();
+  w.bq = &bq_bad;
+  models::BlockScratch sc = f.scratch();
+  const float sentinel = -4.5f;
+  auto fill = [&](Tensor& t) {
+    auto* p = static_cast<float*>(t.data());
+    for (Dim i = 0; i < t.numel(); ++i) p[i] = sentinel;
+  };
+  fill(sc.proj);
+  fill(sc.q);
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  fill(out);
+  EXPECT_THROW(models::block(f.x, w, f.cos, f.sin, f.mask, kGH, kGKV, kGDh,
+                             kGFfn, kEps, sc, out),
+               std::invalid_argument);
+  for (Dim i = 0; i < out.numel(); ++i) {
+    EXPECT_EQ(static_cast<const float*>(out.data())[i], sentinel);
+  }
+  for (Dim i = 0; i < sc.proj.numel(); ++i) {
+    EXPECT_EQ(static_cast<const float*>(sc.proj.data())[i], sentinel);
+  }
+  for (Dim i = 0; i < sc.q.numel(); ++i) {
+    EXPECT_EQ(static_cast<const float*>(sc.q.data())[i], sentinel);
   }
 }
 

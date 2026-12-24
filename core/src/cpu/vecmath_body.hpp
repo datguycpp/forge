@@ -5,6 +5,7 @@
 // - FORGE_TARGET: function attribute selecting the ISA (or empty).
 // - Vec, kW: vector type and its float count.
 // - vload, vstore, vdup, vadd, vsub, vmul, vdiv.
+// - vmax: the larger of two lanes; which one a NaN lane gives is unspecified.
 // - vmadd(a, b, c): a * b + c with this kernel's rounding.
 // - vclamp(x, lo, hi): x limited to [lo, hi]; a NaN x stays NaN.
 // - vldexp(p, z): p * 2^n, where z is n + kShifter as computed below; done in
@@ -84,4 +85,95 @@ FORGE_TARGET void silu_n(const float* x, float* out, Dim n) noexcept {
 FORGE_TARGET void swiglu_n(const float* gate, const float* up, float* out,
                            Dim n) noexcept {
   map<Op::Swiglu>(gate, up, out, n);
+}
+
+// The reductions (ops.hpp) accumulate in kLanes lanes, element i in lane
+// i % kLanes, whatever the vector width. kV vectors hold the lanes.
+inline constexpr Dim kV = kLanes / kW;
+
+// The first n < kLanes values of x, then `fill` up to kLanes.
+FORGE_TARGET inline void pad(const float* x, Dim n, float fill,
+                             float (&out)[kLanes]) noexcept {
+  for (Dim j = 0; j < kLanes; ++j) out[j] = j < n ? x[j] : fill;
+}
+
+// Lane j + w onto lane j for w = 8, 4, 2, 1.
+template <class Combine>
+FORGE_TARGET inline float reduce(const Vec (&acc)[kV],
+                                 Combine combine) noexcept {
+  float s[kLanes];
+  for (Dim r = 0; r < kV; ++r) vstore(s + r * kW, acc[r]);
+  for (Dim w = kLanes / 2; w > 0; w /= 2) {
+    for (Dim j = 0; j < w; ++j) s[j] = combine(s[j], s[j + w]);
+  }
+  return s[0];
+}
+
+FORGE_TARGET float row_max(const float* x, Dim n) noexcept {
+  constexpr float kLowest = -std::numeric_limits<float>::infinity();
+  Vec acc[kV];
+  for (Vec& a : acc) a = vdup(kLowest);
+  const auto take = [&](const float* p) FORGE_TARGET {
+    for (Dim r = 0; r < kV; ++r) acc[r] = vmax(acc[r], vload(p + r * kW));
+  };
+  Dim i = 0;
+  for (; i + kLanes <= n; i += kLanes) take(x + i);
+  if (i < n) {
+    float tail[kLanes];
+    pad(x + i, n - i, kLowest, tail);
+    take(tail);
+  }
+  return reduce(acc, [](float a, float b) { return a > b ? a : b; });
+}
+
+// out[i] = exp(x[i] - max) / sum of those.
+FORGE_TARGET void softmax_row(const float* x, float* out, Dim n) noexcept {
+  const Vec m = vdup(row_max(x, n));
+  Vec acc[kV];
+  for (Vec& a : acc) a = vdup(0.0f);
+  Dim i = 0;
+  for (; i + kLanes <= n; i += kLanes) {
+    for (Dim r = 0; r < kV; ++r) {
+      const Vec e = vexp(vsub(vload(x + i + r * kW), m));
+      vstore(out + i + r * kW, e);
+      acc[r] = vadd(acc[r], e);
+    }
+  }
+  if (i < n) {
+    float tail[kLanes];
+    pad(x + i, n - i, 0.0f, tail);
+    for (Dim r = 0; r < kV; ++r) {
+      vstore(tail + r * kW, vexp(vsub(vload(tail + r * kW), m)));
+    }
+    for (Dim j = 0; i + j < n; ++j) out[i + j] = tail[j];
+    for (Dim j = n - i; j < kLanes; ++j) tail[j] = 0.0f;
+    for (Dim r = 0; r < kV; ++r) acc[r] = vadd(acc[r], vload(tail + r * kW));
+  }
+  const float sum = reduce(acc, [](float a, float b) { return a + b; });
+  // Division is correctly rounded, so the compiler may vectorize this.
+  for (Dim j = 0; j < n; ++j) out[j] /= sum;
+}
+
+// out[i] = x[i] / sqrt(sum(x^2) * (1/n) + eps). Every step of the sum is a
+// multiply then an add on every kernel, so all kernels give the same bits.
+FORGE_TARGET void rmsnorm_row(const float* x, float* out, Dim n,
+                              float eps) noexcept {
+  Vec acc[kV];
+  for (Vec& a : acc) a = vdup(0.0f);
+  const auto take = [&](const float* p) FORGE_TARGET {
+    for (Dim r = 0; r < kV; ++r) {
+      const Vec v = vload(p + r * kW);
+      acc[r] = vadd(acc[r], vmul(v, v));
+    }
+  };
+  Dim i = 0;
+  for (; i + kLanes <= n; i += kLanes) take(x + i);
+  if (i < n) {
+    float tail[kLanes];
+    pad(x + i, n - i, 0.0f, tail);
+    take(tail);
+  }
+  const float sum = reduce(acc, [](float a, float b) { return a + b; });
+  const float denom = std::sqrt(sum * (1.0f / static_cast<float>(n)) + eps);
+  for (Dim j = 0; j < n; ++j) out[j] = x[j] / denom;
 }

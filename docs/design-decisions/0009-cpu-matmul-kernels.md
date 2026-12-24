@@ -190,9 +190,17 @@ held to the declared signed zero instead.
 | fused (NEON) | 1.01 | 2.48 | 2.44 |
 | multiply then add (portable) | 0.98 | 2.48 | 2.44 |
 
-On N(0,1) inputs the errors that enter ADR 0003's rows are the same as with
-libm to three digits (`forge_op_margin`). Accuracy under other rounding modes
-was not measured.
+On N(0,1) inputs the sigmoid, SiLU and SwiGLU errors that enter ADR 0003's rows
+are the same as with libm to three digits (`forge_op_margin`). Accuracy under
+other rounding modes was not measured.
+
+`softmax` and `rmsnorm` run in the same kernels. Their sums use 16 lanes on
+every architecture, so the result does not depend on the vector width, and the
+lanes keep four NEON additions in flight where one accumulator has a single
+serial chain. RMSNorm multiplies then adds on every kernel, so it gives the same
+bits everywhere. Softmax and RMSNorm errors fell; the table is in ADR 0003 §2.
+A very short row costs slightly more than the old scalar loop (attention at S=1
+is about 3% slower; the block does not show it).
 
 ## References
 

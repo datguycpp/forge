@@ -4,7 +4,9 @@
 // bits.
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "vecmath_kernels.hpp"
 
@@ -21,6 +23,9 @@ namespace {
 constexpr float kShifter = 0x1.8p+23f;
 constexpr std::uint32_t kShifterBits = std::bit_cast<std::uint32_t>(kShifter);
 
+// Lanes of the reductions, the same on every architecture (ops.hpp).
+inline constexpr Dim kLanes = 16;
+
 namespace portable {
 
 #define FORGE_TARGET
@@ -34,6 +39,7 @@ inline Vec vadd(Vec a, Vec b) noexcept { return a + b; }
 inline Vec vsub(Vec a, Vec b) noexcept { return a - b; }
 inline Vec vmul(Vec a, Vec b) noexcept { return a * b; }
 inline Vec vdiv(Vec a, Vec b) noexcept { return a / b; }
+inline Vec vmax(Vec a, Vec b) noexcept { return a > b ? a : b; }
 inline Vec vmadd(Vec a, Vec b, Vec c) noexcept { return a * b + c; }
 inline Vec vclamp(Vec x, Vec lo, Vec hi) noexcept {
   x = x < lo ? lo : x;
@@ -69,6 +75,7 @@ inline Vec vadd(Vec a, Vec b) noexcept { return vaddq_f32(a, b); }
 inline Vec vsub(Vec a, Vec b) noexcept { return vsubq_f32(a, b); }
 inline Vec vmul(Vec a, Vec b) noexcept { return vmulq_f32(a, b); }
 inline Vec vdiv(Vec a, Vec b) noexcept { return vdivq_f32(a, b); }
+inline Vec vmax(Vec a, Vec b) noexcept { return vmaxq_f32(a, b); }
 inline Vec vmadd(Vec a, Vec b, Vec c) noexcept { return vfmaq_f32(c, a, b); }
 inline Vec vclamp(Vec x, Vec lo, Vec hi) noexcept {
   x = vbslq_f32(vcltq_f32(x, lo), lo, x);
@@ -104,6 +111,7 @@ inline Vec vadd(Vec a, Vec b) noexcept { return _mm_add_ps(a, b); }
 inline Vec vsub(Vec a, Vec b) noexcept { return _mm_sub_ps(a, b); }
 inline Vec vmul(Vec a, Vec b) noexcept { return _mm_mul_ps(a, b); }
 inline Vec vdiv(Vec a, Vec b) noexcept { return _mm_div_ps(a, b); }
+inline Vec vmax(Vec a, Vec b) noexcept { return _mm_max_ps(a, b); }
 inline Vec vmadd(Vec a, Vec b, Vec c) noexcept {
   return _mm_add_ps(_mm_mul_ps(a, b), c);
 }
@@ -152,6 +160,9 @@ FORGE_TARGET inline Vec vmul(Vec a, Vec b) noexcept {
 FORGE_TARGET inline Vec vdiv(Vec a, Vec b) noexcept {
   return _mm256_div_ps(a, b);
 }
+FORGE_TARGET inline Vec vmax(Vec a, Vec b) noexcept {
+  return _mm256_max_ps(a, b);
+}
 FORGE_TARGET inline Vec vmadd(Vec a, Vec b, Vec c) noexcept {
   return _mm256_fmadd_ps(a, b, c);
 }
@@ -180,7 +191,7 @@ FORGE_TARGET inline Vec vldexp(Vec p, Vec z) noexcept {
 #define FORGE_KERNEL(ns, label, mode)                                          \
   VecKernel {                                                                  \
     label, ops::MatmulRounding::mode, &ns::exp_n, &ns::sigmoid_n, &ns::silu_n, \
-        &ns::swiglu_n                                                          \
+        &ns::swiglu_n, &ns::softmax_row, &ns::rmsnorm_row                      \
   }
 
 struct Kernels {

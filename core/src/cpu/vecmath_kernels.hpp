@@ -20,6 +20,9 @@ struct VecKernel {
   void (*silu)(const float* x, float* out, Dim n) noexcept;
   void (*swiglu)(const float* gate, const float* up, float* out,
                  Dim n) noexcept;
+  // One row, n > 0.
+  void (*softmax)(const float* x, float* out, Dim n) noexcept;
+  void (*rmsnorm)(const float* x, float* out, Dim n, float eps) noexcept;
 };
 
 // The kernels this binary holds and this machine can execute; the last one is

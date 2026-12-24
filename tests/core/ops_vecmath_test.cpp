@@ -127,6 +127,54 @@ TEST(VecMath, KernelsWithTheSameRoundingGiveTheSameBits) {
   }
 }
 
+// The reductions as ops.hpp states them: 16 lanes, halved four times.
+float lane_sum(const std::vector<float>& v) {
+  float s[16] = {};
+  for (std::size_t i = 0; i < v.size(); ++i) s[i % 16] += v[i];
+  for (std::size_t w = 8; w > 0; w /= 2) {
+    for (std::size_t j = 0; j < w; ++j) s[j] += s[j + w];
+  }
+  return s[0];
+}
+
+TEST(VecMath, SoftmaxAndRmsnormFollowTheDocumentedOrder) {
+  std::mt19937_64 rng{5};
+  for (const VecKernel& kernel : cpu::vec_kernels()) {
+    for (Dim n = 1; n <= 200; ++n) {
+      const auto size = static_cast<std::size_t>(n);
+      std::vector<float> x(size);
+      for (float& v : x) {
+        v = static_cast<float>(rng() >> 40) * (16.0f / 16777216.0f) - 8.0f;
+      }
+      // exp of this kernel, so only the order is under test.
+      const float m = *std::max_element(x.begin(), x.end());
+      std::vector<float> shifted(size), e(size), squares(size);
+      for (std::size_t i = 0; i < size; ++i) {
+        shifted[i] = x[i] - m;
+        squares[i] = x[i] * x[i];
+      }
+      kernel.exp(shifted.data(), e.data(), n);
+      const float sum = lane_sum(e);
+      for (float& v : e) v /= sum;
+      std::vector<float> got(size + 1, -1234.5f);
+      kernel.softmax(x.data(), got.data(), n);
+      for (std::size_t i = 0; i < size; ++i) {
+        ASSERT_TRUE(same_bits(got[i], e[i]))
+            << kernel.name << " softmax n=" << n << " i=" << i;
+      }
+      // Its own statement, so no compiler may fuse it with the + eps.
+      const float mean = lane_sum(squares) * (1.0f / static_cast<float>(n));
+      const float denom = std::sqrt(mean + 1e-5f);
+      kernel.rmsnorm(x.data(), got.data(), n, 1e-5f);
+      for (std::size_t i = 0; i < size; ++i) {
+        ASSERT_TRUE(same_bits(got[i], x[i] / denom))
+            << kernel.name << " rmsnorm n=" << n << " i=" << i;
+      }
+      EXPECT_EQ(got[size], -1234.5f) << kernel.name << " n=" << n;
+    }
+  }
+}
+
 // Distance from the F64 value, in units of the F32 spacing there.
 double ulp_error(float got, double want) {
   const float rounded = static_cast<float>(want);

@@ -112,8 +112,8 @@ void libm_silu(const float* x, float* out, Dim n) noexcept {
 int main() {
   const unsigned threads = std::max(1u, std::thread::hardware_concurrency());
   std::vector<VecKernel> kernels{{"libm", forge::ops::MatmulRounding::Fused,
-                                  &libm_exp, &libm_sigmoid, &libm_silu,
-                                  nullptr}};
+                                  &libm_exp, &libm_sigmoid, &libm_silu, nullptr,
+                                  nullptr, nullptr}};
   for (const VecKernel& k : forge::cpu::vec_kernels()) kernels.push_back(k);
   for (const VecKernel& kernel : kernels) {
     std::vector<Result> parts(threads);

@@ -105,6 +105,11 @@ int num_threads() noexcept;
 // The mean is computed as sum(x[i]^2) * (1/depth) — a multiply, not a
 // division; the 0003 F32 mirror must match this op order (it can differ by
 // an ulp from the textbook form; bob's PR #5 review).
+// Order of both sums, on every architecture: 16 lanes, element i added to lane
+// i % 16 in ascending i; then lane j + 8 is added to lane j (j < 8), then
+// j + 4 (j < 4), j + 2 and j + 1. Each rmsnorm step is a multiply then an add,
+// so its result is the same bits everywhere; softmax depends on the machine
+// only through exp (fused or not).
 // Non-finite inputs propagate per IEEE (undeclared M1 rows, regime-bounded;
 // softmax under -inf masking is future declared-row material).
 

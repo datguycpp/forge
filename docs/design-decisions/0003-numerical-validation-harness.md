@@ -33,6 +33,17 @@ Floors measured in the benign N(0,1) regime against F64 references computed from
 
 `sigmoid`, `silu` and `swiglu` now use FORGE's own exp kernel (ADR 0009 §9). Re-measured with `forge_op_margin` (8 seeds of 2^20 N(0,1) values): sigmoid 8.8e-08, silu 8.8e-08, swiglu 1.08e-07, for the libm loops and the new kernels alike, so the row constants keep the same headroom. The table's silu figure (3.6e-08) came from a smaller sample.
 
+**Softmax and RMSNorm order (amendment).** Both sums now run in 16 lanes, the same on every architecture, combined by halving (the exact order is in `ops.hpp`); softmax also uses FORGE's exp. Row constants are unchanged. Re-measured with `forge_op_margin` (N(0,1), 2^20 values per seed cut into rows of the given depth, 8 seeds, each row its own scale, Apple M4; fused and multiply-then-add kernels agree to the digits shown), against the earlier one-accumulator loops on the same data:
+
+| depth | softmax error / margin, lanes | one accumulator | rmsnorm error / margin, lanes | one accumulator |
+|---|---|---|---|---|
+| 64 | 1.81e-07 / 64x | 5.59e-07 / 25x | 1.67e-07 / 81x | 3.16e-07 / 44x |
+| 896 | 1.93e-07 / 63x | 2.00e-06 / 7.0x | 1.89e-07 / 74x | 8.53e-07 / 16x |
+| 4096 | 2.86e-07 / 49x | 3.36e-06 / 4.1x | 1.86e-07 / 68x | 1.45e-06 / 9.6x |
+| 16384 | 3.98e-07 / 34x | 5.80e-06 / 2.4x | 2.84e-07 / 49x | 3.07e-06 / 4.5x |
+
+The lane sums are the more accurate at every depth measured.
+
 Per-op non-finite and regime declarations (populating the row fields):
 
 - **silu — declared.** `silu(+Inf) = +Inf` (identity-comparable in F32 and F64), `silu(−Inf) = NaN` (the −Inf/Inf indeterminate; the F64 reference produces the same NaN), `silu(NaN) = NaN`. The row declares actual naive-kernel behaviour rather than forcing a saturation branch for inputs inference never feeds. Value comparison is regime-bound: valid only while `−x < 88.72` (the F32 `exp` overflow boundary, ln(F32max)). Below it the F32 kernel correctly saturates to −0 while the F64 reference keeps a tiny finite value (at x=−100: kernel −0, ref −3.72e-42, a ~9e4x row failure); the positive extreme is safe (at x=+100 both precisions return exactly x). The regime bound governs **value** comparison only: declared non-finite inputs compare by kind+position identity and are exempt from the bound, while finite inputs beyond the bound remain forbidden — the two row fields interact, not contradict (`ops.hpp` states the same rule; `silu_nonfinite.frgv` is the in-tree witness).

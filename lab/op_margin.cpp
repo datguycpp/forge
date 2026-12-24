@@ -86,12 +86,63 @@ void libm_swiglu(const float* gate, const float* up, float* out,
   }
 }
 
+// One ascending accumulator, as before the lanes.
+void libm_softmax(const float* x, float* out, Dim n) noexcept {
+  float m = x[0];
+  for (Dim i = 1; i < n; ++i) m = std::max(m, x[i]);
+  float sum = 0.0f;
+  for (Dim i = 0; i < n; ++i) sum += out[i] = std::exp(x[i] - m);
+  for (Dim i = 0; i < n; ++i) out[i] /= sum;
+}
+void libm_rmsnorm(const float* x, float* out, Dim n, float eps) noexcept {
+  float acc = 0.0f;
+  for (Dim i = 0; i < n; ++i) acc += x[i] * x[i];
+  const float denom = std::sqrt(acc * (1.0f / static_cast<float>(n)) + eps);
+  for (Dim i = 0; i < n; ++i) out[i] = x[i] / denom;
+}
+
+constexpr float kEps = 1e-5f;
+
+// Softmax and RMSNorm rows of `depth`; each row is its own scale.
+void rows(const forge::cpu::VecKernel& kernel, Dim depth) {
+  Result softmax, rmsnorm;
+  const auto size = static_cast<std::size_t>(depth);
+  std::vector<float> got(size);
+  std::vector<double> want(size);
+  for (int seed = 0; seed < kSeeds; ++seed) {
+    const auto x = normal_values(kCount, 0xC0FFEE + 100u * seed);
+    for (Dim row = 0; row + depth <= kCount; row += depth) {
+      const float* in = x.data() + row;
+      double m = in[0], sum = 0.0, squares = 0.0;
+      for (std::size_t i = 0; i < size; ++i) {
+        m = std::max(m, static_cast<double>(in[i]));
+      }
+      for (std::size_t i = 0; i < size; ++i) {
+        const double v = in[i];
+        sum += want[i] = std::exp(v - m);
+        squares += v * v;
+      }
+      for (double& w : want) w /= sum;
+      kernel.softmax(in, got.data(), depth);
+      softmax.add(got, want, 4e-6);
+      const double denom = std::sqrt(squares / static_cast<double>(depth) +
+                                     static_cast<double>(kEps));
+      for (std::size_t i = 0; i < size; ++i) want[i] = in[i] / denom;
+      kernel.rmsnorm(in, got.data(), depth, kEps);
+      rmsnorm.add(got, want, 4e-6);
+    }
+  }
+  std::printf("depth %lld\n", static_cast<long long>(depth));
+  softmax.print(kernel.name, "softmax");
+  rmsnorm.print(kernel.name, "rmsnorm");
+}
+
 }  // namespace
 
 int main() {
   std::vector<forge::cpu::VecKernel> kernels{
       {"libm", forge::ops::MatmulRounding::Fused, nullptr, &libm_sigmoid,
-       &libm_silu, &libm_swiglu}};
+       &libm_silu, &libm_swiglu, &libm_softmax, &libm_rmsnorm}};
   for (const auto& k : forge::cpu::vec_kernels()) kernels.push_back(k);
   for (const forge::cpu::VecKernel& kernel : kernels) {
     Result sigmoid, silu, swiglu;
@@ -118,6 +169,9 @@ int main() {
     sigmoid.print(kernel.name, "sigmoid");
     silu.print(kernel.name, "silu");
     swiglu.print(kernel.name, "swiglu");
+    for (const Dim depth : {Dim{64}, Dim{896}, Dim{4096}, Dim{16384}}) {
+      rows(kernel, depth);
+    }
   }
   return 0;
 }

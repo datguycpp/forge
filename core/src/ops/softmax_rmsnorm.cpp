@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "../cpu/vecmath_kernels.hpp"
 #include "ops_util.hpp"
 
 namespace forge::ops {
@@ -47,22 +48,9 @@ ReducePlan plan_reduce(const Tensor& x, Tensor& out, const char* op) {
 void softmax(const Tensor& x, Tensor& out) {
   const ReducePlan p = plan_reduce(x, out, "softmax");
   if (p.depth == 0) return;  // all rows empty; never dereference null data
+  const cpu::VecKernel& kernel = cpu::vec_kernel();
   for (Dim row = 0; row < p.outer; ++row) {
-    const float* xr = p.x + row * p.depth;
-    float* orow = p.out + row * p.depth;
-    // Max subtraction keeps exp in range; mathematically exact shift.
-    float m = xr[0];
-    for (Dim i = 1; i < p.depth; ++i) {
-      m = std::max(m, xr[i]);
-    }
-    float sum = 0.0f;
-    for (Dim i = 0; i < p.depth; ++i) {
-      orow[i] = std::exp(xr[i] - m);
-      sum += orow[i];
-    }
-    for (Dim i = 0; i < p.depth; ++i) {
-      orow[i] /= sum;
-    }
+    kernel.softmax(p.x + row * p.depth, p.out + row * p.depth, p.depth);
   }
 }
 
@@ -72,18 +60,9 @@ void rmsnorm(const Tensor& x, Tensor& out, const float eps) {
   }
   const ReducePlan p = plan_reduce(x, out, "rmsnorm");
   if (p.depth == 0) return;
-  const float inv_depth = 1.0f / static_cast<float>(p.depth);
+  const cpu::VecKernel& kernel = cpu::vec_kernel();
   for (Dim row = 0; row < p.outer; ++row) {
-    const float* xr = p.x + row * p.depth;
-    float* orow = p.out + row * p.depth;
-    float acc = 0.0f;
-    for (Dim i = 0; i < p.depth; ++i) {
-      acc += xr[i] * xr[i];
-    }
-    const float denom = std::sqrt(acc * inv_depth + eps);
-    for (Dim i = 0; i < p.depth; ++i) {
-      orow[i] = xr[i] / denom;
-    }
+    kernel.rmsnorm(p.x + row * p.depth, p.out + row * p.depth, p.depth, eps);
   }
 }
 

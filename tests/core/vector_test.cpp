@@ -296,7 +296,7 @@ TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
   ASSERT_EQ(ec, std::error_code{}) << "cannot list " << kVectorsDir;
   // The committed batch is the §7 starter set plus the F-13 block cases; an
   // empty or shrunk directory must fail loudly rather than pass vacuously.
-  ASSERT_GE(files.size(), 39u) << "vector batch unexpectedly small";
+  ASSERT_GE(files.size(), 40u) << "vector batch unexpectedly small";
 
   for (const auto& path : files) {
     SCOPED_TRACE(path.filename().string());

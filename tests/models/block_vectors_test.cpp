@@ -57,6 +57,7 @@ const std::filesystem::path kVectorsDir = FORGE_VECTORS_DIR;
 // its name here as well as the generator entry.
 const char* const kExpectedCases[] = {
     "block_pipeline_small",
+    "block_pipeline_qwen_like",
 };
 
 bool ratio_report_enabled() {

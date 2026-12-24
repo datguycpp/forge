@@ -733,7 +733,7 @@ def _generate_block_pipeline(spec):
         def project(tag, w32, bias_key, heads_n):
             pre32 = m32_matmul(n1, w32)
             pre64 = ref_matmul(f64(n1), f64(w32))
-            if bias_key in ins:
+            if p + bias_key in ins:
                 emit(p + tag + "_pre", "matmul", pre32, pre64)
                 b32 = ins[p + bias_key]
                 post32 = m32_add(pre32, b32)  # F32 row add after the matmul
@@ -814,6 +814,14 @@ def _generate_block_pipeline(spec):
 case("block_pipeline_small", BLOCK_OP, "elementwise", 150, 2,
      _block_config(S=5, H=2, KV=2, dh=4, ffn=6, layers=2, eps=1e-2,
                    base=10000.0, bias=False))
+
+
+# Qwen-like (ADR 0008 §4 structure at a small geometry): grouped K/V
+# (heads 4 over kv 2), q/k/v biases, eps 1e-6 and RoPE base 1e6 as in the
+# target config; pairwise-distinct S, heads, kv, d_head, ffn.
+case("block_pipeline_qwen_like", BLOCK_OP, "elementwise", 151, 2,
+     _block_config(S=5, H=4, KV=2, dh=6, ffn=10, layers=2, eps=1e-6,
+                   base=1e6, bias=True))
 
 
 REFS = {

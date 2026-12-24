@@ -14,14 +14,17 @@ What works today:
 
 - **`core/`**: tensors, shapes, strides, an injectable allocator, and the ops
   add, mul, scale, sigmoid, silu, swiglu, matmul, softmax, rmsnorm, embed and
-  rope.
+  rope. Matmul, the exp-based ops, softmax and rmsnorm have vectorized CPU
+  kernels chosen at run time (ADR 0009); measurements are in
+  [docs/benchmarks/](docs/benchmarks/).
 - **`models/`**: attention and a pre-norm transformer block, with grouped-query
   attention and optional q/k/v biases, the attention layout Qwen2.5 uses.
 - **`ffi/`**: a C interface and a Rust crate that uses it. This is a proof of
   the boundary against a stub backend, not a runtime.
 - **Validation**: every op and every stage of the block is compared with F64
   references (ADR 0003).
-- **CI**: Linux and macOS builds, sanitizers, Rust tests and format checks.
+- **CI**: Linux and macOS builds, address, undefined-behaviour and thread
+  sanitizers, Rust tests and format checks.
 
 Still missing from Phase 2: the assembled decoder (embedding, a stack of
 blocks, final norm, logits) and its validation. See [ROADMAP.md](ROADMAP.md) for

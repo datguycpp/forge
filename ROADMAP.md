@@ -73,6 +73,10 @@ Blood later; revisit that at the start of this phase. See "Runtime language" in
 CPU optimization (SIMD, Accelerate), Metal compute kernels, GPU memory
 management, backend dispatch.
 
+The CPU part was brought forward at the user's request (F-15, ADR 0009,
+2026-12-25): SME2, NEON, AVX2 and SSE2 kernels with a thread pool. Accelerate
+was measured and is not used, because its summation order is undocumented.
+
 **Exit criteria:** Correct inference using the Apple GPU.
 
 ## Phase 7: Quantization — PLANNED

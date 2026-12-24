@@ -14,9 +14,27 @@ inference-capable release.
 - Vector cases for the new ops, the attention pipeline and the two-layer block.
 - C interface `forge_ffi.h` and a Rust crate over it (R-2, R-5, ADR 0007),
   against a stub backend.
+- Matmul reference and thread controls: `ops::matmul_naive`,
+  `ops::matmul_rounding`, `ops::set_num_threads` and `ops::num_threads` (F-15,
+  ADR 0009).
+- Build options `FORGE_ENABLE_SME2`, `FORGE_ENABLE_TSAN` and
+  `FORGE_BENCH_ACCELERATE`, and accuracy tools in `lab/` (F-15).
 - CI: Rust tests, clippy and rustfmt on Linux, Rust tests on macOS, the C
-  interface under ASan/UBSan, and an automatic re-run when no macOS runner is
-  available (I-6).
+  interface under ASan/UBSan, the C++ tests under ThreadSanitizer, and an
+  automatic re-run when no macOS runner is available (I-6).
+
+### Changed
+- F-15: `matmul` uses blocked kernels for SME2, NEON, AVX2+FMA, SSE2 or portable
+  C++, chosen at run time. On an Apple M4, one Qwen2.5-0.5B-sized block went
+  from 12.8 ms to 0.71 ms at sequence length 1, and from 6.32 s to 15.5 ms at 512
+  (`docs/benchmarks/2026-12-25-cpu-kernels.md`).
+- F-15: matmul rounding is now defined: fused on arm64 and on x86-64 with
+  AVX2+FMA, multiply then add elsewhere. It used to depend on the compiler, so
+  low-order bits can differ from before.
+- F-15: `sigmoid`, `silu`, `swiglu` and `softmax` use FORGE's own exp instead of
+  the C library's. `softmax` and `rmsnorm` sum in a fixed 16-lane order. Results
+  can differ in the low-order bits; no tolerance changed.
+- F-15: `forge_core` now links the platform's thread library.
 
 ### Fixed
 - R-5: the Rust crate links on macOS. `build.rs` now picks the C++ runtime from

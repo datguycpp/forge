@@ -57,7 +57,7 @@ Goal: a working decoder-only transformer with validated forward-pass execution
 | F-12 | SwiGLU (`silu(gate) * up`; the projections are in the block, F-13) | forge/greg | done | F-9 |
 | F-13 | Transformer block: grouped-query K/V (kv_heads) and optional q/k/v biases (ADR 0008); `block_pipeline` vectors (2 cases, 2 layers each, per-checkpoint F64) run through `models::block()` by forge_models_tests | forge/greg + forge/hugo | done | F-10, F-11, F-12 |
 | F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the M1 kernel (interface confirm, expected no-op) | forge/hugo | open | F-11 |
-| F-15 | Fast CPU matmul (SME2, NEON, AVX2, SSE2, portable) with a thread pool, bit-exact to `matmul_naive`; benchmarks and ADR 0009 | forge | review | F-13 |
+| F-15 | Fast CPU kernels: matmul (SME2, NEON, AVX2, SSE2, portable) with a thread pool, bit-exact to `matmul_naive`; vectorized exp ops, softmax and rmsnorm; benchmarks and ADR 0009 | forge | done | F-13 |
 | F-16 | Assembled decoder: embedding, a stack of blocks, final norm and logits, with validated intermediate outputs (the rest of the Phase 2 exit criterion) | unassigned | open | F-9, F-13 |
 
 ### Infrastructure
@@ -116,3 +116,4 @@ Goal: a working decoder-only transformer with validated forward-pass execution
 - [x] F-10 — RoPE: `ops::rope(x, cos, sin, RopeScratch, out)` composed rotation (bit-identical chain), `rope` row (floor 3.504e-08 / 7.533e-08 position-flat), ≤1-ulp table-drift check in the runner, 2 vector cases, 9 tests; witness rebuilt from ops after the GNU 15 FMA-contraction CI red (forge/hugo; review bob, conformance tessa)
 - [x] P-1 — ADR 0005, RoPE pre-kernel pin: accepted, and implemented by F-10 (forge/bob; author gates walter/tessa/hugo)
 - [x] F-13 — Transformer block: `models::block` with grouped-query K/V and optional q/k/v biases (ADR 0008), two 2-layer `block_pipeline` vector cases, rope scratch-overlap check (forge/greg + forge/hugo)
+- [x] F-15 — Fast CPU kernels for matmul, the exp-based ops, softmax and rmsnorm, with a thread pool and a before/after report (ADR 0009)

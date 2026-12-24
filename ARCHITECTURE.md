@@ -57,6 +57,12 @@ through backend interfaces, never called directly by model logic.
   `CpuAllocator` over aligned operator new at 64-byte alignment. Implemented.
 - `Backend`/`KernelRegistry`: not built — M1 ops call CPU kernels directly;
   ADR 0004 defines dispatch when a second backend exists.
+- CPU kernels (`core/src/cpu/`, ADR 0009): matmul, the exp-based ops, softmax and
+  rmsnorm pick a kernel at run time from what the CPU supports. Matmul is
+  bit-identical to `ops::matmul_naive` with the same rounding, at any thread
+  count. Large matmuls share one process-wide thread pool, set with
+  `ops::set_num_threads`. This is a choice inside the CPU backend, not the
+  backend dispatch of ADR 0004.
 - `ModelDefinition`: not built; lands with model loading (Phase 3).
 
 ### Models layer (`models/`, ADRs 0006 and 0008)
@@ -105,6 +111,8 @@ through backend interfaces, never called directly by model logic.
   runtime does not)
 - ADR 0008 — Block interface for grouped-query attention and q/k/v biases
   (accepted; implemented in `models/`)
+- ADR 0009 — CPU kernels and threading (accepted; implemented in
+  `core/src/cpu/`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
   (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`
   (language splits in other engines); benchmarks under `docs/benchmarks/`.

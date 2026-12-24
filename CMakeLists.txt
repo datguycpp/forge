@@ -148,7 +148,7 @@ if(FORGE_BUILD_BENCHMARKS)
   string(STRIP "${FORGE_BUILD_FLAGS}" FORGE_BUILD_FLAGS)
 
   add_executable(forge_bench lab/ops_bench.cpp)
-  target_link_libraries(forge_bench PRIVATE forge::core benchmark::benchmark)
+  target_link_libraries(forge_bench PRIVATE forge::models benchmark::benchmark)
   target_compile_definitions(
     forge_bench PRIVATE
     FORGE_GIT_SHA="${FORGE_GIT_SHA}"

@@ -1,5 +1,7 @@
-// I-4: M1 baseline benchmarks — the naive kernels, measured as the permanent
-// "before" for Phases 5-6 optimization claims. No optimization lives here.
+// Benchmarks of the core ops and the transformer block. The M1 cases (I-4) are
+// unchanged in name, shape and seed so numbers stay comparable over time; F-15
+// adds the remaining ops, the block and the matmul shapes the block uses, at
+// Qwen2.5-0.5B dimensions (ADR 0008 §4).
 //
 // Reproducibility contract for this file:
 //   - inputs: splitmix64(seed) -> uniform floats in [-1, 1), bit-identical on
@@ -16,8 +18,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <forge/models/attention.hpp>
+#include <forge/models/block.hpp>
 #include <forge/ops.hpp>
 #include <forge/tensor.hpp>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -161,6 +166,198 @@ void BM_Matmul(benchmark::State& state) {
 }
 BENCHMARK(BM_Matmul)->Arg(64)->Arg(128)->Arg(256)->Arg(512);
 
+// ---- F-15: Qwen2.5-0.5B dimensions (ADR 0008 §4) ----------------------------
+
+constexpr Dim kDModel = 896;
+constexpr Dim kHeads = 14;
+constexpr Dim kKvHeads = 2;
+constexpr Dim kDHead = 64;
+constexpr Dim kKvDim = kKvHeads * kDHead;
+constexpr Dim kFfn = 4864;
+constexpr Dim kVocab = 151936;
+constexpr float kBlockEps = 1e-6f;
+constexpr std::uint64_t kSeedBlock = 0xB10C;  // member i uses kSeedBlock + i
+
+Tensor empty_f32(std::vector<Dim> sizes) {
+  return Tensor::empty(std::move(sizes), DType::F32);
+}
+
+// Additive causal mask: 0 on and below the diagonal, -inf above.
+Tensor make_mask(Dim s) {
+  Tensor t = empty_f32({s, s});
+  auto* p = static_cast<float*>(t.data());
+  for (Dim i = 0; i < s; ++i) {
+    for (Dim j = 0; j < s; ++j) {
+      p[i * s + j] = j > i ? -std::numeric_limits<float>::infinity() : 0.0f;
+    }
+  }
+  return t;
+}
+
+void BM_Scale(benchmark::State& state) {
+  Tensor x = make_tensor({kElementwiseN}, kSeedX);
+  Tensor out = empty_f32({kElementwiseN});
+  for (auto _ : state) {
+    forge::ops::scale(x, 0.125f, out);
+    benchmark::DoNotOptimize(out.data());
+  }
+  state.SetItemsProcessed(state.iterations() * kElementwiseN);
+}
+BENCHMARK(BM_Scale);
+
+// The block's MLP activation: [S, ffn].
+void BM_Swiglu(benchmark::State& state) {
+  const Dim s = state.range(0);
+  Tensor gate = make_tensor({s, kFfn}, kSeedA);
+  Tensor up = make_tensor({s, kFfn}, kSeedB);
+  Tensor out = empty_f32({s, kFfn});
+  for (auto _ : state) {
+    forge::ops::swiglu(gate, up, out);
+    benchmark::DoNotOptimize(out.data());
+  }
+  state.SetItemsProcessed(state.iterations() * s * kFfn);
+}
+BENCHMARK(BM_Swiglu)->Arg(1)->Arg(128);
+
+void BM_Embed(benchmark::State& state) {
+  const Dim s = state.range(0);
+  Tensor table = make_tensor({kVocab, kDModel}, kSeedBlock);
+  Tensor ids = empty_f32({s});
+  auto* p = static_cast<float*>(ids.data());
+  std::uint64_t rng = kSeedX;
+  for (Dim i = 0; i < s; ++i) {
+    p[i] = static_cast<float>(splitmix64(rng) % kVocab);
+  }
+  Tensor out = empty_f32({s, kDModel});
+  for (auto _ : state) {
+    forge::ops::embed(ids, table, out);
+    benchmark::DoNotOptimize(out.data());
+  }
+  state.SetItemsProcessed(state.iterations() * s * kDModel);
+}
+BENCHMARK(BM_Embed)->Arg(1)->Arg(128);
+
+// One head slice [S, d_head], as the block calls it.
+void BM_Rope(benchmark::State& state) {
+  const Dim s = state.range(0);
+  constexpr Dim kHalf = kDHead / 2;
+  Tensor x = make_tensor({s, kDHead}, kSeedX);
+  Tensor cos = make_tensor({s, kHalf}, kSeedA);
+  Tensor sin = make_tensor({s, kHalf}, kSeedB);
+  forge::ops::RopeScratch scratch{empty_f32({s, kHalf}), empty_f32({s, kHalf}),
+                                  empty_f32({s, kHalf}), empty_f32({s, kHalf}),
+                                  empty_f32({s, kHalf})};
+  Tensor out = empty_f32({s, kDHead});
+  for (auto _ : state) {
+    forge::ops::rope(x, cos, sin, scratch, out);
+    benchmark::DoNotOptimize(out.data());
+  }
+  state.SetItemsProcessed(state.iterations() * s * kDHead);
+}
+BENCHMARK(BM_Rope)->Arg(1)->Arg(128)->Arg(512);
+
+forge::models::AttentionScratch make_attention_scratch(Dim s) {
+  return {empty_f32({s, kDHead}), empty_f32({kDHead, s}), empty_f32({s, s}),
+          empty_f32({s, s})};
+}
+
+void BM_Attention(benchmark::State& state) {
+  const Dim s = state.range(0);
+  Tensor q = make_tensor({kHeads, s, kDHead}, kSeedA);
+  Tensor k = make_tensor({kKvHeads, s, kDHead}, kSeedB);
+  Tensor v = make_tensor({kKvHeads, s, kDHead}, kSeedX);
+  Tensor mask = make_mask(s);
+  auto scratch = make_attention_scratch(s);
+  Tensor out = empty_f32({kHeads, s, kDHead});
+  for (auto _ : state) {
+    forge::models::attention(q, k, v, mask, scratch, out);
+    benchmark::DoNotOptimize(out.data());
+  }
+  state.SetItemsProcessed(state.iterations() * s);
+}
+BENCHMARK(BM_Attention)->Arg(1)->Arg(16)->Arg(128)->Arg(512)->UseRealTime();
+
+void BM_Block(benchmark::State& state) {
+  const Dim s = state.range(0);
+  constexpr Dim kHalf = kDHead / 2;
+  std::uint64_t seed = kSeedBlock;
+  const auto input = [&seed](std::vector<Dim> sizes) {
+    return make_tensor(std::move(sizes), seed++);
+  };
+  Tensor x = input({s, kDModel});
+  Tensor wq = input({kDModel, kDModel});
+  Tensor wk = input({kDModel, kKvDim});
+  Tensor wv = input({kDModel, kKvDim});
+  Tensor wo = input({kDModel, kDModel});
+  Tensor w_gate = input({kDModel, kFfn});
+  Tensor w_up = input({kDModel, kFfn});
+  Tensor w_down = input({kFfn, kDModel});
+  Tensor bq = input({kDModel});
+  Tensor bk = input({kKvDim});
+  Tensor bv = input({kKvDim});
+  Tensor cos = input({s, kHalf});
+  Tensor sin = input({s, kHalf});
+  Tensor mask = make_mask(s);
+  const forge::models::BlockWeights weights{wq,   wk,     wv,  wo,  w_gate,
+                                            w_up, w_down, &bq, &bk, &bv};
+  forge::models::BlockScratch sc{
+      make_attention_scratch(s),
+      {empty_f32({s, kHalf}), empty_f32({s, kHalf}), empty_f32({s, kHalf}),
+       empty_f32({s, kHalf}), empty_f32({s, kHalf})},
+      empty_f32({s, kDModel}),
+      empty_f32({s, kDModel}),
+      empty_f32({s, kDModel}),
+      empty_f32({kHeads, s, kDHead}),
+      empty_f32({kKvHeads, s, kDHead}),
+      empty_f32({kKvHeads, s, kDHead}),
+      empty_f32({kHeads, s, kDHead}),
+      empty_f32({kKvHeads, s, kDHead}),
+      empty_f32({kHeads, s, kDHead}),
+      empty_f32({s, kDModel}),
+      empty_f32({s, kDModel}),
+      empty_f32({s, kDModel}),
+      empty_f32({s, kFfn}),
+      empty_f32({s, kFfn}),
+      empty_f32({s, kFfn}),
+      empty_f32({s, kDModel})};
+  Tensor out = empty_f32({s, kDModel});
+  for (auto _ : state) {
+    forge::models::block(x, weights, cos, sin, mask, kHeads, kKvHeads, kDHead,
+                         kFfn, kBlockEps, sc, out);
+    benchmark::DoNotOptimize(out.data());
+  }
+  state.SetItemsProcessed(state.iterations() * s);
+}
+BENCHMARK(BM_Block)->Arg(1)->Arg(16)->Arg(128)->Arg(512)->UseRealTime()->Unit(
+    benchmark::kMillisecond);
+
+// matmul at the block's shapes: M x K x N; items are multiply-adds.
+void BM_MatmulShape(benchmark::State& state) {
+  const Dim m = state.range(0);
+  const Dim k = state.range(1);
+  const Dim n = state.range(2);
+  Tensor a = make_tensor({m, k}, kSeedMatmulA);
+  Tensor b = make_tensor({k, n}, kSeedMatmulB);
+  Tensor out = empty_f32({m, n});
+  for (auto _ : state) {
+    forge::ops::matmul(a, b, out);
+    benchmark::DoNotOptimize(out.data());
+  }
+  state.SetItemsProcessed(state.iterations() * m * k * n);
+}
+
+void matmul_block_shapes(benchmark::Benchmark* b) {
+  for (const Dim s : {Dim{1}, Dim{16}, Dim{128}, Dim{512}}) {
+    b->Args({s, kDModel, kDModel});  // q and o projections
+    b->Args({s, kDModel, kKvDim});   // k and v projections
+    b->Args({s, kDModel, kFfn});     // gate and up projections
+    b->Args({s, kFfn, kDModel});     // down projection
+    b->Args({s, kDHead, s});         // attention scores q k^T
+    b->Args({s, s, kDHead});         // attention values P v
+  }
+}
+BENCHMARK(BM_MatmulShape)->Apply(matmul_block_shapes)->UseRealTime();
+
 // ---- allocation (Tensor::empty + drop, default CPU allocator) --------------
 
 void BM_TensorAllocFree(benchmark::State& state) {
@@ -224,7 +421,7 @@ std::string host_cpu() {
 #endif
 
 void print_header() {
-  std::printf("FORGE benchmark header (I-4, M1 baseline)\n");
+  std::printf("FORGE benchmark header (I-4 + F-15)\n");
   std::printf("  git_sha:     %s\n", FORGE_GIT_SHA);
   std::printf("  os:          %s\n", os_string().c_str());
   std::printf("  cpu:         %s\n", host_cpu().c_str());
@@ -239,13 +436,24 @@ void print_header() {
       "    Softmax/RMSNorm 1024 x 1024     x_seed=0x%llX eps=1e-5\n"
       "    Matmul         n x n, n=64,128,256,512  a_seed=0x%llX "
       "b_seed=0x%llX\n"
-      "    TensorAllocFree 1 x n, n=1024,1048576\n\n",
+      "    TensorAllocFree 1 x n, n=1024,1048576\n"
+      "    F-15, Qwen2.5-0.5B dims: d_model=896 heads=14 kv_heads=2 "
+      "d_head=64 ffn=4864 vocab=151936\n"
+      "    Scale          1 x 1048576      x_seed (as Sigmoid)\n"
+      "    Swiglu         S x 4864, S=1,128\n"
+      "    Embed          S ids into 151936 x 896, S=1,128\n"
+      "    Rope           S x 64 (one head), S=1,128,512\n"
+      "    Attention      [14 | 2, S, 64], S=1,16,128,512\n"
+      "    Block          S x 896, biases on q/k/v, S=1,16,128,512; "
+      "member i seed=0x%llX+i\n"
+      "    MatmulShape    M x K x N at the block's shapes, S=1,16,128,512\n\n",
       static_cast<unsigned long long>(kSeedA),
       static_cast<unsigned long long>(kSeedB),
       static_cast<unsigned long long>(kSeedX),
       static_cast<unsigned long long>(kSeedReduce),
       static_cast<unsigned long long>(kSeedMatmulA),
-      static_cast<unsigned long long>(kSeedMatmulB));
+      static_cast<unsigned long long>(kSeedMatmulB),
+      static_cast<unsigned long long>(kSeedBlock));
 }
 
 }  // namespace

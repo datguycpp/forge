@@ -1,13 +1,16 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <forge/ops.hpp>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -27,6 +30,13 @@ namespace {
 #endif
 
 const std::filesystem::path kVectorsDir = FORGE_VECTORS_DIR;
+
+// Ops whose vector files are executed by a models-layer runner instead:
+// forge_core_tests does not link forge::models, so a block pipeline cannot run
+// here. Every entry must be run by tests/models/block_vectors_test.cpp, which
+// also fails if an expected file is missing. An op absent from this list and
+// from run_op's dispatch still fails below.
+constexpr std::string_view kModelsRunnerOps[] = {"block_pipeline"};
 
 // Deterministic finite garbage: an op that leaves an element unwritten
 // fails the criterion by magnitude; Tensor::empty never zero-initializes.
@@ -284,9 +294,9 @@ TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
     if (entry.path().extension() == ".frgv") files.push_back(entry.path());
   }
   ASSERT_EQ(ec, std::error_code{}) << "cannot list " << kVectorsDir;
-  // The committed batch is the §7 starter set; an empty or shrunk directory
-  // must fail loudly rather than pass vacuously.
-  ASSERT_GE(files.size(), 34u) << "vector batch unexpectedly small";
+  // The committed batch is the §7 starter set plus the F-13 block cases; an
+  // empty or shrunk directory must fail loudly rather than pass vacuously.
+  ASSERT_GE(files.size(), 39u) << "vector batch unexpectedly small";
 
   for (const auto& path : files) {
     SCOPED_TRACE(path.filename().string());
@@ -302,6 +312,11 @@ TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
     std::vector<Tensor> ins;
     for (std::size_t i = 0; i < vf.block_count(); ++i) {
       if (vf.block(i).kind == 0) ins.push_back(input_tensor(vf, i));
+    }
+    if (std::find(std::begin(kModelsRunnerOps), std::end(kModelsRunnerOps),
+                  std::string_view(vf.op_name())) !=
+        std::end(kModelsRunnerOps)) {
+      continue;  // run by forge_models_tests (block_vectors_test.cpp)
     }
     if (vf.op_name() == "attention_pipeline") {
       run_attention_pipeline(vf, ins);

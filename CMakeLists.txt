@@ -90,9 +90,13 @@ if(FORGE_BUILD_TESTS)
   add_executable(forge_models_tests
     tests/models/attention_test.cpp
     tests/models/block_test.cpp
+    tests/models/block_vectors_test.cpp
   )
   target_link_libraries(forge_models_tests PRIVATE forge::models GTest::gtest_main)
   target_include_directories(forge_models_tests PRIVATE tests)
+  # Block vector runner (F-13): drives models::block() against the batch.
+  target_compile_definitions(forge_models_tests
+    PRIVATE FORGE_VECTORS_DIR="${CMAKE_SOURCE_DIR}/tests/vectors")
   gtest_discover_tests(forge_models_tests)
 
   # --- FFI C ABI tests (R-2, ADR 0007 §3/§7b): plain ctest and sanitizer legs

@@ -633,6 +633,189 @@ case("rope_long_positions", "rope", "rope", 144, 0,
      lambda rng: _build_rope(rng, [0, 1, 2, 1023, 1024, 4095, 4096, 8191], 8))
 
 
+# --- F-13 block pipeline (ADR 0008; staged protocol of ADR 0006 §2) ---------
+#
+# One file per block case: `layers` pre-norm layers with DIFFERENT weights per
+# layer, the layer input chained through the F32 mirror chain (layer l+1 reads
+# layer l's mirror out). Every checkpoint is kernel-following: each reference
+# is F64 from the F32 bits that stage consumes, and every stage's mirror must
+# re-certify under its row before the file is written. Reference names are
+# "l{layer}.{stage}"; q/k/v/q_rope/k_rope/attn_out use the head-major layout of
+# the block's scratch, q_pre/k_pre/v_pre (biased cases only) the pre-bias
+# [S, width] projection.
+
+BLOCK_OP = "block_pipeline"
+
+
+def _block_config(S, H, KV, dh, ffn, layers, eps, base, bias):
+    """Case builder: geometry plus seed-drawn inputs. Weights are drawn with
+    1/sqrt(fan_in) scale so activations stay O(1) (rows stay meaningful);
+    biases carry scale 0.5 so a dropped bias is visible above the row."""
+    assert H % KV == 0, "grouped heads must divide evenly"
+    assert dh % 2 == 0, "rope half-split needs even d_head"
+    assert KV == H or len({S, H, KV, dh, ffn}) == 5, (
+        "S, heads, kv_heads, d_head, ffn must be pairwise distinct "
+        "(KV == H only for the ungrouped case)")
+
+    def build(rng):
+        d, kvd, half = H * dh, KV * dh, dh // 2
+
+        def wdraw(shape, fan_in):
+            return (drawn(rng, shape) * np.float32(1.0 / np.sqrt(fan_in))
+                    ).astype(np.float32)
+
+        def bdraw(width):
+            return (drawn(rng, (width,)) * np.float32(0.5)).astype(np.float32)
+
+        cos, sin = rope_tables(np.arange(S), half, base=base)
+        inputs = [("x", drawn(rng, (S, d))), ("cos", cos), ("sin", sin),
+                  ("mask", causal_mask(S)),
+                  ("eps", np.array(np.float32(eps))),
+                  ("geom", np.array([H, KV, dh], np.float32))]
+        for layer in range(layers):
+            ws = [("wq", wdraw((d, d), d)), ("wk", wdraw((d, kvd), d)),
+                  ("wv", wdraw((d, kvd), d)), ("wo", wdraw((d, d), d)),
+                  ("w_gate", wdraw((d, ffn), d)), ("w_up", wdraw((d, ffn), d)),
+                  ("w_down", wdraw((ffn, d), ffn))]
+            if bias:
+                ws += [("bq", bdraw(d)), ("bk", bdraw(kvd)),
+                       ("bv", bdraw(kvd))]
+            inputs += [(f"l{layer}.{n}", a) for n, a in ws]
+        return dict(inputs=inputs, S=S, H=H, KV=KV, dh=dh, ffn=ffn,
+                    layers=layers)
+
+    return build
+
+
+def _to_heads(a, heads):
+    """[S, heads*dh] -> [heads, S, dh]: the block's exact scatter."""
+    s_len = a.shape[0]
+    return np.ascontiguousarray(a.reshape(s_len, heads, -1).transpose(1, 0, 2))
+
+
+def _from_heads(a):
+    """[heads, S, dh] -> [S, heads*dh]: the block's exact merge."""
+    heads, s_len, dh = a.shape
+    return np.ascontiguousarray(a.transpose(1, 0, 2).reshape(s_len, heads * dh))
+
+
+def _generate_block_pipeline(spec):
+    rng = np.random.default_rng(spec["seed"])
+    cfg = spec["build"](rng)
+    ins = {n: np.asarray(a, np.float32) for n, a in cfg["inputs"]}
+    S, H, KV, dh = cfg["S"], cfg["H"], cfg["KV"], cfg["dh"]
+    eps32 = np.float32(ins["eps"].item())
+    eps64 = np.float64(eps32)
+    alpha32 = np.float32(1.0) / np.sqrt(np.float32(dh))
+    alpha64 = np.float64(alpha32)
+    cos, sin, mask = ins["cos"], ins["sin"], ins["mask"]
+    group = H // KV
+
+    def f64(a):
+        return np.asarray(a, np.float64)
+
+    refs = []  # (name, ref64), in emission order
+
+    def emit(name, row, m32, ref64):
+        certify(f"{spec['op']}.{name}", m32, ref64, row)
+        refs.append((name, ref64))
+        return m32
+
+    x32 = ins["x"]
+    for layer in range(cfg["layers"]):
+        p = f"l{layer}."
+        wq, wk, wv, wo = ins[p + "wq"], ins[p + "wk"], ins[p + "wv"], ins[p + "wo"]
+        w_gate, w_up, w_down = ins[p + "w_gate"], ins[p + "w_up"], ins[p + "w_down"]
+
+        n1 = emit(p + "norm1", "rmsnorm", m32_rmsnorm(x32, eps32),
+                  ref_rmsnorm(f64(x32), eps64))
+
+        def project(tag, w32, bias_key, heads_n):
+            pre32 = m32_matmul(n1, w32)
+            pre64 = ref_matmul(f64(n1), f64(w32))
+            if bias_key in ins:
+                emit(p + tag + "_pre", "matmul", pre32, pre64)
+                b32 = ins[p + bias_key]
+                post32 = m32_add(pre32, b32)  # F32 row add after the matmul
+                post64 = ref_add(f64(pre32), f64(b32))
+            else:
+                post32, post64 = pre32, pre64
+            return emit(p + tag, "matmul", _to_heads(post32, heads_n),
+                        _to_heads(post64, heads_n))
+
+        qh = project("q", wq, "bq", H)
+        kh = project("k", wk, "bk", KV)
+        vh = project("v", wv, "bv", KV)
+
+        qr32 = m32_rope(qh, cos, sin)
+        emit(p + "q_rope", "rope", qr32, ref_rope(f64(qh), f64(cos), f64(sin)))
+        kr32 = m32_rope(kh, cos, sin)
+        emit(p + "k_rope", "rope", kr32, ref_rope(f64(kh), f64(cos), f64(sin)))
+
+        qs32 = np.empty((H, S, dh), np.float32)
+        qs64 = np.empty((H, S, dh), np.float64)
+        sc32 = np.empty((H, S, S), np.float32)
+        sc64 = np.empty((H, S, S), np.float64)
+        ms32 = np.empty((H, S, S), np.float32)
+        ms64 = np.empty((H, S, S), np.float64)
+        p32 = np.empty((H, S, S), np.float32)
+        p64 = np.empty((H, S, S), np.float64)
+        ao32 = np.empty((H, S, dh), np.float32)
+        ao64 = np.empty((H, S, dh), np.float64)
+        for h in range(H):
+            kv = h // group  # query head h reads KV head h / group (ADR 0008 §2)
+            qs32[h] = m32_scale(qr32[h], alpha32)
+            qs64[h] = ref_scale(f64(qr32[h]), alpha64)
+            kt32 = np.ascontiguousarray(kr32[kv].T)  # exact copy
+            sc32[h] = m32_matmul(qs32[h], kt32)
+            sc64[h] = ref_matmul(f64(qs32[h]), f64(kt32))
+            ms32[h] = m32_add(sc32[h], mask)
+            ms64[h] = ref_add(f64(sc32[h]), f64(mask))
+            p32[h] = m32_softmax(ms32[h])
+            p64[h] = ref_softmax(f64(ms32[h]))
+            ao32[h] = m32_matmul(p32[h], vh[kv])
+            ao64[h] = ref_matmul(f64(p32[h]), f64(vh[kv]))
+        emit(p + "q_s", "elementwise", qs32, qs64)
+        emit(p + "scores", "matmul", sc32, sc64)
+        emit(p + "masked", "mask_stage", ms32, ms64)
+        emit(p + "p", "masked_softmax", p32, p64)
+        emit(p + "attn_out", "matmul", ao32, ao64)
+
+        am32 = _from_heads(ao32)
+        am64 = _from_heads(ao64)
+        emit(p + "attn_merge", "elementwise", am32, am64)
+        o32 = m32_matmul(am32, wo)
+        emit(p + "o_proj", "matmul", o32, ref_matmul(f64(am32), f64(wo)))
+        xr32 = m32_add(x32, o32)
+        emit(p + "x_resid", "elementwise", xr32, ref_add(f64(x32), f64(o32)))
+
+        n2 = emit(p + "norm2", "rmsnorm", m32_rmsnorm(xr32, eps32),
+                  ref_rmsnorm(f64(xr32), eps64))
+        g32 = m32_matmul(n2, w_gate)
+        emit(p + "mlp_gate", "matmul", g32, ref_matmul(f64(n2), f64(w_gate)))
+        u32 = m32_matmul(n2, w_up)
+        emit(p + "mlp_up", "matmul", u32, ref_matmul(f64(n2), f64(w_up)))
+        # swiglu's value comparison is regime-bound through silu (ADR 0003).
+        g64 = f64(g32)
+        assert np.all(-g64[np.isfinite(g64)] < 88.72), (
+            "block case violates the swiglu regime bound -gate < 88.72")
+        a32 = m32_swiglu(g32, u32)
+        emit(p + "mlp_act", "swiglu", a32, ref_swiglu(g64, f64(u32)))
+        d32 = m32_matmul(a32, w_down)
+        emit(p + "mlp_down", "matmul", d32, ref_matmul(f64(a32), f64(w_down)))
+        out32 = m32_add(xr32, d32)
+        emit(p + "out", "elementwise", out32, ref_add(f64(xr32), f64(d32)))
+        x32 = out32  # the next layer reads this layer's mirror out
+
+    return build_file(spec["op"], spec["row"], spec["seed"], cfg["inputs"],
+                      refs, spec["reduction"])
+
+
+case("block_pipeline_small", BLOCK_OP, "elementwise", 150, 2,
+     _block_config(S=5, H=2, KV=2, dh=4, ffn=6, layers=2, eps=1e-2,
+                   base=10000.0, bias=False))
+
+
 REFS = {
     "add": lambda ins: ref_add(ins["a"], ins["b"]),
     "mul": lambda ins: ref_mul(ins["a"], ins["b"]),
@@ -706,6 +889,8 @@ def _generate_pipeline(spec):
 def generate(spec):
     if spec["op"] == "attention_pipeline":
         return _generate_pipeline(spec)
+    if spec["op"] == BLOCK_OP:
+        return _generate_block_pipeline(spec)
     rng = np.random.default_rng(spec["seed"])
     built = spec["build"](rng)
     inputs = [(n, np.asarray(a, dtype=np.float32)) for n, a in built["inputs"]]

@@ -27,8 +27,14 @@
 #include <thread>
 #include <vector>
 
+#include "cpu/matmul_kernels.hpp"
+
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
+#endif
+
+#if defined(FORGE_BENCH_ACCELERATE)
+#include <Accelerate/Accelerate.h>
 #endif
 
 namespace {
@@ -358,6 +364,69 @@ void matmul_block_shapes(benchmark::Benchmark* b) {
 }
 BENCHMARK(BM_MatmulShape)->Apply(matmul_block_shapes)->UseRealTime();
 
+// ---- F-15: each kernel by itself (ADR 0009) ---------------------------------
+
+// The shapes used to compare kernels, thread counts and, if built, Accelerate.
+constexpr Dim kKernelShapes[][3] = {
+    {1, 896, 4864},   {16, 896, 896},   {128, 896, 896}, {128, 896, 4864},
+    {128, 4864, 896}, {512, 896, 4864}, {128, 64, 128},  {64, 64, 64}};
+
+void BM_Kernel(benchmark::State& state, forge::cpu::MatmulKernel kernel,
+               int threads, Dim m, Dim k, Dim n) {
+  Tensor a = make_tensor({m, k}, kSeedMatmulA);
+  Tensor b = make_tensor({k, n}, kSeedMatmulB);
+  Tensor out = empty_f32({m, n});
+  for (auto _ : state) {
+    forge::cpu::matmul_run(kernel, static_cast<const float*>(a.data()),
+                           static_cast<const float*>(b.data()),
+                           static_cast<float*>(out.data()), m, k, n, threads);
+    benchmark::DoNotOptimize(out.data());
+  }
+  state.SetItemsProcessed(state.iterations() * m * k * n);
+}
+
+#if defined(FORGE_BENCH_ACCELERATE)
+// For comparison only: the library does not use Accelerate.
+void BM_Accelerate(benchmark::State& state, Dim m, Dim k, Dim n) {
+  Tensor a = make_tensor({m, k}, kSeedMatmulA);
+  Tensor b = make_tensor({k, n}, kSeedMatmulB);
+  Tensor out = empty_f32({m, n});
+  for (auto _ : state) {
+    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, static_cast<int>(m),
+                static_cast<int>(n), static_cast<int>(k), 1.0f,
+                static_cast<const float*>(a.data()), static_cast<int>(k),
+                static_cast<const float*>(b.data()), static_cast<int>(n), 0.0f,
+                static_cast<float*>(out.data()), static_cast<int>(n));
+    benchmark::DoNotOptimize(out.data());
+  }
+  state.SetItemsProcessed(state.iterations() * m * k * n);
+}
+#endif
+
+void register_kernel_benchmarks() {
+  for (const auto& s : kKernelShapes) {
+    const Dim m = s[0], k = s[1], n = s[2];
+    const std::string shape = "/" + std::to_string(m) + "/" +
+                              std::to_string(k) + "/" + std::to_string(n);
+    for (const forge::cpu::MatmulKernel& kernel :
+         forge::cpu::matmul_kernels()) {
+      for (const int threads : {1, 4}) {
+        if (threads > 1 && !kernel.threadable) continue;
+        const std::string name = std::string("BM_Kernel/") + kernel.name +
+                                 "/t" + std::to_string(threads) + shape;
+        benchmark::RegisterBenchmark(name.c_str(), BM_Kernel, kernel, threads,
+                                     m, k, n)
+            ->UseRealTime();
+      }
+    }
+#if defined(FORGE_BENCH_ACCELERATE)
+    benchmark::RegisterBenchmark(("BM_Accelerate" + shape).c_str(),
+                                 BM_Accelerate, m, k, n)
+        ->UseRealTime();
+#endif
+  }
+}
+
 // ---- allocation (Tensor::empty + drop, default CPU allocator) --------------
 
 void BM_TensorAllocFree(benchmark::State& state) {
@@ -446,7 +515,8 @@ void print_header() {
       "    Attention      [14 | 2, S, 64], S=1,16,128,512\n"
       "    Block          S x 896, biases on q/k/v, S=1,16,128,512; "
       "member i seed=0x%llX+i\n"
-      "    MatmulShape    M x K x N at the block's shapes, S=1,16,128,512\n\n",
+      "    MatmulShape    M x K x N at the block's shapes, S=1,16,128,512\n"
+      "    Kernel         each matmul kernel alone, 1 and 4 threads\n\n",
       static_cast<unsigned long long>(kSeedA),
       static_cast<unsigned long long>(kSeedB),
       static_cast<unsigned long long>(kSeedX),
@@ -462,6 +532,8 @@ int main(int argc, char** argv) {
   benchmark::Initialize(&argc, argv);
   if (benchmark::ReportUnrecognizedArguments(argc, argv)) return 1;
   print_header();
+  std::printf("  matmul_threads: %d\n", forge::ops::num_threads());
+  register_kernel_benchmarks();
   benchmark::RunSpecifiedBenchmarks();
   benchmark::Shutdown();
   return 0;

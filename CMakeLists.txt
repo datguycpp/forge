@@ -206,6 +206,14 @@ if(FORGE_BUILD_BENCHMARKS)
 
   add_executable(forge_bench lab/ops_bench.cpp)
   target_link_libraries(forge_bench PRIVATE forge::models benchmark::benchmark)
+  target_include_directories(forge_bench PRIVATE core/src)
+  # Comparison cases only; the library never links Accelerate (ADR 0009).
+  option(FORGE_BENCH_ACCELERATE "Add Accelerate cases to forge_bench" OFF)
+  if(FORGE_BENCH_ACCELERATE AND APPLE)
+    target_compile_definitions(forge_bench PRIVATE FORGE_BENCH_ACCELERATE
+                                                   ACCELERATE_NEW_LAPACK)
+    target_link_libraries(forge_bench PRIVATE "-framework Accelerate")
+  endif()
   target_compile_definitions(
     forge_bench PRIVATE
     FORGE_GIT_SHA="${FORGE_GIT_SHA}"

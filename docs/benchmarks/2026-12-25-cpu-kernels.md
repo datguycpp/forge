@@ -230,6 +230,6 @@ Chosen from a scratch timer (single runs, not the protocol above).
 
 ## Not measured
 
-- x86-64 speed: only run under Rosetta here, which says nothing about real
-  hardware. The x86 blocking constants are unverified.
+- x86-64 speed: only run under Rosetta here (the AVX2 kernel only with
+  `ROSETTA_ADVERTISE_AVX=1`), which says nothing about real hardware. The x86 blocking constants are unverified.
 - Linux and GCC, and any machine with a different SME vector length.

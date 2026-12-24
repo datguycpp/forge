@@ -47,7 +47,9 @@ from it. No kernel skips a zero multiplicand (0 × Inf is NaN).
   with `-m` flags, so no AVX copy of a shared inline function can reach a
   baseline CPU.
 - `FORGE_ENABLE_SME2=OFF` leaves SME2 out, as does a compiler that cannot build
-  it.
+  it. **SME2 is Clang only for now:** the CMake check and the kernel use Clang's
+  `target("sme2")`, GCC spells it `target("+sme2")`, so a GCC arm64 build gets
+  NEON. CMake prints whether SME2 is built.
 - On an SME2 machine, `ops::matmul` uses NEON for products narrower than one
   SME2 column tile or with `M*K*N < 4096`.
 - SME2 reads the streaming vector length at run time and assumes no value.
@@ -137,8 +139,9 @@ A deliberately dropped k step at a block edge made five tests fail. The CI
 - **CI may not run SME2.** GitHub's documentation lists the `macos-latest`
   runner as an M1, which has no SME. The SME2 path is verified on a developer
   M4 only.
-- The x86-64 kernels were run under Rosetta only. Their speed and blocking
-  constants are unverified on real hardware.
+- The x86-64 kernels were run under Rosetta only. Rosetta reports AVX2 and FMA
+  only with `ROSETTA_ADVERTISE_AVX=1` set, so the AVX2 kernel is tested only in
+  such a run. Speed and blocking constants are unverified on real hardware.
 - The GCC and Linux build of these files was not run locally.
 - Only one SME vector length (512 bits) was run.
 - A single wide row is memory-bound, and threaded NEON beat SME2 on it in an

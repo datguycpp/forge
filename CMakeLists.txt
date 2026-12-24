@@ -59,7 +59,9 @@ endif()
 # SME2 (arm64): built when the compiler can compile and link it, selected at
 # run time by feature detection. OFF builds the arm64 library without it.
 option(FORGE_ENABLE_SME2 "Build the SME2 matmul kernel if the compiler can" ON)
-if(FORGE_ENABLE_SME2)
+if(NOT FORGE_ENABLE_SME2)
+  unset(FORGE_COMPILER_HAS_SME2 CACHE)
+else()
   include(CheckCXXSourceCompiles)
   check_cxx_source_compiles("
     #if defined(__aarch64__)
@@ -85,6 +87,12 @@ if(FORGE_ENABLE_SME2)
   if(FORGE_COMPILER_HAS_SME2)
     target_compile_definitions(forge_core PRIVATE FORGE_HAVE_SME2)
   endif()
+endif()
+# The check spells the target the Clang way, so GCC builds without SME2.
+if(FORGE_COMPILER_HAS_SME2)
+  message(STATUS "FORGE SME2 matmul kernel: built")
+else()
+  message(STATUS "FORGE SME2 matmul kernel: not built")
 endif()
 add_library(forge::core ALIAS forge_core)
 

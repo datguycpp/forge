@@ -24,7 +24,7 @@ inline Vec vdup(float x) noexcept { return x; }
 inline Vec vmadd(Vec acc, Vec b, Vec x) noexcept { return acc + b * x; }
 inline float smadd(float acc, float b, float x) noexcept { return acc + b * x; }
 
-#include "matmul_tile.inl"
+#include "matmul_tile.hpp"
 #undef FORGE_TARGET
 
 }  // namespace portable

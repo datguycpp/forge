@@ -123,12 +123,14 @@ void parallel_chunks(int threads, int chunks, ChunkFn fn, void* ctx) noexcept {
 
 int default_thread_count() noexcept {
   int count = 0;
+  bool logical = true;  // false once `count` is known to be physical cores
 #if defined(__APPLE__)
   std::size_t size = sizeof count;
   if (sysctlbyname("hw.perflevel0.physicalcpu", &count, &size, nullptr, 0) !=
       0) {
     count = 0;
   }
+  logical = count <= 0;
 #elif defined(__linux__)
   cpu_set_t set;
   if (sched_getaffinity(0, sizeof set, &set) == 0) count = CPU_COUNT(&set);
@@ -139,7 +141,9 @@ int default_thread_count() noexcept {
 #if defined(__x86_64__)
   // Logical CPUs are usually two per core, and two threads on one core share
   // its multiply-add units.
-  count /= 2;
+  if (logical) count /= 2;
+#else
+  static_cast<void>(logical);
 #endif
   if (count < 1) return 1;
   return count < 8 ? count : 8;

@@ -33,7 +33,7 @@ inline Vec vmadd(Vec acc, Vec b, Vec x) noexcept {
 }
 inline float smadd(float acc, float b, float x) noexcept { return acc + b * x; }
 
-#include "matmul_tile.inl"
+#include "matmul_tile.hpp"
 #undef FORGE_TARGET
 
 }  // namespace sse2
@@ -64,7 +64,7 @@ FORGE_TARGET inline float smadd(float acc, float b, float x) noexcept {
   return __builtin_fmaf(b, x, acc);
 }
 
-#include "matmul_tile.inl"
+#include "matmul_tile.hpp"
 #undef FORGE_TARGET
 
 }  // namespace avx2

@@ -33,7 +33,7 @@ inline float smadd(float acc, float b, float x) noexcept {
   return std::fma(b, x, acc);
 }
 
-#include "matmul_tile.inl"
+#include "matmul_tile.hpp"
 #undef FORGE_TARGET
 
 }  // namespace neon

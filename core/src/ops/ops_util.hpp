@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <forge/dtype.hpp>
 #include <forge/tensor.hpp>
 #include <span>
@@ -73,6 +74,21 @@ inline void require_out_disjoint(const Tensor& out, const Tensor* const* inputs,
                                   ": out overlaps an input's byte range");
     }
   }
+}
+
+// Byte-range overlap of two contiguous F32 tensors (both validated contiguous
+// by the caller). Empty tensors (zero bytes) never overlap anything, so an
+// empty tensor may share a data pointer with a live one without tripping the
+// check. Used for rope's scratch members (ops.hpp rope section).
+inline bool byte_ranges_overlap(const Tensor& a, const Tensor& b) {
+  const std::size_t la =
+      static_cast<std::size_t>(a.numel()) * dtype_size(a.dtype());
+  const std::size_t lb =
+      static_cast<std::size_t>(b.numel()) * dtype_size(b.dtype());
+  if (la == 0 || lb == 0) return false;
+  const auto a0 = reinterpret_cast<std::uintptr_t>(a.data());
+  const auto b0 = reinterpret_cast<std::uintptr_t>(b.data());
+  return a0 < b0 + lb && b0 < a0 + la;
 }
 
 }  // namespace forge::ops_internal

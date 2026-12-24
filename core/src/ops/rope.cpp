@@ -82,6 +82,26 @@ void rope(const Tensor& x, const Tensor& cos, const Tensor& sin,
     }
   }
 
+  // Scratch disjointness (ops.hpp rope section): each member is written
+  // before out, so it must not alias x, cos, sin or out, nor another member.
+  // Checked here, before any write; empty tensors never overlap.
+  const Tensor* others[] = {&x, &cos, &sin, &out};
+  const char* other_names[] = {"x", "cos", "sin", "out"};
+  for (int i = 0; i < 5; ++i) {
+    for (int j = 0; j < 4; ++j) {
+      if (ops_internal::byte_ranges_overlap(*members[i], *others[j])) {
+        throw std::invalid_argument(std::string(op) + ": scratch." + names[i] +
+                                    " overlaps " + other_names[j]);
+      }
+    }
+    for (int j = i + 1; j < 5; ++j) {
+      if (ops_internal::byte_ranges_overlap(*members[i], *members[j])) {
+        throw std::invalid_argument(std::string(op) + ": scratch." + names[i] +
+                                    " overlaps scratch." + names[j]);
+      }
+    }
+  }
+
   // Copies (zero arithmetic).
   copy_half(x, false, scratch.x1c);
   copy_half(x, true, scratch.x2c);

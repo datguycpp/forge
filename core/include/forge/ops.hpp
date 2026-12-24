@@ -111,7 +111,13 @@ void embed(const Tensor& ids, const Tensor& table, Tensor& out);
 // (no FMA across op calls). The d must be even (half-split requires it).
 //
 // RopeScratch is dumb data, caller-allocated (five [S, d/2] members); the
-// helper validates shapes before any write. §4 note: the pinned three-input
+// helper validates shapes before any write. Scratch disjointness rule
+// (F-13 fix, ADR 0002 §6 extended): every scratch member must be
+// byte-disjoint from x, cos, sin and out, and pairwise disjoint from every
+// other scratch member (partial overlap counts). Violations throw
+// std::invalid_argument naming the member ("rope: scratch.<name> overlaps
+// <tensor>") before any write, so out and inputs stay untouched. Empty
+// tensors (zero bytes, e.g. S = 0) never count as overlap. §4 note: the pinned three-input
 // signature gains this explicit scratch parameter because the composed
 // copy-path form needs named buffers — hiding them would violate ADR 0002
 // §6; flagged for the docs pass rather than resolved silently.

@@ -25,13 +25,23 @@ tests against F64 references, running in CI, plus the I-4 benchmark baseline
 **Exit criteria:** ~~A reliable tensor computation library with numerical tests
 against trusted references, running in CI.~~ Met.
 
-## Phase 2: Transformer implementation — PLANNED
+## Phase 2: Transformer implementation — IN PROGRESS
 
 Embeddings, RMSNorm, RoPE, attention, SwiGLU, transformer blocks. Validated
 forward pass with intermediate outputs checked against reference.
 
+- [x] Embeddings (F-9)
+- [x] RoPE (F-10, ADR 0005)
+- [x] Attention (F-11, ADR 0006)
+- [x] SwiGLU (F-12)
+- [x] Transformer block with grouped-query attention and q/k/v biases, every
+  stage checked against F64 references over two layers (F-13, ADR 0008)
+- [ ] RMSNorm reuse audit (F-14)
+- [ ] Assembled decoder: embedding, a stack of blocks, final norm and logits,
+  with validated intermediate outputs
+
 **Exit criteria:** A working decoder-only transformer with validated
-intermediate outputs.
+intermediate outputs. Not met yet: the last two items are open.
 
 ## Phase 3: Pretrained model support — PLANNED
 
@@ -51,6 +61,10 @@ handling, chat templates, local CLI.
 ## Phase 5: Runtime optimization — PLANNED
 
 KV caching, prefill/decode separation, memory optimization, reusable buffers.
+
+Runtime language: Rust for now (ADR 0007). A later move to Blood is planned and
+is decided at the start of this phase; see "Runtime language" in
+[TASKS.md](TASKS.md).
 
 **Exit criteria:** Correct cached inference with measured improvements.
 

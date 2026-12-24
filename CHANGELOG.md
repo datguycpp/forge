@@ -4,6 +4,31 @@ All meaningful changes to FORGE are documented here. Format based on
 [Keep a Changelog](https://keepachangelog.com/); version 0.x until the first
 inference-capable release.
 
+## [Unreleased]
+
+### Added
+- Ops: `scale` (F-11), `swiglu` (F-12), `embed` (F-9) and `rope` (F-10, ADR
+  0005).
+- Models layer: `models::attention` (F-11, ADR 0006) and `models::block`
+  (F-13), with grouped-query K/V heads and optional q/k/v biases (ADR 0008).
+- Vector cases for the new ops, the attention pipeline and the two-layer block.
+- C interface `forge_ffi.h` and a Rust crate over it (R-2, R-5, ADR 0007),
+  against a stub backend.
+- CI: Rust tests, clippy and rustfmt on Linux, Rust tests on macOS, the C
+  interface under ASan/UBSan, and an automatic re-run when no macOS runner is
+  available (I-6).
+
+### Fixed
+- R-5: the Rust crate links on macOS. `build.rs` now picks the C++ runtime from
+  the target platform instead of always using `stdc++`.
+- R-2: `forge_loan_take` now checks strided views against the buffer size. It
+  used to accept strides that reach past the end of the buffer.
+- R-2: no exception can cross the C interface, and a failed `forge_loan_take`
+  leaves the previous loan usable.
+- F-10: `rope` rejects scratch buffers that overlap its inputs, its output or
+  each other. An overlap used to overwrite the input silently.
+- F-7: the test vector reader returns aligned data.
+
 ## [0.1.0] — 2026-12-22
 
 ### Added

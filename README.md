@@ -7,15 +7,25 @@ computation and transformer execution engine — no third-party inference engine
 
 ## Status
 
-Phase 1 complete (2026-12-22). The repository contains a working tensor
-computation core (`core/`: tensor/shape/stride/dtype, injectable allocator,
-seven M1 ops — add, mul, sigmoid, silu, matmul, softmax, rmsnorm — all with
-contract tests), the ADR 0003 numerical validation harness (hermetic vector
-files, criterion, drift sentinel, 25-case vector batch), an M1 performance
-baseline (`lab/`, `docs/benchmarks/`), and CI on ubuntu/macos/sanitizers/format
-(100 tests green). Next: Phase 2 — the transformer implementation. See
-[ROADMAP.md](ROADMAP.md) for milestones and [TASKS.md](TASKS.md) for the
-current task board.
+Phase 1 is complete (2026-12-22). Phase 2, the transformer implementation, is in
+progress. FORGE cannot load or run a pretrained model yet.
+
+What works today:
+
+- **`core/`**: tensors, shapes, strides, an injectable allocator, and the ops
+  add, mul, scale, sigmoid, silu, swiglu, matmul, softmax, rmsnorm, embed and
+  rope.
+- **`models/`**: attention and a pre-norm transformer block, with grouped-query
+  attention and optional q/k/v biases, the attention layout Qwen2.5 uses.
+- **`ffi/`**: a C interface and a Rust crate that uses it. This is a proof of
+  the boundary against a stub backend, not a runtime.
+- **Validation**: every op and every stage of the block is compared with F64
+  references (ADR 0003).
+- **CI**: Linux and macOS builds, sanitizers, Rust tests and format checks.
+
+Still missing from Phase 2: the assembled decoder (embedding, a stack of
+blocks, final norm, logits) and its validation. See [ROADMAP.md](ROADMAP.md) for
+milestones and [TASKS.md](TASKS.md) for the current task board.
 
 ## Repository layout (target)
 

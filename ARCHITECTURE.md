@@ -55,8 +55,25 @@ through backend interfaces, never called directly by model logic.
   `CpuAllocator` over aligned operator new at 64-byte alignment. Implemented.
 - `Backend`/`KernelRegistry`: not built — M1 ops call CPU kernels directly;
   ADR 0004 defines dispatch when a second backend exists.
-- `ModelDefinition`: out of scope for Phase 1; lands with the model work
-  (Phase 2/3).
+- `ModelDefinition`: not built; lands with model loading (Phase 3).
+
+### Models layer (`models/`, ADRs 0006 and 0008)
+
+- `models::attention`: scaled dot-product attention over head-major
+  `[H, S, d]` inputs, composed from core ops. K and V may have fewer heads than
+  Q (grouped-query).
+- `models::block`: one pre-norm transformer layer. Weights are read-only views
+  with optional q/k/v biases.
+- The caller owns every buffer (`AttentionScratch`, `BlockScratch`, `out`), and
+  all checks run before the first write.
+
+### C interface and Rust crate (`ffi/`, ADR 0007)
+
+- `ffi/include/forge_ffi.h`: a small C interface with opaque handles, status
+  codes and per-step loans. No C++ exception or type crosses it.
+- `ffi/rust/forge-ffi`: Rust wrappers that free their handles on drop.
+- The backend behind it is still a stub. The runtime that will use it is
+  Phase 5 work.
 
 ## 4. Numerical validation strategy
 
@@ -77,5 +94,14 @@ through backend interfaces, never called directly by model logic.
   criterion revision 1 (accepted; implemented in `tests/` + `tools/`)
 - ADR 0004 — Backend dispatch design (planned; deferred until a second
   backend exists)
+- ADR 0005 — RoPE layout, boundary and table contract (accepted; implemented as
+  `ops::rope`)
+- ADR 0006 — Attention composition (accepted; implemented in `models/`)
+- ADR 0007 — Rust integration and the C interface (its header still says
+  "proposed"; the C interface, Rust crate and CI parts are implemented in
+  `ffi/`, the runtime is not)
+- ADR 0008 — Block interface for grouped-query attention and q/k/v biases
+  (accepted; implemented in `models/`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
-  (PyTorch/ggml comparison); benchmarks under `docs/benchmarks/`.
+  (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`
+  (language splits in other engines); benchmarks under `docs/benchmarks/`.

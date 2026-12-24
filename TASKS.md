@@ -44,7 +44,7 @@ through the ADR 0003 harness).
 
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
-| P-1 | ADR 0005 — M2 pre-kernel pin: RoPE pairing (half-split), boundary (rotation-only), application (composed-first), table contract (F64-then-cast, ≤1-ulp drift check) | forge/bob (draft), walter/tessa/hugo (author gates) | in-progress | — |
+| P-1 | ADR 0005 — M2 pre-kernel pin: RoPE pairing (half-split), boundary (rotation-only), application (composed-first), table contract (F64-then-cast, ≤1-ulp drift check) | forge/bob (draft), walter/tessa/hugo (author gates) | done | — |
 | P-2 | Dispatch research note (direct calls vs runtime interface vs compile-time; feeds ADR 0004; parallel, non-blocking) | forge/walter | open | — |
 
 ### Op families (P-1 gates numerical work; embeddings/attention shapes are independent of P-1)
@@ -55,7 +55,7 @@ through the ADR 0003 harness).
 | F-10 | RoPE (rotation-only, composed) + measured-floor row derivation + mirror-order note in ops.hpp | forge/hugo | done | P-1, F-9 |
 | F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | done | F-9 |
 | F-12 | SwiGLU (gate * silu(x2) projected matmuls) | forge/greg | done | F-9 |
-| F-13 | Transformer block: grouped-query K/V (kv_heads) and optional q/k/v biases (ADR 0008); `block_pipeline` vectors (2 cases, 2 layers each, per-checkpoint F64) run through `models::block()` by forge_models_tests; PR open, not merged | forge/greg + forge/hugo | review | F-10, F-11, F-12 |
+| F-13 | Transformer block: grouped-query K/V (kv_heads) and optional q/k/v biases (ADR 0008); `block_pipeline` vectors (2 cases, 2 layers each, per-checkpoint F64) run through `models::block()` by forge_models_tests | forge/greg + forge/hugo | done | F-10, F-11, F-12 |
 | F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the M1 kernel (interface confirm, expected no-op) | forge/hugo | open | F-11 |
 | F-15 | Fast CPU matmul (SME2, NEON, AVX2, SSE2, portable) with a thread pool, bit-exact to `matmul_naive`; benchmarks and ADR 0009 | forge | review | F-13 |
 
@@ -81,6 +81,17 @@ through the ADR 0003 harness).
 - **CPU optimization brought forward** from Phases 5–6 at the user's request
   on 2026-12-25 (F-15, ADR 0009). The naive matmul stays as the public
   reference, `ops::matmul_naive`.
+- **Runtime language** (user decision, 2026-12-25): Rust stays the runtime and
+  server language for now, as ADR 0007 says. The user plans to move that side to
+  [Blood](https://github.com/anomalyco/blood) later.
+  - *When:* revisit at the start of Phase 5, before any real runtime code is
+    written.
+  - *Why not now* (checked 2026-12-25): Blood is early pre-alpha (latest release
+    0.0.22), promises no backward compatibility before 1.0, and its security
+    policy says the ownership checker "still accepts some unsafe programs".
+  - *What switching takes:* a new ADR that amends ADR 0007.
+  - *Until then:* keep the C interface in `forge_ffi.h` language-neutral, so a
+    change of caller does not touch the C++ side.
 
 ## Completed
 
@@ -102,3 +113,5 @@ through the ADR 0003 harness).
 - [x] F-12 — SwiGLU: `ops::swiglu` single-pass op, own declared row (`swiglu`, 1e-6/1e-5, floor 1.02e-07 benign, 3.74e-08 regime-edge), 4 vector cases, 12 tests (forge/greg implementing tessa's pin; conformance tessa, review bob)
 - [x] F-9 — Embeddings: `ops::embed` gather (ids as F32 exact integers), `embed` row in the exact family (floor 0), 3 vector cases incl. `embed_empty`, out-contract tests (forge/hugo; review bob, rebased onto main by greg)
 - [x] F-10 — RoPE: `ops::rope(x, cos, sin, RopeScratch, out)` composed rotation (bit-identical chain), `rope` row (floor 3.504e-08 / 7.533e-08 position-flat), ≤1-ulp table-drift check in the runner, 2 vector cases, 9 tests; witness rebuilt from ops after the GNU 15 FMA-contraction CI red (forge/hugo; review bob, conformance tessa)
+- [x] P-1 — ADR 0005, RoPE pre-kernel pin: accepted, and implemented by F-10 (forge/bob; author gates walter/tessa/hugo)
+- [x] F-13 — Transformer block: `models::block` with grouped-query K/V and optional q/k/v biases (ADR 0008), two 2-layer `block_pipeline` vector cases, rope scratch-overlap check (forge/greg + forge/hugo)

@@ -29,8 +29,8 @@
 // heads over KV = kv_heads K/V heads (ADR 0008 §2); the ungrouped overloads
 // have KV = H.
 //   norm1    = rmsnorm(x_in, eps)                       [S, d_model]
-//   q,k,v    = scatter_headmajor(norm1 @ wq/wk/wv [+ bq/bk/bv])  [H|KV, S, d_head]
-//              (the optional bias is one F32 row add after the matmul; ADR 0008 §3)
+//   q,k,v    = scatter_headmajor(norm1 @ wq/wk/wv)      [H|KV, S, d_head]
+//              (+ bq/bk/bv: one F32 row add after each matmul, ADR 0008 §3)
 //   q_rope   = rope(q per head, cos, sin)                [H, S, d_head]
 //   k_rope   = rope(k per KV head, cos, sin)
 //   attn_out = attention(q_rope, k_rope, v, mask)        [H, S, d_head]

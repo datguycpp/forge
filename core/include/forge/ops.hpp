@@ -117,10 +117,10 @@ void embed(const Tensor& ids, const Tensor& table, Tensor& out);
 // other scratch member (partial overlap counts). Violations throw
 // std::invalid_argument naming the member ("rope: scratch.<name> overlaps
 // <tensor>") before any write, so out and inputs stay untouched. Empty
-// tensors (zero bytes, e.g. S = 0) never count as overlap. §4 note: the pinned three-input
-// signature gains this explicit scratch parameter because the composed
-// copy-path form needs named buffers — hiding them would violate ADR 0002
-// §6; flagged for the docs pass rather than resolved silently.
+// tensors (zero bytes, e.g. S = 0) never count as overlap. §4 note: the pinned
+// three-input signature gains this explicit scratch parameter because the
+// composed copy-path form needs named buffers — hiding them would violate ADR
+// 0002 §6; flagged for the docs pass rather than resolved silently.
 
 struct RopeScratch {
   Tensor x1c;  // [S, d/2]  contiguous copy of x's first half

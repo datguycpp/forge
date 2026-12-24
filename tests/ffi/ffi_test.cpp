@@ -321,7 +321,9 @@ TEST_F(FfiLoanTest, StridedSpanOverflowIsRejected) {
 }
 
 TEST_F(FfiLoanTest, ZeroSizeViewFitsAnyByteLen) {
-  // A zero-size dimension addresses no elements, so it fits even byte_len 0.
+  // The element count does not overflow and a dimension is zero, so the view
+  // addresses no elements and byte_len 0 is enough (see
+  // ZeroSizeDimensionFollowsDimensionOrderForOverflow for the overflow case).
   float data[1] = {};
   int64_t shape[2] = {0, 5};
   int64_t strides[2] = {5, 1};
@@ -359,10 +361,13 @@ TEST_F(FfiLoanTest, ZeroSizeDimensionFollowsDimensionOrderForOverflow) {
   EXPECT_EQ(forge_loan_consume(loan), FORGE_OK);
 }
 
-TEST_F(FfiLoanTest, ByteLenAboveInt64MaxIsTreatedAsUnsigned) {
-  // byte_len = 2^63 + 3 is above INT64_MAX. Read as unsigned it holds
-  // floor((2^63+3)/4) = 2^61 elements; a signed reading would be negative and
-  // reject everything. data is a stand-in pointer: the stub never reads it.
+// Guard, not a regression test: the original code already divided byte_len
+// before converting it, so this passes on the original too. It pins the
+// unsigned comparison the new check depends on. A signed conversion of byte_len
+// before the division would make 2^63+3 negative. data is a stand-in pointer;
+// the stub never reads it.
+TEST_F(FfiLoanTest, GuardByteLenAboveInt64MaxStaysUnsigned) {
+  // byte_len = 2^63 + 3 holds floor((2^63+3)/4) = 2^61 elements.
   const uint64_t kByteLen = (uint64_t{1} << 63) + 3;
   float data[1] = {};
   int64_t strides[1] = {1};

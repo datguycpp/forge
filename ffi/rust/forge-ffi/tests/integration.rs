@@ -283,10 +283,11 @@ fn zero_size_view_fits_any_byte_len() {
     loan.consume().expect("zero-size view must be accepted");
 }
 
+// Guard, not a regression test: the original C++ already divided byte_len before
+// converting it, so this passes there too. It pins the unsigned comparison.
 #[test]
-fn byte_len_above_int64_max_is_read_as_unsigned() {
-    // byte_len = 2^63 + 3 holds floor((2^63 + 3) / 4) = 2^61 elements. A signed
-    // reading would be negative and reject every view.
+fn guard_byte_len_above_int64_max_stays_unsigned() {
+    // byte_len = 2^63 + 3 holds floor((2^63 + 3) / 4) = 2^61 elements.
     const BYTE_LEN: u64 = (1u64 << 63) + 3;
     let model = Model::open();
     let session = Session::create(&model);

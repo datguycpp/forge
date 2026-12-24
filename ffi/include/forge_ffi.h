@@ -13,7 +13,7 @@
 //     never dereferences it.
 //   * Per-step loans (ADR 0007 §7b): at most one outstanding data loan per
 //     session; taking a new loan invalidates the previous one; consuming a
-//     stale loan returns FORGE_STALE_LOAN, never UB.
+//     stale loan returns FORGE_STALE_LOAN while its session is alive.
 //
 // This is the R-2 *proof* surface: it exercises the machinery (handles,
 // error translation, view validation, loan generations) against a stub
@@ -92,10 +92,13 @@ forge_status forge_session_free(forge_session_t* session);
 forge_status forge_loan_take(forge_session_t* session, const forge_view_t* view,
                              forge_loan_t** out);
 // Consumes a loan. The first consume returns FORGE_OK and marks the loan
-// consumed. A stale loan (already consumed, or invalidated by a newer
-// loan/step) returns FORGE_STALE_LOAN and names the session generation in
-// last_error. consume does not free the loan record: records live until the
-// session is freed, so passing a stale handle is always safe.
+// consumed. Any later consume returns FORGE_STALE_LOAN. For an already
+// consumed loan, last_error names that loan's generation. For a loan
+// invalidated by a newer loan or step, it names the loan's generation and the
+// session's current one. consume never frees the loan record: records live
+// until the session is freed, so a stale handle is safe to pass while its
+// session is alive. Using a handle after its session is freed is a
+// use-after-free; the caller must not do it.
 forge_status forge_loan_consume(forge_loan_t* loan);
 // Advances the step: invalidates the session's outstanding loan (if any).
 forge_status forge_session_step(forge_session_t* session);

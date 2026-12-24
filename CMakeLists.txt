@@ -25,8 +25,58 @@ add_library(forge_core STATIC
   core/src/ops/rope.cpp
   core/src/ops/softmax_rmsnorm.cpp
   core/src/ops/matmul.cpp
+  core/src/cpu/matmul_dispatch.cpp
+  core/src/cpu/matmul_neon.cpp
+  core/src/cpu/matmul_portable.cpp
+  core/src/cpu/matmul_sme2.cpp
+  core/src/cpu/matmul_x86.cpp
+  core/src/cpu/thread_pool.cpp
 )
 target_include_directories(forge_core PUBLIC core/include)
+find_package(Threads REQUIRED)
+target_link_libraries(forge_core PUBLIC Threads::Threads)
+
+# matmul's two roundings are both spelled out in the source (fma, or multiply
+# then add); the compiler must not turn one into the other (ADR 0009).
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(
+    core/src/ops/matmul.cpp
+    core/src/cpu/matmul_neon.cpp
+    core/src/cpu/matmul_portable.cpp
+    core/src/cpu/matmul_x86.cpp
+    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
+# SME2 (arm64): built when the compiler can compile and link it, selected at
+# run time by feature detection. OFF builds the arm64 library without it.
+option(FORGE_ENABLE_SME2 "Build the SME2 matmul kernel if the compiler can" ON)
+if(FORGE_ENABLE_SME2)
+  include(CheckCXXSourceCompiles)
+  check_cxx_source_compiles("
+    #if defined(__aarch64__)
+    #include <arm_sme.h>
+    __attribute__((target(\"sme2\"))) __arm_locally_streaming
+    void probe(const float* p, float* q) __arm_inout(\"za\") {
+      const svcount_t pn = svwhilelt_c32(int64_t{0}, int64_t{16}, 4);
+      svzero_za();
+      svld1_hor_za32(0, 0, svptrue_b32(), p);
+      svmopa_za32_f32_m(0, svptrue_b32(), svptrue_b32(), svld1_f32(svptrue_b32(), p),
+                        svld1_f32(svptrue_b32(), p));
+      svmla_single_za32_f32_vg1x4(0, svld1_f32_x4(pn, p), svdup_n_f32(1.0f));
+      svst1_f32_x4(pn, q, svread_za32_f32_vg1x4(0));
+    }
+    int main() {
+      float a[256] = {};
+      if (a[0] != 0) reinterpret_cast<void (*)(const float*, float*)>(&probe)(a, a);
+    }
+    #else
+    int main() {}
+    #endif
+    " FORGE_COMPILER_HAS_SME2)
+  if(FORGE_COMPILER_HAS_SME2)
+    target_compile_definitions(forge_core PRIVATE FORGE_HAVE_SME2)
+  endif()
+endif()
 add_library(forge::core ALIAS forge_core)
 
 # --- Models layer (F-11, ADR 0006 §1.6) --------------------------------------
@@ -74,6 +124,7 @@ if(FORGE_BUILD_TESTS)
     tests/core/ops_scale_test.cpp
     tests/core/ops_swiglu_test.cpp
     tests/core/ops_matmul_test.cpp
+    tests/core/ops_matmul_kernels_test.cpp
     tests/core/ops_rope_test.cpp
     tests/core/ops_softmax_rmsnorm_test.cpp
     tests/core/shape_test.cpp
@@ -81,7 +132,8 @@ if(FORGE_BUILD_TESTS)
     tests/core/vector_test.cpp
   )
   target_link_libraries(forge_core_tests PRIVATE forge::core GTest::gtest_main)
-  target_include_directories(forge_core_tests PRIVATE tests)
+  # core/src: the internal kernel list, so tests cover every path (ADR 0009).
+  target_include_directories(forge_core_tests PRIVATE tests core/src)
   target_compile_definitions(forge_core_tests
     PRIVATE FORGE_VECTORS_DIR="${CMAKE_SOURCE_DIR}/tests/vectors")
   gtest_discover_tests(forge_core_tests)
@@ -146,6 +198,11 @@ if(FORGE_BUILD_BENCHMARKS)
     set(FORGE_BUILD_FLAGS "${CMAKE_CXX_FLAGS}")
   endif()
   string(STRIP "${FORGE_BUILD_FLAGS}" FORGE_BUILD_FLAGS)
+
+  # ADR 0003 §2: repeatable matmul row-margin measurement, per kernel.
+  add_executable(forge_matmul_margin lab/matmul_margin.cpp)
+  target_link_libraries(forge_matmul_margin PRIVATE forge::core)
+  target_include_directories(forge_matmul_margin PRIVATE core/src)
 
   add_executable(forge_bench lab/ops_bench.cpp)
   target_link_libraries(forge_bench PRIVATE forge::models benchmark::benchmark)

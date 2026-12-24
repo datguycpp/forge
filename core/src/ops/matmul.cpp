@@ -1,7 +1,11 @@
+#include <atomic>
+#include <cmath>
 #include <forge/ops.hpp>
 #include <stdexcept>
 #include <string>
 
+#include "../cpu/matmul_kernels.hpp"
+#include "../cpu/thread_pool.hpp"
 #include "ops_util.hpp"
 
 namespace forge::ops {
@@ -38,22 +42,51 @@ MatmulPlan plan_matmul(const Tensor& a, const Tensor& b, Tensor& out) {
   return MatmulPlan{pa, pb, po, m, k, n};
 }
 
+// 0 = not set, use the default.
+std::atomic<int> g_threads{0};
+
 }  // namespace
 
 void matmul(const Tensor& a, const Tensor& b, Tensor& out) {
   const MatmulPlan p = plan_matmul(a, b, out);
-  // Naive i-j-k: one ascending-k F32 accumulator per output element. The
-  // summation order is part of the kernel's definition (ops.hpp) and the
-  // order ADR 0003's matmul tolerance row covers — no blocking, no reordering.
+  cpu::matmul_dispatch(p.a, p.b, p.out, p.m, p.k, p.n, num_threads());
+}
+
+void matmul_naive(const Tensor& a, const Tensor& b, Tensor& out,
+                  MatmulRounding rounding) {
+  const MatmulPlan p = plan_matmul(a, b, out);
+  // This file is built with -ffp-contract=off: the arithmetic below is what
+  // the source says on every compiler.
+  const bool fused = rounding == MatmulRounding::Fused;
   for (Dim i = 0; i < p.m; ++i) {
     for (Dim j = 0; j < p.n; ++j) {
       float acc = 0.0f;
       for (Dim kk = 0; kk < p.k; ++kk) {
-        acc += p.a[i * p.k + kk] * p.b[kk * p.n + j];
+        const float x = p.a[i * p.k + kk];
+        const float y = p.b[kk * p.n + j];
+        acc = fused ? std::fma(x, y, acc) : acc + x * y;
       }
       p.out[i * p.n + j] = acc;
     }
   }
+}
+
+MatmulRounding matmul_rounding() noexcept {
+  return cpu::matmul_kernels().back().rounding;
+}
+
+void set_num_threads(int n) {
+  if (n < 0) {
+    throw std::invalid_argument("set_num_threads: n must be >= 0");
+  }
+  g_threads.store(n < cpu::kMaxThreads ? n : cpu::kMaxThreads);
+}
+
+int num_threads() noexcept {
+  const int n = g_threads.load();
+  if (n != 0) return n;
+  static const int fallback = cpu::default_thread_count();
+  return fallback;
 }
 
 }  // namespace forge::ops

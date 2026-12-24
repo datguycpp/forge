@@ -56,15 +56,45 @@ void scale(const Tensor& x, float alpha, Tensor& out);
 // +-0; up=0 -> sign-of-silu(gate) +-0; all-zero -> exact +0.
 void swiglu(const Tensor& gate, const Tensor& up, Tensor& out);
 
-// --- matmul (F-5) -----------------------------------------------------------
-// 2-D only: out[M, N] = a[M, K] @ b[K, N], row-major contiguous F32. Each
-// output element is one ascending-k F32 accumulator (naive i-j-k, no blocking
-// or reordering) — that summation order is the kernel's definition and the
-// order ADR 0003's matmul row covers. K = 0 yields an all-zero out.
-// Non-finite inputs propagate per IEEE (undeclared M1 row; the benign regime
-// bounds the inputs, extreme magnitudes are ADR 0003 §7-scoped).
+// --- matmul (F-5, F-15 / ADR 0009) ------------------------------------------
+// 2-D only: out[M, N] = a[M, K] @ b[K, N], row-major contiguous F32.
+//
+// Definition: each output element is one F32 accumulator that starts at +0 and
+// takes the K terms in ascending order of k; K = 0 yields an all-zero out.
+// One step is either
+//   Fused       acc = fma(a[i,k], b[k,j], acc)          (one rounding)
+//   MulThenAdd  acc = acc + (a[i,k] * b[k,j])           (two roundings)
+// Which one is a property of the machine, fixed for the life of the process
+// and never mixed within a call: matmul_rounding() tells. arm64 and x86-64
+// with AVX2+FMA are Fused; x86-64 without them and other targets are
+// MulThenAdd. Every kernel matches matmul_naive with the same rounding bit for
+// bit, whatever the thread count; the one exception is which NaN is produced
+// (position is the contract, payload and sign are not). That ascending-k sum
+// is the order ADR 0003's matmul row covers. Non-finite inputs propagate per
+// IEEE (undeclared M1 row; the benign regime bounds the inputs, extreme
+// magnitudes are ADR 0003 §7-scoped).
+
+enum class MatmulRounding { Fused, MulThenAdd };
 
 void matmul(const Tensor& a, const Tensor& b, Tensor& out);
+
+// The reference: the definition above as a plain i-j-k loop, single-threaded,
+// same contract as matmul. For tests and benchmarks; it is slow.
+void matmul_naive(const Tensor& a, const Tensor& b, Tensor& out,
+                  MatmulRounding rounding);
+
+// The rounding matmul uses on this machine.
+MatmulRounding matmul_rounding() noexcept;
+
+// Most threads one matmul may use, the calling thread included. A process-wide
+// setting that affects speed only, never results. 1 runs on the calling thread
+// and never creates or touches the pool; 0 restores the default (the
+// performance-core count, at most 8); values above 64 are taken as 64;
+// negative values throw std::invalid_argument. Kernels that do not gain from
+// threads (SME2) ignore it, as do small products. A call made while another
+// thread is using the pool runs on its caller.
+void set_num_threads(int n);
+int num_threads() noexcept;
 
 // --- softmax / rmsnorm (F-6) ------------------------------------------------
 // Reduction over the last dimension. softmax subtracts the row max first

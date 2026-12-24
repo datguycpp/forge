@@ -180,4 +180,101 @@ TEST_F(FfiLoanTest, ErrorReportingItselfDoesNotAllocate) {
   EXPECT_TRUE(message_contains("already consumed"));
 }
 
+// --- view bounds: required_elements(shape, strides) <= byte_len / 4 ---------
+
+TEST_F(FfiLoanTest, StridedViewOutOfBoundsIsRejected) {
+  // Row stride 100 reaches element 101 of a 4-element (16-byte) buffer.
+  float data[4] = {};
+  int64_t shape[2] = {2, 2};
+  int64_t strides[2] = {100, 1};
+  forge_view_t v = view_of(data, shape, strides, 2, 16);
+  ExpectRejected(v, "requires");
+}
+
+TEST_F(FfiLoanTest, StridedViewThatExactlyFitsIsAccepted) {
+  // Last element is at offset 1*3 + 1*1 = 4, so 5 elements (20 bytes) are
+  // needed.
+  float data[5] = {};
+  int64_t shape[2] = {2, 2};
+  int64_t strides[2] = {3, 1};
+  forge_view_t v = view_of(data, shape, strides, 2, 20);
+  forge_loan_t* loan = nullptr;
+  ASSERT_EQ(forge_loan_take(session_, &v, &loan), FORGE_OK)
+      << forge_last_error();
+  EXPECT_EQ(forge_loan_consume(loan), FORGE_OK);
+  // The accepted take superseded the previous loan.
+  EXPECT_EQ(forge_loan_consume(good_), FORGE_STALE_LOAN);
+}
+
+TEST_F(FfiLoanTest, OneElementShortOfFittingIsRejected) {
+  float data[4] = {};  // 16 bytes = 4 elements; the view needs 5
+  int64_t shape[2] = {2, 2};
+  int64_t strides[2] = {3, 1};
+  ExpectRejected(view_of(data, shape, strides, 2, 16));
+}
+
+TEST_F(FfiLoanTest, OneByteShortOfFittingIsRejected) {
+  // 19 bytes holds only floor(19 / 4) = 4 whole elements; the view needs 5.
+  float data[5] = {};
+  int64_t shape[2] = {2, 2};
+  int64_t strides[2] = {3, 1};
+  ExpectRejected(view_of(data, shape, strides, 2, 19));
+}
+
+TEST_F(FfiLoanTest, ElementCountOverflowIsRejected) {
+  // 2^32 * 2^32 elements does not fit in int64: the count itself overflows.
+  float data[1] = {};
+  int64_t shape[2] = {int64_t{1} << 32, int64_t{1} << 32};
+  int64_t strides[2] = {1, 1};
+  ExpectRejected(view_of(data, shape, strides, 2, sizeof(data)));
+}
+
+TEST_F(FfiLoanTest, StridedSpanOverflowIsRejected) {
+  // 2^31 * 2^31 elements fit in int64, but the strided span
+  // 1 + (2^31-1)*2^32 + (2^31-1)*2^32 does not.
+  float data[1] = {};
+  int64_t shape[2] = {int64_t{1} << 31, int64_t{1} << 31};
+  int64_t strides[2] = {int64_t{1} << 32, int64_t{1} << 32};
+  ExpectRejected(view_of(data, shape, strides, 2, sizeof(data)));
+}
+
+TEST_F(FfiLoanTest, ZeroSizeViewFitsAnyByteLen) {
+  // A zero-size dimension addresses no elements, so it fits even byte_len 0.
+  float data[1] = {};
+  int64_t shape[2] = {0, 5};
+  int64_t strides[2] = {5, 1};
+  forge_view_t v = view_of(data, shape, strides, 2, 0);
+  forge_loan_t* loan = nullptr;
+  ASSERT_EQ(forge_loan_take(session_, &v, &loan), FORGE_OK)
+      << forge_last_error();
+  EXPECT_EQ(forge_loan_consume(loan), FORGE_OK);
+}
+
+TEST_F(FfiLoanTest, ZeroSizeViewWithNullDataIsRejected) {
+  // Documented rule (forge_ffi.h): data, shape and strides are always non-null,
+  // even when the view holds no elements.
+  int64_t shape[2] = {0, 5};
+  int64_t strides[2] = {5, 1};
+  ExpectRejected(view_of(nullptr, shape, strides, 2, 0));
+}
+
+TEST_F(FfiLoanTest, ByteLenAboveInt64MaxIsTreatedAsUnsigned) {
+  // byte_len = 2^63 + 3 is above INT64_MAX. Read as unsigned it holds
+  // floor((2^63+3)/4) = 2^61 elements; a signed reading would be negative and
+  // reject everything. data is a stand-in pointer: the stub never reads it.
+  const uint64_t kByteLen = (uint64_t{1} << 63) + 3;
+  float data[1] = {};
+  int64_t strides[1] = {1};
+  int64_t too_big_shape[1] = {(int64_t{1} << 61) + 1};
+  ExpectRejected(view_of(data, too_big_shape, strides, 1, kByteLen));
+
+  // Last: an accepted take supersedes the previous loan, so it is checked last.
+  int64_t fits_shape[1] = {int64_t{1} << 61};
+  forge_view_t fits = view_of(data, fits_shape, strides, 1, kByteLen);
+  forge_loan_t* loan = nullptr;
+  ASSERT_EQ(forge_loan_take(session_, &fits, &loan), FORGE_OK)
+      << forge_last_error();
+  EXPECT_EQ(forge_loan_consume(loan), FORGE_OK);
+}
+
 }  // namespace

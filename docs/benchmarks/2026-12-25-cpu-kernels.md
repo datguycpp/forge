@@ -173,8 +173,7 @@ Readings:
   cost of choosing a kernel is visible.
 - One row times a wide matrix (the decode step's `1 x 896 x 4864`) is bound by
   memory. NEON on 4 threads was faster there than the single-threaded SME2 row
-  path. Dispatch does not use that: it needs its own measurement inside a whole
-  block, where the pool's wake-up time counts.
+  path. Measured inside a whole block it was not (see "Later changes").
 - Accelerate is faster than our SME2 kernel at some shapes (up to about 1.7x at
   `512 x 896 x 4864`, 1.4x at `128 x 896 x 4864`, 1.4x at `64 x 64 x 64`) and
   level at others. It stays benchmark-only: its accumulation order is not
@@ -204,6 +203,84 @@ Matmul still dominates short sequences. Softmax and SwiGLU, both bound by
 The `k^T` copy is 0.9% of `Attention/128` and 0.4% of `Attention/512`. A matmul
 that reads `b` transposed would not be worth another kernel family now.
 
+## Later changes: the decode step, exp ops and reductions
+
+The tables above predate these. The numbers here are interleaved old/new runs
+on the same host, so drift affects both sides alike.
+
+### Decode step: SME2 across threads
+
+Block wall time walking several layers' own weights in turn, seven interleaved
+rounds against single-threaded SME2, medians. What changed is in ADR 0009 §4.
+
+| S | layers | before | after |
+|---|---|---|---|
+| 1 | 1 | 906 us | 720 us |
+| 1 | 8 | 917 us | 745 us |
+| 16 | 8 | 1.35 ms | 979 us |
+| 128 | 4 | 5.78 ms | 4.45 ms |
+| 512 | 2 | 24.2 ms | 21.6 ms |
+
+Tried and not kept: NEON on the pool instead (slower inside the block, though
+faster in isolation), splitting from `k × n ≥ 2^19` (worse and noisier than
+2^21), and workers spinning 50 or 200 us before sleeping.
+
+### Exp ops, softmax and RMSNorm
+
+"Before" is the tree after the decode-step change. Seven interleaved runs of
+`forge_bench` with `--benchmark_min_time=0.3s`, median and range.
+
+| Case | before | after | speedup |
+|---|---|---|---|
+| Sigmoid | 1.12 ms (1.12–1.14) | 485 us (485–485) | 2.3x |
+| Silu | 1.12 ms (1.11–1.12) | 485 us (485–487) | 2.3x |
+| Swiglu/1 | 5.2 us | 2.4 us | 2.1x |
+| Swiglu/128 | 679 us (677–682) | 309 us (309–310) | 2.2x |
+| Softmax | 1.75 ms (1.75–1.75) | 609 us (609–611) | 2.9x |
+| Rmsnorm | 608 us (570–623) | 115 us (115–115) | 5.3x |
+| Attention/1 | 4.7 us (4.6–5.1) | 4.8 us (4.7–5.1) | 0.99x |
+| Attention/16 | 25.7 us (25.6–26.2) | 22.1 us (22.0–22.9) | 1.16x |
+| Attention/128 | 579 us (576–582) | 303 us (301–305) | 1.9x |
+| Attention/512 | 7.61 ms (7.60–7.61) | 3.70 ms (3.68–3.72) | 2.1x |
+| Block/1 | 716 us (715–719) | 709 us (707–716) | 1.01x |
+| Block/16 | 951 us (949–959) | 887 us (884–896) | 1.07x |
+| Block/128 | 4.39 ms (4.38–4.42) | 3.59 ms (3.59–3.61) | 1.22x |
+| Block/512 | 21.5 ms (21.4–21.7) | 15.5 ms (15.5–15.6) | 1.39x |
+
+The block over several layers, decode-step change and these together (against
+the first F-15 matmul kernels, seven interleaved rounds, medians): S=16 1.34 ms
+to 913 us, S=128 5.77 ms to 3.64 ms, S=512 24.2 ms to 15.6 ms. At S=1 single
+rounds ranged from 0.69 to 1.39 ms on both builds in the last runs, too noisy to
+quote again.
+
+Accuracy: ADR 0003 §2 (row errors) and ADR 0009 §9 (exhaustive ulp figures),
+from `forge_op_margin` and `forge_exp_accuracy`.
+
+### The profile after these changes
+
+Timer build as above, one layer. "matmul" includes the pool's time.
+
+| Case | matmul | softmax | swiglu | add | rope | rmsnorm | other |
+|---|---|---|---|---|---|---|---|
+| Block/1 | 95.8% | 0.1% | 0.4% | 0.1% | 1.1% | 0.1% | 2.4% |
+| Block/16 | 89.7% | 0.5% | 4.7% | 0.5% | 1.2% | 0.5% | 2.9% |
+| Block/128 | 80.4% | 4.5% | 8.7% | 1.6% | 1.9% | 0.7% | 2.2% |
+| Block/512 | 71.1% | 13.5% | 8.0% | 3.1% | 1.9% | 0.6% | 1.8% |
+| Attention/128 | 30.2% | 52.4% | - | 9.7% | - | - | 7.7% |
+| Attention/512 | 30.8% | 57.3% | - | 10.1% | - | - | 1.8% |
+
+Left as they are:
+
+- `add`, `mul` and `scale` run at memory bandwidth already (about 120 GB/s on
+  1M elements), so intrinsics would not help.
+- `rope` is under 2% of the block. A single fused loop would be faster, but ADR
+  0005 defines it as composed ops.
+- The `k^T` copy and the head scatter are together under 1% of the block and
+  about 1% of attention, so no blocked copy.
+- Per-call checks: at S=1 everything that is not a timed call is about 2% of the
+  block. A lone `attention` call at S=1 is mostly that overhead, but it takes
+  under 5 us.
+
 ## Crossovers and constants
 
 Chosen from a scratch timer (single runs, not the protocol above).
@@ -219,7 +296,8 @@ Chosen from a scratch timer (single runs, not the protocol above).
 | SSE2 | 4 x 8 tile, k block 256 (not tuned natively) |
 | Portable | 4 x 4 tile, k block 256 |
 | Threading starts | `m*k*n >= 2^21` (non-SME kernels) |
-| Default threads | performance cores, at most 8 |
+| SME2 split across threads | `k*n >= 2^21`, as well as the line above |
+| Default threads | performance cores, or all physical cores on macOS with SME2; at most 8 |
 
 `V` is the streaming vector length in floats (16 on this M4).
 

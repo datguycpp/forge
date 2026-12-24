@@ -216,5 +216,133 @@ TEST(Attention, ThrowLeavesOutUnchanged) {
   }
 }
 
+// --- grouped-query attention (ADR 0008 §2) -----------------------------------
+
+// Head-major [H, S, d] KV tensor with KV heads, filled with a distinct
+// pattern per head so a wrong KV mapping cannot pass by coincidence.
+Tensor make_kv(Dim kv, Dim s, Dim d, int seed) {
+  return make_f32({kv, s, d},
+                  pattern(static_cast<std::size_t>(kv * s * d), seed));
+}
+
+// Composed reference for one query head: the ADR 0006 §1.5 chain on the
+// given KV head's k and v, written into out_h (the same ops, same order).
+void composed_head(const Tensor& q, const Tensor& k, const Tensor& v,
+                   const Tensor& mask, Dim h, Dim kv_h, Dim s, Dim d,
+                   Tensor& out) {
+  const float alpha = 1.0f / std::sqrt(static_cast<float>(d));
+  Tensor q_s = Tensor::empty({s, d}, DType::F32);
+  Tensor k_t = Tensor::empty({d, s}, DType::F32);
+  Tensor scores = Tensor::empty({s, s}, DType::F32);
+  Tensor masked = Tensor::empty({s, s}, DType::F32);
+  const auto* qb = static_cast<const float*>(q.data());
+  const auto* kb = static_cast<const float*>(k.data());
+  const auto* vb = static_cast<const float*>(v.data());
+  const Tensor q_h = Tensor::view(qb + h * s * d, {s, d}, DType::F32, {d, 1});
+  const Tensor k_h =
+      Tensor::view(kb + kv_h * s * d, {s, d}, DType::F32, {d, 1});
+  const Tensor v_h =
+      Tensor::view(vb + kv_h * s * d, {s, d}, DType::F32, {d, 1});
+  Tensor out_h = Tensor::view(static_cast<float*>(out.data()) + h * s * d,
+                              {s, d}, DType::F32, {d, 1});
+  ops::scale(q_h, alpha, q_s);
+  for (Dim r = 0; r < s; ++r) {
+    for (Dim c = 0; c < d; ++c) {
+      static_cast<float*>(k_t.data())[c * s + r] =
+          static_cast<const float*>(k_h.data())[r * d + c];
+    }
+  }
+  ops::matmul(q_s, k_t, scores);
+  ops::add(scores, mask, masked);
+  ops::softmax(masked, scores);
+  ops::matmul(scores, v_h, out_h);
+}
+
+TEST(AttentionGqa, MatchesPerGroupComposedChainExactly) {
+  // H = 4, KV = 2: query heads 0,1 read KV 0; heads 2,3 read KV 1.
+  const Dim H = 4, KV = 2, S = 4, D = 4;
+  Tensor q = make_f32({H, S, D}, pattern(H * S * D, 1));
+  Tensor k = make_kv(KV, S, D, 3);
+  Tensor v = make_kv(KV, S, D, 5);
+  Tensor mask = make_causal_mask(S);
+  models::AttentionScratch scratch = make_scratch(S, D);
+  Tensor out = Tensor::empty({H, S, D}, DType::F32);
+  models::attention(q, k, v, mask, scratch, out);
+
+  Tensor want = Tensor::empty({H, S, D}, DType::F32);
+  for (Dim h = 0; h < H; ++h) {
+    composed_head(q, k, v, mask, h, h / (H / KV), S, D, want);
+  }
+  EXPECT_EQ(std::memcmp(out.data(), want.data(),
+                        static_cast<std::size_t>(H * S * D) * 4),
+            0);
+}
+
+TEST(AttentionGqa, ScratchKtHoldsLastGroupsTranspose) {
+  const Dim H = 6, KV = 2, S = 3, D = 2;
+  Tensor q = make_f32({H, S, D}, pattern(H * S * D, 2));
+  Tensor k = make_kv(KV, S, D, 4);
+  Tensor v = make_kv(KV, S, D, 6);
+  models::AttentionScratch scratch = make_scratch(S, D);
+  Tensor out = Tensor::empty({H, S, D}, DType::F32);
+  models::attention(q, k, v, make_causal_mask(S), scratch, out);
+  // The last head (5) reads KV head 1; k_t must hold that head's k^T.
+  const auto* kb = static_cast<const float*>(k.data()) + 1 * S * D;
+  const auto* kt = static_cast<const float*>(scratch.k_t.data());
+  for (Dim r = 0; r < S; ++r) {
+    for (Dim c = 0; c < D; ++c) {
+      EXPECT_EQ(kt[c * S + r], kb[r * D + c]);
+    }
+  }
+}
+
+TEST(AttentionGqa, KvHeadCountMustDivideQueryHeads) {
+  Tensor q = make_f32({3, 2, 2}, pattern(12, 1));
+  Tensor k = make_kv(2, 2, 2, 3);  // 2 does not divide 3
+  Tensor v = make_kv(2, 2, 2, 5);
+  models::AttentionScratch scratch = make_scratch(2, 2);
+  Tensor out = Tensor::empty({3, 2, 2}, DType::F32);
+  try {
+    models::attention(q, k, v, make_causal_mask(2), scratch, out);
+    FAIL() << "expected throw";
+  } catch (const std::invalid_argument& e) {
+    EXPECT_NE(std::string(e.what()).find("attention:"), std::string::npos);
+  }
+}
+
+TEST(AttentionGqa, ZeroKvHeadsThrows) {
+  Tensor q = make_f32({2, 2, 2}, pattern(8, 1));
+  Tensor k = Tensor::empty({0, 2, 2}, DType::F32);
+  Tensor v = Tensor::empty({0, 2, 2}, DType::F32);
+  models::AttentionScratch scratch = make_scratch(2, 2);
+  Tensor out = Tensor::empty({2, 2, 2}, DType::F32);
+  EXPECT_THROW(models::attention(q, k, v, make_causal_mask(2), scratch, out),
+               std::invalid_argument);
+}
+
+TEST(AttentionGqa, ValueHeadCountMismatchThrows) {
+  Tensor q = make_f32({4, 2, 2}, pattern(16, 1));
+  Tensor k = make_kv(2, 2, 2, 3);
+  Tensor v = make_kv(4, 2, 2, 5);  // v must carry the same KV count as k
+  models::AttentionScratch scratch = make_scratch(2, 2);
+  Tensor out = Tensor::empty({4, 2, 2}, DType::F32);
+  EXPECT_THROW(models::attention(q, k, v, make_causal_mask(2), scratch, out),
+               std::invalid_argument);
+}
+
+TEST(AttentionGqa, ThrowLeavesOutUnchanged) {
+  Tensor q = make_f32({4, 2, 2}, pattern(16, 1));
+  Tensor k = make_kv(3, 2, 2, 3);  // 3 does not divide 4
+  Tensor v = make_kv(3, 2, 2, 5);
+  models::AttentionScratch scratch = make_scratch(2, 2);
+  Tensor out = Tensor::empty({4, 2, 2}, DType::F32);
+  const float sentinel = -3.25f;
+  auto* p = static_cast<float*>(out.data());
+  for (Dim i = 0; i < out.numel(); ++i) p[i] = sentinel;
+  EXPECT_THROW(models::attention(q, k, v, make_causal_mask(2), scratch, out),
+               std::invalid_argument);
+  for (Dim i = 0; i < out.numel(); ++i) EXPECT_EQ(p[i], sentinel);
+}
+
 }  // namespace
 }  // namespace forge

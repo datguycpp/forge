@@ -38,8 +38,12 @@ struct AttentionScratch {
   Tensor masked;
 };
 
-// Causal self-attention over head-major [H, S, d] tensors (ADR 0006 §1):
-//   - q, k, v, out: contiguous F32, shape [H, S, d]; out writable;
+// Causal self-attention over head-major tensors (ADR 0006 §1; grouped-query
+// extension ADR 0008 §2):
+//   - q, out: contiguous F32, shape [H, S, d]; out writable;
+//   - k, v: contiguous F32, shape [KV, S, d] with KV > 0 and KV dividing H;
+//     query head h reads KV head h / (H / KV). KV == H is ungrouped. The KV
+//     count is inferred from k's shape and must match v's;
 //   - mask: contiguous F32 [S, S], additive causal (0 allowed, -inf masked),
 //     shared across heads; -Inf entries are legal only here (the mask-stage
 //     row and the masked-softmax declared row cover them);

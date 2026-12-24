@@ -47,6 +47,7 @@ bool overlaps(const Tensor& a, const Tensor& b) {
 
 struct Plan {
   Dim h;
+  Dim kv;
   Dim s;
   Dim d;
   float alpha;
@@ -63,18 +64,23 @@ Plan validate(const Tensor& q, const Tensor& k, const Tensor& v,
   if (q.sizes().size() != 3) {
     throw std::invalid_argument("attention: q must be rank 3 [H, S, d]");
   }
-  require_shape(k, {q.sizes()[0], q.sizes()[1], q.sizes()[2]},
-                "attention: k vs q");
-  require_shape(v, {q.sizes()[0], q.sizes()[1], q.sizes()[2]},
-                "attention: v vs q");
-  require_shape(out, {q.sizes()[0], q.sizes()[1], q.sizes()[2]},
-                "attention: out vs q");
   const Dim h = q.sizes()[0];
   const Dim s = q.sizes()[1];
   const Dim d = q.sizes()[2];
   if (h <= 0 || s <= 0 || d <= 0) {
     throw std::invalid_argument("attention: H, S, d must be positive");
   }
+  // Grouped-query attention (ADR 0008 §2): k and v carry KV head counts that
+  // divide H; query head h reads KV head h / (H / KV). KV == H is the
+  // ungrouped case. The KV count is inferred from k's shape.
+  if (k.sizes().size() != 3 || k.sizes()[0] <= 0 || h % k.sizes()[0] != 0) {
+    throw std::invalid_argument(
+        "attention: k must be rank 3 [KV, S, d] with KV dividing H");
+  }
+  const Dim kv = k.sizes()[0];
+  require_shape(k, {kv, s, d}, "attention: k vs q");
+  require_shape(v, {kv, s, d}, "attention: v vs k");
+  require_shape(out, {h, s, d}, "attention: out vs q");
   if (mask.sizes().size() != 2) {
     throw std::invalid_argument("attention: mask must be rank 2 [S, S]");
   }
@@ -114,7 +120,7 @@ Plan validate(const Tensor& q, const Tensor& k, const Tensor& v,
       }
     }
   }
-  return Plan{h, s, d, 1.0f / std::sqrt(static_cast<float>(d))};
+  return Plan{h, kv, s, d, 1.0f / std::sqrt(static_cast<float>(d))};
 }
 
 // The explicit k^T materialisation (ADR 0006 §1.4): plain layout copy into
@@ -133,14 +139,23 @@ void transpose_copy(const float* src, Dim rows, Dim cols, float* dst) {
 void attention(const Tensor& q, const Tensor& k, const Tensor& v,
                const Tensor& mask, AttentionScratch& scratch, Tensor& out) {
   const Plan p = validate(q, k, v, mask, scratch, out);
+  // Query heads are processed in ascending order and each KV group is
+  // contiguous, so the k^T copy is redone only when the group changes. After
+  // the call k_t holds the last head's KV group's k^T (the last group).
+  const Dim group = p.h / p.kv;
+  Dim copied_kv = -1;
   for (Dim h = 0; h < p.h; ++h) {
+    const Dim kv_h = h / group;
     const Tensor q_h = detail::head_ro_view(q, h, p.s, p.d);
-    const Tensor k_h = detail::head_ro_view(k, h, p.s, p.d);
-    const Tensor v_h = detail::head_ro_view(v, h, p.s, p.d);
+    const Tensor k_h = detail::head_ro_view(k, kv_h, p.s, p.d);
+    const Tensor v_h = detail::head_ro_view(v, kv_h, p.s, p.d);
     Tensor out_h = detail::head_rw_view(out, h, p.s, p.d);
     ops::scale(q_h, p.alpha, scratch.q_s);
-    transpose_copy(static_cast<const float*>(k_h.data()), p.s, p.d,
-                   static_cast<float*>(scratch.k_t.data()));
+    if (kv_h != copied_kv) {
+      transpose_copy(static_cast<const float*>(k_h.data()), p.s, p.d,
+                     static_cast<float*>(scratch.k_t.data()));
+      copied_kv = kv_h;
+    }
     ops::matmul(scratch.q_s, scratch.k_t, scratch.scores);
     ops::add(scratch.scores, mask, scratch.masked);
     ops::softmax(scratch.masked, scratch.scores);

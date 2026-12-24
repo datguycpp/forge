@@ -166,10 +166,33 @@ A deliberately dropped k step at a block edge made five tests fail. The CI
 - Only one SME vector length (512 bits) was run.
 - The SME2 split threshold and thread count were measured on a base M4 only.
 
-## 9. Not covered here
+## 9. The exp-based ops
 
-The exp-based ops (softmax, sigmoid, SiLU) are a later step. Softmax is now the
-largest cost inside attention.
+`sigmoid`, `silu` and `swiglu` use one exp kernel
+(`core/src/cpu/vecmath_body.hpp`), written once for portable, NEON, SSE2 and
+AVX2, and selected at run time like the matmul kernels.
+
+- `exp(x) = 2^n · exp(r)`, `|r| ≤ ln 2 / 2`, with a minimax polynomial derived
+  by `lab/exp_coeffs.py`. The 2^n is applied in two steps, so results reach the
+  subnormals and infinity, and overflow begins at the same input as libm.
+- There is no scalar path: a tail goes through a padded vector, so a value
+  cannot depend on its position. NEON and AVX2 fuse the polynomial steps, SSE2
+  and portable do not; kernels with the same rounding give the same bits.
+- The formulas and their declared limits are those of `ops.hpp`, unchanged.
+
+Worst error over all 2^32 inputs (`forge_exp_accuracy`, round-to-nearest, Apple
+M4), in ulps. For `sigmoid` and `silu`, inputs where `exp(-x)` overflows F32 are
+held to the declared signed zero instead.
+
+| | exp | sigmoid | silu |
+|---|---|---|---|
+| libm (the earlier loops) | 0.51 | 2.48 | 2.38 |
+| fused (NEON) | 1.01 | 2.48 | 2.44 |
+| multiply then add (portable) | 0.98 | 2.48 | 2.44 |
+
+On N(0,1) inputs the errors that enter ADR 0003's rows are the same as with
+libm to three digits (`forge_op_margin`). Accuracy under other rounding modes
+was not measured.
 
 ## References
 

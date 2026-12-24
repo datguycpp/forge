@@ -40,6 +40,7 @@ add_library(forge_core STATIC
   core/src/cpu/matmul_sme2.cpp
   core/src/cpu/matmul_x86.cpp
   core/src/cpu/thread_pool.cpp
+  core/src/cpu/vecmath.cpp
 )
 target_include_directories(forge_core PUBLIC core/include)
 find_package(Threads REQUIRED)
@@ -53,6 +54,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     core/src/cpu/matmul_neon.cpp
     core/src/cpu/matmul_portable.cpp
     core/src/cpu/matmul_x86.cpp
+    core/src/cpu/vecmath.cpp
     PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
@@ -145,6 +147,7 @@ if(FORGE_BUILD_TESTS)
     tests/core/ops_rope_test.cpp
     tests/core/ops_softmax_rmsnorm_test.cpp
     tests/core/ops_special_values_test.cpp
+    tests/core/ops_vecmath_test.cpp
     tests/core/shape_test.cpp
     tests/core/tensor_test.cpp
     tests/core/vector_test.cpp
@@ -221,6 +224,14 @@ if(FORGE_BUILD_BENCHMARKS)
   add_executable(forge_matmul_margin lab/matmul_margin.cpp)
   target_link_libraries(forge_matmul_margin PRIVATE forge::core)
   target_include_directories(forge_matmul_margin PRIVATE core/src)
+
+  add_executable(forge_exp_accuracy lab/exp_accuracy.cpp)
+  target_link_libraries(forge_exp_accuracy PRIVATE forge::core)
+  target_include_directories(forge_exp_accuracy PRIVATE core/src)
+
+  add_executable(forge_op_margin lab/op_margin.cpp)
+  target_link_libraries(forge_op_margin PRIVATE forge::core)
+  target_include_directories(forge_op_margin PRIVATE core/src)
 
   add_executable(forge_bench lab/ops_bench.cpp)
   target_link_libraries(forge_bench PRIVATE forge::models benchmark::benchmark)

@@ -1,0 +1,191 @@
+// F-15 / ADR 0009 §9: every vecmath kernel this machine can run. The exact
+// properties (position independence, equal bits for equal rounding) have no
+// tolerance; accuracy is a sample of what forge_exp_accuracy checks over all
+// F32 inputs.
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <random>
+#include <vector>
+
+#include "cpu/vecmath_kernels.hpp"
+
+namespace forge {
+namespace {
+
+using cpu::VecKernel;
+
+constexpr float kInf = std::numeric_limits<float>::infinity();
+
+// Raw bit patterns of every class: normals of all sizes, subnormals, NaN, Inf.
+std::vector<float> any_floats(Dim n, std::uint64_t seed) {
+  std::mt19937_64 rng{seed};
+  std::vector<float> v(static_cast<std::size_t>(n));
+  for (float& x : v) {
+    const std::uint64_t r = rng();
+    // Half of them in the range where exp is neither 0 nor Inf.
+    x = r % 2 == 0
+            ? std::bit_cast<float>(static_cast<std::uint32_t>(r >> 32))
+            : static_cast<float>(r >> 40) * (200.0f / 16777216.0f) - 105.0f;
+  }
+  return v;
+}
+
+bool same_bits(float a, float b) {
+  return (std::isnan(a) && std::isnan(b)) ||
+         std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b);
+}
+
+struct Outputs {
+  std::vector<float> exp, sigmoid, silu, swiglu;
+};
+
+// Runs every op of `kernel` on [offset, offset + n) of the inputs, with guard
+// values around each output.
+Outputs run(const VecKernel& kernel, const std::vector<float>& x,
+            const std::vector<float>& y, Dim offset, Dim n) {
+  constexpr float kGuard = -1234.5f;
+  const auto size = static_cast<std::size_t>(n);
+  std::vector<float> out(size + 16, kGuard);
+  const auto take = [&](auto call) {
+    std::fill(out.begin(), out.end(), kGuard);
+    call(out.data() + 8);
+    for (std::size_t i = 0; i < 8; ++i) {
+      EXPECT_EQ(out[i], kGuard) << kernel.name;
+      EXPECT_EQ(out[size + 8 + i], kGuard) << kernel.name << " n=" << n;
+    }
+    return std::vector<float>(out.begin() + 8, out.begin() + 8 + n);
+  };
+  const float* a = x.data() + offset;
+  const float* b = y.data() + offset;
+  return {take([&](float* o) { kernel.exp(a, o, n); }),
+          take([&](float* o) { kernel.sigmoid(a, o, n); }),
+          take([&](float* o) { kernel.silu(a, o, n); }),
+          take([&](float* o) { kernel.swiglu(a, b, o, n); })};
+}
+
+void expect_same(const std::vector<float>& got, const std::vector<float>& want,
+                 const char* op, const char* kernel, Dim n) {
+  ASSERT_EQ(got.size(), want.size());
+  for (std::size_t i = 0; i < got.size(); ++i) {
+    ASSERT_TRUE(same_bits(got[i], want[i]))
+        << kernel << " " << op << " n=" << n << " i=" << i << " got " << got[i]
+        << " want " << want[i];
+  }
+}
+
+TEST(VecMath, AValueDoesNotDependOnPositionOrLength) {
+  const auto x = any_floats(200, 1);
+  const auto y = any_floats(200, 2);
+  for (const VecKernel& kernel : cpu::vec_kernels()) {
+    std::printf("vecmath kernel %s\n", kernel.name);
+    // Each element computed alone.
+    Outputs alone;
+    for (Dim i = 0; i < 200; ++i) {
+      const Outputs one = run(kernel, x, y, i, 1);
+      alone.exp.push_back(one.exp[0]);
+      alone.sigmoid.push_back(one.sigmoid[0]);
+      alone.silu.push_back(one.silu[0]);
+      alone.swiglu.push_back(one.swiglu[0]);
+    }
+    for (Dim n = 0; n <= 70; ++n) {
+      for (const Dim offset : {Dim{0}, Dim{1}, Dim{3}, Dim{129}}) {
+        const Outputs got = run(kernel, x, y, offset, n);
+        const auto part = [&](const std::vector<float>& v) {
+          return std::vector<float>(v.begin() + offset, v.begin() + offset + n);
+        };
+        expect_same(got.exp, part(alone.exp), "exp", kernel.name, n);
+        expect_same(got.sigmoid, part(alone.sigmoid), "sigmoid", kernel.name,
+                    n);
+        expect_same(got.silu, part(alone.silu), "silu", kernel.name, n);
+        expect_same(got.swiglu, part(alone.swiglu), "swiglu", kernel.name, n);
+      }
+    }
+  }
+}
+
+TEST(VecMath, KernelsWithTheSameRoundingGiveTheSameBits) {
+  const Dim n = 100003;
+  const auto x = any_floats(n, 3);
+  const auto y = any_floats(n, 4);
+  for (const VecKernel& a : cpu::vec_kernels()) {
+    for (const VecKernel& b : cpu::vec_kernels()) {
+      if (&a >= &b || a.rounding != b.rounding) continue;
+      const Outputs got = run(b, x, y, 0, n);
+      const Outputs want = run(a, x, y, 0, n);
+      expect_same(got.exp, want.exp, "exp", b.name, n);
+      expect_same(got.sigmoid, want.sigmoid, "sigmoid", b.name, n);
+      expect_same(got.silu, want.silu, "silu", b.name, n);
+      expect_same(got.swiglu, want.swiglu, "swiglu", b.name, n);
+    }
+  }
+}
+
+// Distance from the F64 value, in units of the F32 spacing there.
+double ulp_error(float got, double want) {
+  const float rounded = static_cast<float>(want);
+  if (std::isinf(rounded)) return got == rounded ? 0.0 : 1e9;
+  int exponent = 0;
+  std::frexp(want, &exponent);
+  const double spacing = std::ldexp(1.0, std::max(exponent - 24, -149));
+  return std::abs(static_cast<double>(got) - want) / spacing;
+}
+
+TEST(VecMath, ExpIsAccurateOnASample) {
+  std::vector<float> x;
+  for (std::uint64_t bits = 0; bits <= 0xFFFFFFFFu; bits += 4099) {
+    const float v = std::bit_cast<float>(static_cast<std::uint32_t>(bits));
+    if (std::isfinite(v)) x.push_back(v);
+  }
+  // Around zero, the overflow boundary and the underflow boundary.
+  for (const float c : {0.0f, 88.72283f, -87.33655f, -103.27893f}) {
+    float up = c, down = c;
+    for (int i = 0; i < 64; ++i) {
+      x.push_back(up = std::nextafter(up, kInf));
+      x.push_back(down = std::nextafter(down, -kInf));
+    }
+  }
+  std::vector<float> y(x.size());
+  for (const VecKernel& kernel : cpu::vec_kernels()) {
+    kernel.exp(x.data(), y.data(), static_cast<Dim>(x.size()));
+    double worst = 0.0;
+    float at = 0.0f;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      const double e = ulp_error(y[i], std::exp(static_cast<double>(x[i])));
+      if (e > worst) {
+        worst = e;
+        at = x[i];
+      }
+    }
+    EXPECT_LE(worst, kernel.rounding == ops::MatmulRounding::Fused ? 1.0 : 1.5)
+        << kernel.name << " at " << at;
+  }
+}
+
+TEST(VecMath, ExpLimits) {
+  const float x[] = {
+      0.0f,    -0.0f,    -kInf, kInf,   std::numeric_limits<float>::quiet_NaN(),
+      -104.0f, -1000.0f, 89.0f, 1000.0f};
+  float y[std::size(x)];
+  for (const VecKernel& kernel : cpu::vec_kernels()) {
+    kernel.exp(x, y, static_cast<Dim>(std::size(x)));
+    EXPECT_EQ(y[0], 1.0f) << kernel.name;
+    EXPECT_EQ(y[1], 1.0f) << kernel.name;
+    EXPECT_TRUE(same_bits(y[2], 0.0f)) << kernel.name;
+    EXPECT_EQ(y[3], kInf) << kernel.name;
+    EXPECT_TRUE(std::isnan(y[4])) << kernel.name;
+    EXPECT_TRUE(same_bits(y[5], 0.0f)) << kernel.name;
+    EXPECT_TRUE(same_bits(y[6], 0.0f)) << kernel.name;
+    EXPECT_EQ(y[7], kInf) << kernel.name;
+    EXPECT_EQ(y[8], kInf) << kernel.name;
+  }
+}
+
+}  // namespace
+}  // namespace forge

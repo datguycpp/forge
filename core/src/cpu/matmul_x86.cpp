@@ -2,6 +2,7 @@
 // (fused), the latter only when both the CPU and the OS support it.
 
 #include "matmul_kernels.hpp"
+#include "vecmath_kernels.hpp"
 
 #if defined(__x86_64__)
 #include <cpuid.h>
@@ -69,9 +70,11 @@ FORGE_TARGET inline float smadd(float acc, float b, float x) noexcept {
 
 }  // namespace avx2
 
+}  // namespace
+
 // AVX2 and FMA need the instructions (CPUID) and an OS that saves the YMM
 // registers (OSXSAVE, then XCR0 bits 1 and 2).
-bool has_avx2_fma() noexcept {
+bool cpu_has_avx2_fma() noexcept {
   unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
   if (__get_cpuid(1, &eax, &ebx, &ecx, &edx) == 0) return false;
   constexpr unsigned kFma = 1u << 12;
@@ -87,12 +90,10 @@ bool has_avx2_fma() noexcept {
   return (ebx & (1u << 5)) != 0;  // AVX2
 }
 
-}  // namespace
-
 void add_x86_kernels(KernelList& list) noexcept {
   list.add({"sse2", ops::MatmulRounding::MulThenAdd, true, &sse2::kernel,
             sse2::kKC, sse2::kMR, sse2::kNR, sse2::kRowsPath, sse2::kPackRows});
-  if (has_avx2_fma()) {
+  if (cpu_has_avx2_fma()) {
     list.add({"avx2", ops::MatmulRounding::Fused, true, &avx2::kernel,
               avx2::kKC, avx2::kMR, avx2::kNR, avx2::kRowsPath,
               avx2::kPackRows});

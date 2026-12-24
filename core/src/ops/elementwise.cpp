@@ -1,7 +1,7 @@
-#include <cmath>
 #include <string>
 #include <vector>
 
+#include "../cpu/vecmath_kernels.hpp"
 #include "ops_util.hpp"
 
 namespace forge::ops {
@@ -66,9 +66,7 @@ void sigmoid(const Tensor& x, Tensor& out) {
   // exp(-x) overflows to +Inf for very negative x; 1/(1+Inf) = 0 is the
   // correct limit, so saturation needs no special case (IEEE, documented in
   // ops.hpp).
-  for (Dim i = 0; i < p.n; ++i) {
-    p.out[i] = 1.0f / (1.0f + std::exp(-p.x[i]));
-  }
+  cpu::vec_kernel().sigmoid(p.x, p.out, p.n);
 }
 
 void silu(const Tensor& x, Tensor& out) {
@@ -76,9 +74,7 @@ void silu(const Tensor& x, Tensor& out) {
   // x / (1 + exp(-x)): one exp per element. silu(+Inf) = +Inf; silu(-Inf) =
   // -Inf/Inf = NaN (0×∞ indeterminate), documented in ops.hpp and owned by
   // 0003's non-finite rows rather than special-cased here.
-  for (Dim i = 0; i < p.n; ++i) {
-    p.out[i] = p.x[i] / (1.0f + std::exp(-p.x[i]));
-  }
+  cpu::vec_kernel().silu(p.x, p.out, p.n);
 }
 
 void scale(const Tensor& x, float alpha, Tensor& out) {
@@ -96,9 +92,7 @@ void swiglu(const Tensor& gate, const Tensor& up, Tensor& out) {
   // silu(gate) * up in one pass (F-12). The +Inf*0 indeterminate gives NaN
   // per IEEE — declared in ops.hpp and the ADR 0003 swiglu row, not
   // special-cased.
-  for (Dim i = 0; i < p.n; ++i) {
-    p.out[i] = (p.a[i] / (1.0f + std::exp(-p.a[i]))) * p.b[i];
-  }
+  cpu::vec_kernel().swiglu(p.a, p.b, p.out, p.n);
 }
 
 }  // namespace forge::ops

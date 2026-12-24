@@ -51,8 +51,8 @@ void rope(const Tensor& x, const Tensor& cos, const Tensor& sin,
   const Dim s = x.sizes()[0];
   const Dim half = x.sizes()[1] / 2;
   ops_internal::require_f32_contiguous(x, "x");
-  const float* pc = ops_internal::require_f32_contiguous(cos, "cos");
-  const float* ps = ops_internal::require_f32_contiguous(sin, "sin");
+  ops_internal::require_f32_contiguous(cos, "cos");
+  ops_internal::require_f32_contiguous(sin, "sin");
   if (cos.sizes().size() != 2 || cos.sizes()[0] != s ||
       cos.sizes()[1] != half) {
     throw std::invalid_argument(std::string(op) + ": cos must be [S, d/2]");
@@ -63,7 +63,7 @@ void rope(const Tensor& x, const Tensor& cos, const Tensor& sin,
   if (!ops_internal::same_shape(out.sizes(), x.sizes())) {
     throw std::invalid_argument(std::string(op) + ": out must match x");
   }
-  float* pout = ops_internal::require_writable_f32_out(out, x.sizes(), op);
+  ops_internal::require_writable_f32_out(out, x.sizes(), op);
   const Tensor* inputs[] = {&x, &cos, &sin};
   ops_internal::require_out_disjoint(out, inputs, 3, op);
 

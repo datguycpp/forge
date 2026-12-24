@@ -175,6 +175,11 @@ AVX2, and selected at run time like the matmul kernels.
 - `exp(x) = 2^n · exp(r)`, `|r| ≤ ln 2 / 2`, with a minimax polynomial derived
   by `lab/exp_coeffs.py`. The 2^n is applied in two steps, so results reach the
   subnormals and infinity, and overflow begins at the same input as libm.
+- The input is clamped only where one of the two factors is exactly `+0` or
+  `+Inf`, so `exp(-Inf)` is `+0`, `exp(+Inf)` is `+Inf` and the declared values
+  at infinities, NaN and zeros hold in every rounding mode (a masked softmax
+  position is exactly `+0`). The signed zero or 1 of a large finite input is a
+  round-to-nearest property.
 - There is no scalar path: a tail goes through a padded vector, so a value
   cannot depend on its position. NEON and AVX2 fuse the polynomial steps, SSE2
   and portable do not; kernels with the same rounding give the same bits.

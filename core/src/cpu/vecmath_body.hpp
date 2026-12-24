@@ -9,7 +9,8 @@
 // - vmadd(a, b, c): a * b + c with this kernel's rounding.
 // - vclamp(x, lo, hi): x limited to [lo, hi]; a NaN x stays NaN.
 // - vldexp(p, z): p * 2^n, where z is n + kShifter as computed below; done in
-//   two steps so that results reach the subnormals and infinity.
+//   two steps so that results reach the subnormals and infinity. The factors
+//   are built from their bits: 2^-127 gives +0 and 2^128 gives +Inf.
 //
 // There is no scalar path: a tail goes through a padded vector, so a value
 // cannot depend on where it sits. Files including this are built with
@@ -19,8 +20,12 @@
 // exp(r) = 1 + (r + r^2 q(r)). Coefficients: lab/exp_coeffs.py. Worst error
 // measured over all F32 inputs: forge_exp_accuracy.
 FORGE_TARGET inline Vec vexp(Vec x) noexcept {
-  // Past these the result is 0 or +Inf already.
-  x = vclamp(x, vdup(-104.0f), vdup(89.0f));
+  // The bounds are -253.5 ln 2 and 255.5 ln 2, so that at either of them one
+  // of vldexp's two factors is exactly +0 (2^-127 built from bits) or +Inf
+  // (2^128), in every rounding mode. So exp(-Inf) is +0 and exp(+Inf) is +Inf
+  // whatever the caller's mode; a bound that left a finite product would round
+  // it to the smallest or largest finite number in a directed mode.
+  x = vclamp(x, vdup(-175.7f), vdup(177.1f));
   const Vec z = vmadd(x, vdup(0x1.715476p+0f), vdup(kShifter));
   const Vec n = vsub(z, vdup(kShifter));
   // ln 2 in two parts, the first short enough that n * part is exact.

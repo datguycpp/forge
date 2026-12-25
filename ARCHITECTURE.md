@@ -75,7 +75,11 @@ through backend interfaces, never called directly by model logic.
   `[H, S, d]` inputs, composed from core ops. K and V may have fewer heads than
   Q (grouped-query).
 - `models::block`: one pre-norm transformer layer. Weights are read-only views
-  with optional q/k/v biases.
+  with optional q/k/v biases and optional norm gains.
+- `models::decoder_forward` (ADR 0010): token ids to the logits of the last n
+  positions. `DecoderWorkspace` holds every buffer in one allocation. The token
+  matrix is kept once, as `[d_model, vocab]`, for both the embedding and a tied
+  output head. No KV cache yet.
 - The caller owns every buffer (`AttentionScratch`, `BlockScratch`, `out`), and
   all checks run before the first write.
 
@@ -119,6 +123,8 @@ through backend interfaces, never called directly by model logic.
   (accepted; implemented in `models/`)
 - ADR 0009 — CPU kernels and threading (accepted; implemented in
   `core/src/cpu/`)
+- ADR 0010 — Decoder composition, norm gains and workspace (accepted;
+  implemented in `models/`)
 - ADR 0013 — Sampling (accepted; implemented in `core/src/sampling.cpp`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
   (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`

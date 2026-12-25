@@ -7,8 +7,8 @@ computation and transformer execution engine — no third-party inference engine
 
 ## Status
 
-Phase 1 is complete (2026-12-22). Phase 2, the transformer implementation, is in
-progress. FORGE cannot load or run a pretrained model yet.
+Phases 1 and 2 are complete: the tensor library and the transformer. Phase 3,
+loading a pretrained model, is in progress. FORGE cannot load or run one yet.
 
 What works today:
 
@@ -17,18 +17,20 @@ What works today:
   rope. Matmul, the exp-based ops, softmax and rmsnorm have vectorized CPU
   kernels chosen at run time (ADR 0009); measurements are in
   [docs/benchmarks/](docs/benchmarks/).
-- **`models/`**: attention and a pre-norm transformer block, with grouped-query
-  attention and optional q/k/v biases, the attention layout Qwen2.5 uses.
+- **`core/` sampling**: greedy, temperature, top-k, top-p and repetition penalty,
+  reproducible from a seed (ADR 0013).
+- **`models/`**: a decoder from token ids to logits, with the structure Qwen2.5
+  uses: grouped-query attention, q/k/v biases, norm gains, tied embeddings (ADR
+  0010). It has been run on random weights only.
 - **`ffi/`**: a C interface and a Rust crate that uses it. This is a proof of
   the boundary against a stub backend, not a runtime.
-- **Validation**: every op and every stage of the block is compared with F64
+- **Validation**: every op and every stage of the decoder is compared with F64
   references (ADR 0003).
 - **CI**: Linux and macOS builds, address, undefined-behaviour and thread
   sanitizers, Rust tests and format checks.
 
-Still missing from Phase 2: the assembled decoder (embedding, a stack of
-blocks, final norm, logits) and its validation. See [ROADMAP.md](ROADMAP.md) for
-milestones and [TASKS.md](TASKS.md) for the current task board.
+See [ROADMAP.md](ROADMAP.md) for milestones and [TASKS.md](TASKS.md) for the
+current task board.
 
 ## Repository layout (target)
 

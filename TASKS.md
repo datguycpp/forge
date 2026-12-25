@@ -38,7 +38,8 @@ Statuses: `open`, `in-progress`, `review`, `done`, `blocked`.
 
 Goal: a working decoder-only transformer with validated forward-pass execution
 (per-layer intermediate outputs checked against F64 references through the ADR
-0003 harness). The block is done (F-13); the assembled decoder is F-16.
+0003 harness). Reached with F-13 (block), F-14 (norm gains) and F-16 (assembled
+decoder).
 
 ### Pre-kernel pin (blocking-first, like ADR 0002 was for M1)
 
@@ -56,9 +57,9 @@ Goal: a working decoder-only transformer with validated forward-pass execution
 | F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | done | F-9 |
 | F-12 | SwiGLU (`silu(gate) * up`; the projections are in the block, F-13) | forge/greg | done | F-9 |
 | F-13 | Transformer block: grouped-query K/V (kv_heads) and optional q/k/v biases (ADR 0008); `block_pipeline` vectors (2 cases, 2 layers each, per-checkpoint F64) run through `models::block()` by forge_models_tests | forge/greg + forge/hugo | done | F-10, F-11, F-12 |
-| F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the current kernel (vectorized by F-15). Not a no-op: Qwen2's norms have a learned gain, which `models::block()` does not apply. Done together with F-16 | forge | in-progress | F-11 |
+| F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the current kernel (vectorized by F-15). Not a no-op: Qwen2's norms have a learned gain, which `models::block()` did not apply. Added as optional `g1`/`g2` in `BlockWeights` (ADR 0010) | forge | done | F-11 |
 | F-15 | Fast CPU kernels: matmul (SME2, NEON, AVX2, SSE2, portable) with a thread pool, bit-exact to `matmul_naive` with the same rounding (NaN payload and sign aside); vectorized exp ops, softmax and rmsnorm; benchmarks and ADR 0009 | forge | done | F-13 |
-| F-16 | Assembled decoder: embedding, a stack of blocks, final norm and logits, with validated intermediate outputs (the rest of the Phase 2 exit criterion) | forge | in-progress | F-9, F-13 |
+| F-16 | Assembled decoder: embedding, a stack of blocks, final norm and logits, with validated intermediate outputs (the rest of the Phase 2 exit criterion): `models::decoder_forward`, `decoder_pipeline` vectors, `decoder_e2e` row (ADR 0010) | forge | done | F-9, F-13 |
 
 ### Infrastructure
 

@@ -22,6 +22,9 @@ inference-capable release.
 - CI: Rust tests, clippy and rustfmt on Linux, Rust tests on macOS, the C
   interface under ASan/UBSan, the C++ tests under ThreadSanitizer, and an
   automatic re-run when no macOS runner is available (I-6).
+- Assembled decoder, `models::decoder_forward`: token ids to logits over a
+  caller-owned `DecoderWorkspace`, with tied or separate output weights (F-16,
+  ADR 0010), and the learned RMSNorm gains that Qwen2 needs (F-14).
 - Sampling in the core, `forge::sampling::Sampler`: greedy, temperature, top-k,
   top-p, repetition penalty and a seeded draw (F-20, ADR 0013). The same logits,
   seed and history give the same token on every platform.

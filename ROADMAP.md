@@ -25,7 +25,7 @@ tests against F64 references, running in CI, plus the I-4 benchmark baseline
 **Exit criteria:** ~~A reliable tensor computation library with numerical tests
 against trusted references, running in CI.~~ Met.
 
-## Phase 2: Transformer implementation — IN PROGRESS
+## Phase 2: Transformer implementation — DONE (2026-12-25)
 
 Embeddings, RMSNorm, RoPE, attention, SwiGLU, transformer blocks. Validated
 forward pass with intermediate outputs checked against reference.
@@ -36,12 +36,16 @@ forward pass with intermediate outputs checked against reference.
 - [x] SwiGLU (F-12)
 - [x] Transformer block with grouped-query attention and q/k/v biases, every
   stage checked against F64 references over two layers (F-13, ADR 0008)
-- [ ] RMSNorm reuse audit (F-14)
-- [ ] Assembled decoder: embedding, a stack of blocks, final norm and logits,
-  with validated intermediate outputs (F-16)
+- [x] RMSNorm reuse audit (F-14): the learned gains of Qwen2's norms were
+  missing and are now applied
+- [x] Assembled decoder: embedding, a stack of blocks, final norm and logits,
+  with validated intermediate outputs (F-16, ADR 0010)
 
-**Exit criteria:** A working decoder-only transformer with validated
-intermediate outputs. Not met yet: the last two items are open.
+**Exit criteria:** ~~A working decoder-only transformer with validated
+intermediate outputs.~~ Met: every stage of two decoder cases is scored against
+F64 references by its own row, the wiring is checked bit for bit, and the
+logits are compared end to end (`forge_models_tests`). The weights are random;
+the pretrained model is Phase 3.
 
 ## Phase 3: Pretrained model support — PLANNED
 

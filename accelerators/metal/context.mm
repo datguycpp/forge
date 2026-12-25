@@ -286,12 +286,19 @@ std::shared_ptr<Context> create_context_for_test(const TestHooks& hooks) {
       throw ShaderError("Metal shader compilation failed: " + format_ns_error(error));
     }
 
-    id<MTLComputePipelineState> matmul_one_row = make_pipeline(device, library, @"matmul_one_row");
-    id<MTLComputePipelineState> matmul_tiled = make_pipeline(device, library, @"matmul_tiled");
+    Pipelines pipelines;
+    pipelines.matmul_one_row = make_pipeline(device, library, @"matmul_one_row");
+    pipelines.matmul_tiled = make_pipeline(device, library, @"matmul_tiled");
+    pipelines.gather = make_pipeline(device, library, @"gather_rows");
+    pipelines.norm = make_pipeline(device, library, @"norm_rows");
+    pipelines.rope = make_pipeline(device, library, @"rope_inplace");
+    pipelines.attention = make_pipeline(device, library, @"attention_causal");
+    pipelines.swiglu = make_pipeline(device, library, @"swiglu_elements");
+    pipelines.add = make_pipeline(device, library, @"add_inplace");
 
-    auto impl = std::make_unique<Context::Impl>(std::move(info), device, queue, matmul_one_row,
-                                                matmul_tiled, hooks.fail_command_buffer,
-                                                hooks.refuse_buffers_above);
+    auto impl =
+        std::make_unique<Context::Impl>(std::move(info), device, queue, std::move(pipelines),
+                                        hooks.fail_command_buffer, hooks.refuse_buffers_above);
     return ContextFactory::make(std::move(impl));
   }
 }

@@ -420,6 +420,8 @@ if(APPLE)
   set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
   set(forge_metal_kernels
     accelerators/metal/kernels/matmul.metal
+    accelerators/metal/kernels/elementwise.metal
+    accelerators/metal/kernels/attention.metal
   )
   set(forge_metal_source "")
   foreach(file ${forge_metal_kernels})
@@ -453,6 +455,8 @@ if(FORGE_BUILD_TESTS)
   add_executable(forge_metal_tests
     tests/metal/context_test.cpp
     tests/metal/matmul_test.cpp
+    tests/metal/kernels_test.cpp
+    tests/metal/attention_test.cpp
   )
   target_link_libraries(forge_metal_tests PRIVATE forge::accelerators GTest::gtest_main)
   target_include_directories(forge_metal_tests PRIVATE tests accelerators/metal)

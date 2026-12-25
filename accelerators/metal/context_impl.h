@@ -22,6 +22,35 @@ struct MatmulParams {
   std::uint32_t has_bias;
 };
 
+struct GatherParams {
+  std::uint32_t m;
+  std::uint32_t d;
+  std::uint32_t vocab;
+};
+
+struct NormParams {
+  std::uint32_t m;
+  std::uint32_t d;
+  float eps;
+};
+
+struct RopeParams {
+  std::uint32_t m;
+  std::uint32_t heads;
+  std::uint32_t half_d;
+  std::uint32_t first;
+  float scale;
+};
+
+struct AttentionParams {
+  std::uint32_t m;
+  std::uint32_t past;
+  std::uint32_t heads;
+  std::uint32_t kv_heads;
+  std::uint32_t d_head;
+  std::uint32_t num_sg;
+};
+
 class MetalAllocator final : public Allocator {
  public:
   MetalAllocator(id<MTLDevice> device, std::size_t max_buffer_bytes,
@@ -48,23 +77,31 @@ class MetalAllocator final : public Allocator {
   std::size_t allocated_bytes_ = 0;
 };
 
+struct Pipelines {
+  id<MTLComputePipelineState> matmul_one_row;
+  id<MTLComputePipelineState> matmul_tiled;
+  id<MTLComputePipelineState> gather;
+  id<MTLComputePipelineState> norm;
+  id<MTLComputePipelineState> rope;
+  id<MTLComputePipelineState> attention;
+  id<MTLComputePipelineState> swiglu;
+  id<MTLComputePipelineState> add;
+};
+
 struct Context::Impl {
   DeviceInfo info;
   id<MTLDevice> device;
   id<MTLCommandQueue> queue;
-  id<MTLComputePipelineState> matmul_one_row;
-  id<MTLComputePipelineState> matmul_tiled;
+  Pipelines pipelines;
   std::function<bool()> fail_command_buffer;
   MetalAllocator allocator;
 
-  Impl(DeviceInfo info_in, id<MTLDevice> device_in, id<MTLCommandQueue> q,
-       id<MTLComputePipelineState> one_row, id<MTLComputePipelineState> tiled,
+  Impl(DeviceInfo info_in, id<MTLDevice> device_in, id<MTLCommandQueue> q, Pipelines pso,
        std::function<bool()> fail_hook, std::size_t refuse_above)
       : info(std::move(info_in)),
         device(device_in),
         queue(q),
-        matmul_one_row(one_row),
-        matmul_tiled(tiled),
+        pipelines(std::move(pso)),
         fail_command_buffer(std::move(fail_hook)),
         allocator(device_in, info.max_buffer_bytes, refuse_above) {}
 };

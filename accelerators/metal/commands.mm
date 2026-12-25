@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -9,10 +10,16 @@ namespace forge::metal {
 
 namespace {
 
-std::uint32_t check_dim(Dim d, const char* name) {
+std::uint32_t check_dim(Dim d, const char* op, const char* name) {
   if (d < 1 || d > static_cast<Dim>(std::numeric_limits<std::uint32_t>::max())) {
-    throw std::invalid_argument(std::string("Commands::matmul: ") + name +
-                                " must be in [1, UINT32_MAX]");
+    throw std::invalid_argument(std::string(op) + ": " + name + " must be in [1, UINT32_MAX]");
+  }
+  return static_cast<std::uint32_t>(d);
+}
+
+std::uint32_t check_nonneg_dim(Dim d, const char* op, const char* name) {
+  if (d < 0 || d > static_cast<Dim>(std::numeric_limits<std::uint32_t>::max())) {
+    throw std::invalid_argument(std::string(op) + ": " + name + " must be in [0, UINT32_MAX]");
   }
   return static_cast<std::uint32_t>(d);
 }
@@ -64,9 +71,9 @@ void Commands::matmul(Ref a, Ref w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
   if (!a || !w || !out) {
     throw std::invalid_argument("Commands::matmul: invalid buffer reference");
   }
-  const std::uint32_t mu = check_dim(m, "m");
-  const std::uint32_t ku = check_dim(k, "k");
-  const std::uint32_t nu = check_dim(n, "n");
+  const std::uint32_t mu = check_dim(m, "Commands::matmul", "m");
+  const std::uint32_t ku = check_dim(k, "Commands::matmul", "k");
+  const std::uint32_t nu = check_dim(n, "Commands::matmul", "n");
 
   const MatmulParams params{mu, ku, nu, bias ? 1u : 0u};
   // Bind a read-only buffer at index 3 when no bias is given so Metal shader
@@ -77,9 +84,9 @@ void Commands::matmul(Ref a, Ref w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
     id<MTLComputeCommandEncoder> enc = impl_->encoder;
     Context::Impl& ctx = impl_->context.impl();
     if (mu == 1u) {
-      [enc setComputePipelineState:ctx.matmul_one_row];
+      [enc setComputePipelineState:ctx.pipelines.matmul_one_row];
     } else {
-      [enc setComputePipelineState:ctx.matmul_tiled];
+      [enc setComputePipelineState:ctx.pipelines.matmul_tiled];
     }
     [enc setBuffer:(__bridge id<MTLBuffer>)a.buffer offset:a.offset atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)w.buffer offset:w.offset atIndex:1];
@@ -97,6 +104,190 @@ void Commands::matmul(Ref a, Ref w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
       [enc dispatchThreadgroups:MTLSizeMake(groups_x, groups_y, 1)
           threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     }
+  }
+  impl_->dispatches += 1;
+}
+
+void Commands::gather(Ref table, Ref ids, Ref out, Dim m, Dim d, Dim vocab) {
+  if (impl_->ran) {
+    throw std::logic_error("Commands::gather: run() was already called");
+  }
+  if (!table || !ids || !out) {
+    throw std::invalid_argument("Commands::gather: invalid buffer reference");
+  }
+  const std::uint32_t mu = check_dim(m, "Commands::gather", "m");
+  const std::uint32_t du = check_dim(d, "Commands::gather", "d");
+  const std::uint32_t vocabu = check_dim(vocab, "Commands::gather", "vocab");
+  const GatherParams params{mu, du, vocabu};
+
+  @autoreleasepool {
+    id<MTLComputeCommandEncoder> enc = impl_->encoder;
+    Context::Impl& ctx = impl_->context.impl();
+    [enc setComputePipelineState:ctx.pipelines.gather];
+    [enc setBuffer:(__bridge id<MTLBuffer>)table.buffer offset:table.offset atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)ids.buffer offset:ids.offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:2];
+    [enc setBytes:&params length:sizeof(params) atIndex:3];
+    const NSUInteger groups_x = (static_cast<NSUInteger>(du) + 255u) / 256u;
+    [enc dispatchThreadgroups:MTLSizeMake(groups_x, mu, 1)
+        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+  }
+  impl_->dispatches += 1;
+}
+
+void Commands::norm(Ref x, Ref gain, Ref out, Dim m, Dim d, float eps) {
+  if (impl_->ran) {
+    throw std::logic_error("Commands::norm: run() was already called");
+  }
+  if (!x || !gain || !out) {
+    throw std::invalid_argument("Commands::norm: invalid buffer reference");
+  }
+  const std::uint32_t mu = check_dim(m, "Commands::norm", "m");
+  const std::uint32_t du = check_dim(d, "Commands::norm", "d");
+  const NormParams params{mu, du, eps};
+
+  @autoreleasepool {
+    id<MTLComputeCommandEncoder> enc = impl_->encoder;
+    Context::Impl& ctx = impl_->context.impl();
+    [enc setComputePipelineState:ctx.pipelines.norm];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x.buffer offset:x.offset atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gain.buffer offset:gain.offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:2];
+    [enc setBytes:&params length:sizeof(params) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(mu, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+  }
+  impl_->dispatches += 1;
+}
+
+void Commands::rope(Ref x, Ref cos, Ref sin, Dim m, Dim heads, Dim half, Dim first, float scale) {
+  if (impl_->ran) {
+    throw std::logic_error("Commands::rope: run() was already called");
+  }
+  if (!x || !cos || !sin) {
+    throw std::invalid_argument("Commands::rope: invalid buffer reference");
+  }
+  const std::uint32_t mu = check_dim(m, "Commands::rope", "m");
+  const std::uint32_t headsu = check_dim(heads, "Commands::rope", "heads");
+  const std::uint32_t halfu = check_dim(half, "Commands::rope", "half");
+  const std::uint32_t firstu = check_nonneg_dim(first, "Commands::rope", "first");
+  if (static_cast<std::uint64_t>(firstu) + static_cast<std::uint64_t>(mu) >
+      std::numeric_limits<std::uint32_t>::max()) {
+    throw std::invalid_argument("Commands::rope: first + m exceeds UINT32_MAX");
+  }
+  const RopeParams params{mu, headsu, halfu, firstu, scale};
+
+  @autoreleasepool {
+    id<MTLComputeCommandEncoder> enc = impl_->encoder;
+    Context::Impl& ctx = impl_->context.impl();
+    [enc setComputePipelineState:ctx.pipelines.rope];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x.buffer offset:x.offset atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)cos.buffer offset:cos.offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)sin.buffer offset:sin.offset atIndex:2];
+    [enc setBytes:&params length:sizeof(params) atIndex:3];
+    const NSUInteger groups_x = (static_cast<NSUInteger>(halfu) + 31u) / 32u;
+    [enc dispatchThreadgroups:MTLSizeMake(groups_x, headsu, mu)
+        threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+  }
+  impl_->dispatches += 1;
+}
+
+void Commands::attention(Ref q, Ref keys, Ref values, Ref out, Dim m, Dim past, Dim heads,
+                         Dim kv_heads, Dim d_head) {
+  if (impl_->ran) {
+    throw std::logic_error("Commands::attention: run() was already called");
+  }
+  if (!q || !keys || !values || !out) {
+    throw std::invalid_argument("Commands::attention: invalid buffer reference");
+  }
+  const std::uint32_t mu = check_dim(m, "Commands::attention", "m");
+  const std::uint32_t pastu = check_nonneg_dim(past, "Commands::attention", "past");
+  const std::uint32_t headsu = check_dim(heads, "Commands::attention", "heads");
+  const std::uint32_t kv_headsu = check_dim(kv_heads, "Commands::attention", "kv_heads");
+  const std::uint32_t d_headu = check_dim(d_head, "Commands::attention", "d_head");
+  if (static_cast<std::uint64_t>(pastu) + static_cast<std::uint64_t>(mu) >
+      std::numeric_limits<std::uint32_t>::max()) {
+    throw std::invalid_argument("Commands::attention: past + m exceeds UINT32_MAX");
+  }
+  if (headsu % kv_headsu != 0u) {
+    throw std::invalid_argument("Commands::attention: heads must be divisible by kv_heads");
+  }
+  if (d_headu > 256u) {
+    throw std::invalid_argument("Commands::attention: d_head must be <= 256");
+  }
+
+  @autoreleasepool {
+    id<MTLComputeCommandEncoder> enc = impl_->encoder;
+    Context::Impl& ctx = impl_->context.impl();
+    const std::size_t positions = static_cast<std::size_t>(pastu) + static_cast<std::size_t>(mu);
+    const std::size_t tg_limit =
+        std::min<std::size_t>(ctx.info.threadgroup_bytes, 32768u) & ~std::size_t{15u};
+    const std::size_t per_sg_bytes = (static_cast<std::size_t>(d_headu) + 2u) * sizeof(float);
+    const std::size_t max_s_mem = tg_limit / per_sg_bytes;
+    const std::size_t max_s_threads =
+        static_cast<std::size_t>(ctx.pipelines.attention.maxTotalThreadsPerThreadgroup) / 32u;
+    const std::size_t num_sg = std::max<std::size_t>(
+        1u, std::min({std::size_t{32u}, positions, max_s_mem, max_s_threads}));
+    const NSUInteger tg_bytes =
+        static_cast<NSUInteger>(((num_sg * per_sg_bytes + 15u) / 16u) * 16u);
+    const AttentionParams params{mu,        pastu,   headsu,
+                                 kv_headsu, d_headu, static_cast<std::uint32_t>(num_sg)};
+
+    [enc setComputePipelineState:ctx.pipelines.attention];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q.buffer offset:q.offset atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)keys.buffer offset:keys.offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)values.buffer offset:values.offset atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:3];
+    [enc setBytes:&params length:sizeof(params) atIndex:4];
+    [enc setThreadgroupMemoryLength:tg_bytes atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(headsu, mu, 1)
+        threadsPerThreadgroup:MTLSizeMake(num_sg * 32u, 1, 1)];
+  }
+  impl_->dispatches += 1;
+}
+
+void Commands::swiglu(Ref gate, Ref up, Ref out, Dim n) {
+  if (impl_->ran) {
+    throw std::logic_error("Commands::swiglu: run() was already called");
+  }
+  if (!gate || !up || !out) {
+    throw std::invalid_argument("Commands::swiglu: invalid buffer reference");
+  }
+  const std::uint32_t nu = check_dim(n, "Commands::swiglu", "n");
+
+  @autoreleasepool {
+    id<MTLComputeCommandEncoder> enc = impl_->encoder;
+    Context::Impl& ctx = impl_->context.impl();
+    [enc setComputePipelineState:ctx.pipelines.swiglu];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gate.buffer offset:gate.offset atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)up.buffer offset:up.offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:2];
+    [enc setBytes:&nu length:sizeof(nu) atIndex:3];
+    const NSUInteger groups_x = (static_cast<NSUInteger>(nu) + 255u) / 256u;
+    [enc dispatchThreadgroups:MTLSizeMake(groups_x, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+  }
+  impl_->dispatches += 1;
+}
+
+void Commands::add(Ref a, Ref b, Dim n) {
+  if (impl_->ran) {
+    throw std::logic_error("Commands::add: run() was already called");
+  }
+  if (!a || !b) {
+    throw std::invalid_argument("Commands::add: invalid buffer reference");
+  }
+  const std::uint32_t nu = check_dim(n, "Commands::add", "n");
+
+  @autoreleasepool {
+    id<MTLComputeCommandEncoder> enc = impl_->encoder;
+    Context::Impl& ctx = impl_->context.impl();
+    [enc setComputePipelineState:ctx.pipelines.add];
+    [enc setBuffer:(__bridge id<MTLBuffer>)a.buffer offset:a.offset atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)b.buffer offset:b.offset atIndex:1];
+    [enc setBytes:&nu length:sizeof(nu) atIndex:2];
+    const NSUInteger groups_x = (static_cast<NSUInteger>(nu) + 255u) / 256u;
+    [enc dispatchThreadgroups:MTLSizeMake(groups_x, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
   }
   impl_->dispatches += 1;
 }

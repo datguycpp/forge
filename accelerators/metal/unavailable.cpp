@@ -47,6 +47,28 @@ void Commands::matmul(Ref, Ref, Ref, Dim, Dim, Dim, Ref) {
   throw Unavailable(kUnavailableReason);
 }
 
+void Commands::gather(Ref, Ref, Ref, Dim, Dim, Dim) {
+  throw Unavailable(kUnavailableReason);
+}
+
+void Commands::norm(Ref, Ref, Ref, Dim, Dim, float) {
+  throw Unavailable(kUnavailableReason);
+}
+
+void Commands::rope(Ref, Ref, Ref, Dim, Dim, Dim, Dim, float) {
+  throw Unavailable(kUnavailableReason);
+}
+
+void Commands::attention(Ref, Ref, Ref, Ref, Dim, Dim, Dim, Dim, Dim) {
+  throw Unavailable(kUnavailableReason);
+}
+
+void Commands::swiglu(Ref, Ref, Ref, Dim) {
+  throw Unavailable(kUnavailableReason);
+}
+
+void Commands::add(Ref, Ref, Dim) { throw Unavailable(kUnavailableReason); }
+
 void Commands::run(GpuCounters&) { throw Unavailable(kUnavailableReason); }
 
 std::shared_ptr<Context> create_context_for_test(const TestHooks&) {

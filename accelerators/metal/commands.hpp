@@ -72,7 +72,13 @@ struct TestHooks {
   std::function<bool()> fail_command_buffer;
   // create() behaves as on a machine without a Metal device.
   bool no_device = false;
+  // Go on with a device that lacks the required GPU family, to see how far it
+  // gets.
+  bool any_family = false;
 };
 std::shared_ptr<Context> create_context_for_test(const TestHooks& hooks);
+
+// The Apple GPU families the device reports, as " 1 2 3"; "" without a device.
+std::string apple_families();
 
 }  // namespace forge::metal

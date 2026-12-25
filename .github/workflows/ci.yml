@@ -19,6 +19,12 @@ jobs:
         run: cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      # What the runner's virtual GPU can do (ADR 0004 §8). Bounded: a hanging GPU
+      # must not hold up the job.
+      - name: Metal device report
+        if: runner.os == 'macOS'
+        timeout-minutes: 3
+        run: build/forge_metal_info
       # macOS only: the Rust FFI tests link the C++ core against libc++ (build.rs
       # picks `c++` from the Apple target). They run here, as extra steps of this
       # job, rather than in a separate macOS job, for two reasons: every extra

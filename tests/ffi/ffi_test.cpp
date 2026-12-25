@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <forge/formats/json.hpp>
 #include <forge/models/cached_decoder.hpp>
 #include <forge/models/generation_defaults.hpp>
 #include <forge/sampling.hpp>
@@ -22,8 +23,10 @@
 #include <iterator>
 #include <memory>
 #include <new>
+#include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -785,6 +788,30 @@ TEST(FfiErrors, ALongMessageIsCutBetweenCharacters) {
   EXPECT_GE(longest, 1022u) << "no message reached the cut";
 }
 
+TEST(FfiErrors, LongMessageCutInsideMultiByteCharactersAtEveryOffset) {
+  const std::string chars[] = {"\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"};
+  for (const std::string& utf8_char : chars) {
+    const std::size_t w = utf8_char.size();
+    SCOPED_TRACE("width " + std::to_string(w));
+    std::set<std::size_t> seen_lengths;
+    for (std::size_t shift = 0; shift < w; ++shift) {
+      std::string dir = "/nonexistent/" + std::string(shift, 'a');
+      for (int i = 0; i < 180; ++i) dir += '\x01';
+      for (int i = 0; i < 150; ++i) dir += utf8_char;
+      forge_model_t* out = nullptr;
+      ASSERT_EQ(forge_model_load(dir.c_str(), &out), FORGE_BAD_MODEL);
+      const std::string msg = forge_last_error();
+      EXPECT_TRUE(valid_utf8(msg)) << "shift " << shift;
+      EXPECT_LE(msg.size(), 1023u) << "shift " << shift;
+      EXPECT_GE(msg.size(), 1023u - (w - 1)) << "shift " << shift;
+      ASSERT_GE(msg.size(), w);
+      EXPECT_EQ(msg.substr(msg.size() - w), utf8_char) << "shift " << shift;
+      seen_lengths.insert(msg.size());
+    }
+    EXPECT_EQ(seen_lengths.size(), w);
+  }
+}
+
 TEST(FfiErrors, LastErrorIsPerThread) {
   forge_model_t* out = nullptr;
   ASSERT_EQ(forge_model_load("", &out), FORGE_BAD_MODEL);
@@ -1013,6 +1040,203 @@ TEST(FfiSession, NonFiniteLogitsDoNotConsumeTheLoan) {
   EXPECT_TRUE(message_contains("NaN")) << forge_last_error();
   EXPECT_EQ(id, -7);
   EXPECT_EQ(forge_loan_consume(session.handle, loan), FORGE_OK);
+}
+
+// Byte range [begin, end) of `name` inside a safetensors buffer.
+std::pair<std::size_t, std::size_t> tensor_byte_range(const std::string& file,
+                                                      const char* name) {
+  std::uint64_t header_len = 0;
+  std::memcpy(&header_len, file.data(), 8);
+  const std::string_view json(file.data() + 8,
+                              static_cast<std::size_t>(header_len));
+  const forge::formats::JsonValue root = forge::formats::parse_json(json);
+  const forge::formats::JsonValue* entry = root.find(name);
+  const forge::formats::JsonValue* offsets =
+      entry != nullptr ? entry->find("data_offsets") : nullptr;
+  const std::size_t payload = 8 + static_cast<std::size_t>(header_len);
+  const auto begin = static_cast<std::size_t>(offsets->as_array()[0].as_int());
+  const auto end = static_cast<std::size_t>(offsets->as_array()[1].as_int());
+  return {payload + begin, payload + end};
+}
+
+TEST(FfiSession, FailedSampleDoesNotAdvanceRandomNumbers) {
+  // Finite weights that make token 0 produce NaN, token 1 produce all +Inf
+  // (sampleable and RNG-consuming), and token 2 produce all -Inf.
+  const ScratchModel scratch(kUntied);
+  std::string file = scratch.read("model.safetensors");
+  const auto [emb_begin, emb_end] =
+      tensor_byte_range(file, "model.embed_tokens.weight");
+  const auto [norm_begin, norm_end] =
+      tensor_byte_range(file, "model.norm.weight");
+  const auto [head_begin, head_end] = tensor_byte_range(file, "lm_head.weight");
+  const std::size_t d = 12;
+  ASSERT_GE(emb_end - emb_begin, 3 * d * sizeof(float));
+  std::vector<float> emb_rows(3 * d, 0.0f);
+  // Token 0: (+Inf) + (-Inf) = NaN.
+  emb_rows[0 * d] = 1e10f;
+  emb_rows[0 * d + 1] = -1e10f;
+  // Token 1: (+Inf) + (+Inf) = +Inf.
+  emb_rows[1 * d] = 1e10f;
+  emb_rows[1 * d + 1] = 1e10f;
+  // Token 2: (-Inf) + (-Inf) = -Inf.
+  emb_rows[2 * d] = -1e10f;
+  emb_rows[2 * d + 1] = -1e10f;
+  std::memcpy(file.data() + emb_begin, emb_rows.data(),
+              emb_rows.size() * sizeof(float));
+
+  ASSERT_EQ(norm_end - norm_begin, d * sizeof(float));
+  std::vector<float> norm(d, 0.0f);
+  // Finite gain large enough that mul_gain_rows overflows n[0], n[1] to +/-Inf
+  // before matmul, avoiding fma(finite, finite, +Inf) == +Inf.
+  norm[0] = 3e38f;
+  norm[1] = 3e38f;
+  std::memcpy(file.data() + norm_begin, norm.data(), norm_end - norm_begin);
+
+  const std::size_t head_floats = (head_end - head_begin) / sizeof(float);
+  const std::size_t vocab = head_floats / d;
+  std::vector<float> head(head_floats, 0.0f);
+  for (std::size_t v = 0; v < vocab; ++v) {
+    head[v * d] = 1.0f;
+    head[v * d + 1] = 1.0f;
+  }
+  std::memcpy(file.data() + head_begin, head.data(), head_end - head_begin);
+  scratch.write("model.safetensors", file);
+
+  const Model m(scratch.dir.string());
+  struct Case {
+    std::int32_t bad_token;
+    const char* expected_msg;
+    bool expect_nan;
+  };
+  const Case cases[] = {{0, "NaN", true}, {2, "-Inf", false}};
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.expected_msg);
+    Session session(m, options(16, 0, neutral(7)));
+    Session control(m, options(16, 0, neutral(7)));
+    ASSERT_EQ(session.prefill({c.bad_token}), FORGE_OK) << forge_last_error();
+    forge_loan_t loan{};
+    forge_view_t view{};
+    ASSERT_EQ(forge_session_logits(session.handle, &loan, &view), FORGE_OK);
+    if (c.expect_nan) {
+      ASSERT_TRUE(std::any_of(view.data, view.data + view.shape[0],
+                              [](float x) { return std::isnan(x); }));
+    } else {
+      ASSERT_TRUE(std::all_of(view.data, view.data + view.shape[0],
+                              [](float x) { return x == -INFINITY; }));
+    }
+    std::int32_t id = -7;
+    EXPECT_EQ(forge_session_sample(session.handle, loan, &id), FORGE_RUNTIME);
+    EXPECT_TRUE(message_contains(c.expected_msg)) << forge_last_error();
+    EXPECT_EQ(id, -7);
+    EXPECT_EQ(forge_loan_consume(session.handle, loan), FORGE_OK);
+
+    ASSERT_EQ(forge_session_truncate(session.handle, 0), FORGE_OK);
+    ASSERT_EQ(session.prefill({1}), FORGE_OK) << forge_last_error();
+    ASSERT_EQ(control.prefill({1}), FORGE_OK) << forge_last_error();
+    const std::vector<std::int32_t> got = session.draws();
+    const std::vector<std::int32_t> want = control.draws();
+    EXPECT_EQ(got, want);
+    EXPECT_NE(control.draws(), want);
+  }
+}
+
+TEST(FfiSession, LogitsViewRemainsReadableAfterConsumeSampleAndRefusals) {
+  const Model m;
+  Session session(m, options(8, 2, penalised(11)));
+  ASSERT_EQ(session.prefill({1, 2, 3, 4, 5}), FORGE_OK);
+  forge_session_t* const s = session.handle;
+
+  forge_loan_t loan1{};
+  forge_view_t view1{};
+  ASSERT_EQ(forge_session_logits(s, &loan1, &view1), FORGE_OK);
+  const auto n = static_cast<std::size_t>(view1.shape[0]);
+  std::vector<std::uint32_t> expected(n);
+  std::memcpy(expected.data(), view1.data, n * 4);
+  const auto check_view = [&](const forge_view_t& v) {
+    ASSERT_EQ(forge_view_check(&v), FORGE_OK) << forge_last_error();
+    ASSERT_EQ(static_cast<std::size_t>(v.shape[0]), n);
+    EXPECT_EQ(std::memcmp(v.data, expected.data(), n * 4), 0);
+  };
+
+  ASSERT_EQ(forge_loan_consume(s, loan1), FORGE_OK);
+  check_view(view1);
+
+  forge_loan_t loan2{};
+  forge_view_t view2{};
+  std::int32_t id = -1;
+  ASSERT_EQ(forge_session_logits(s, &loan2, &view2), FORGE_OK);
+  ASSERT_EQ(forge_session_sample(s, loan2, &id), FORGE_OK);
+  check_view(view1);
+  check_view(view2);
+
+  forge_loan_t loan3{};
+  forge_view_t view3{};
+  ASSERT_EQ(forge_session_logits(s, &loan3, &view3), FORGE_OK);
+  const std::int32_t good[4] = {1, 2, 3, 4};
+  const std::int32_t bad_low[1] = {-1};
+  const std::int32_t bad_high[1] = {m.vocab()};
+  forge_sampling_t bad_sampling = neutral();
+  bad_sampling.top_p = 0.0f;
+  forge_loan_t dummy_loan{};
+  forge_view_t dummy_view{};
+  std::int64_t len = 0;
+
+  const std::pair<forge_status, forge_status> refusals[] = {
+      {FORGE_INVALID_ARG, forge_session_prefill(s, good, 0, nullptr)},
+      {FORGE_INVALID_ARG, forge_session_prefill(s, nullptr, 1, nullptr)},
+      {FORGE_INVALID_ARG, forge_session_prefill(s, bad_low, 1, nullptr)},
+      {FORGE_INVALID_ARG, forge_session_prefill(s, bad_high, 1, nullptr)},
+      {FORGE_CAPACITY, forge_session_prefill(s, good, 4, nullptr)},
+      {FORGE_INVALID_ARG, forge_session_decode(s, -1, nullptr)},
+      {FORGE_INVALID_ARG, forge_session_decode(s, m.vocab(), nullptr)},
+      {FORGE_INVALID_ARG, forge_session_truncate(s, -1)},
+      {FORGE_INVALID_ARG, forge_session_truncate(s, 6)},
+      {FORGE_INVALID_ARG, forge_session_set_sampling(s, &bad_sampling)},
+      {FORGE_INVALID_ARG, forge_session_set_sampling(s, nullptr)},
+      {FORGE_STALE_LOAN, forge_loan_consume(s, loan1)},
+      {FORGE_STALE_LOAN, forge_session_sample(s, loan1, &id)},
+      {FORGE_INVALID_ARG, forge_session_sample(s, loan3, nullptr)},
+      {FORGE_INVALID_ARG, forge_session_logits(s, nullptr, &dummy_view)},
+      {FORGE_INVALID_ARG, forge_session_logits(s, &dummy_loan, nullptr)},
+      {FORGE_INVALID_ARG, forge_session_length(s, nullptr)},
+  };
+  for (std::size_t i = 0; i < std::size(refusals); ++i) {
+    SCOPED_TRACE("refusal " + std::to_string(i));
+    EXPECT_EQ(refusals[i].second, refusals[i].first);
+    check_view(view1);
+  }
+  EXPECT_EQ(forge_session_length(s, &len), FORGE_OK);
+  EXPECT_EQ(len, 5);
+  EXPECT_EQ(forge_loan_consume(s, loan3), FORGE_OK);
+
+  ASSERT_EQ(session.prefill({6, 7, 8}), FORGE_OK);
+  forge_loan_t loan_full{};
+  forge_view_t view_full{};
+  ASSERT_EQ(forge_session_logits(s, &loan_full, &view_full), FORGE_OK);
+  std::vector<std::uint32_t> expected_full(n);
+  std::memcpy(expected_full.data(), view_full.data, n * 4);
+  EXPECT_EQ(forge_session_decode(s, 1, nullptr), FORGE_CAPACITY);
+  EXPECT_EQ(forge_view_check(&view_full), FORGE_OK);
+  EXPECT_EQ(std::memcmp(view_full.data, expected_full.data(), n * 4), 0);
+}
+
+TEST(FfiSession, TruncateLeavesRandomNumbersAlone) {
+  const Model m;
+  Session session(m, options(32, 0, penalised(42)));
+  Session control(m, options(32, 0, penalised(42)));
+  Session fresh(m, options(32, 0, penalised(42)));
+  ASSERT_EQ(session.prefill({1, 2, 3, 4, 5}), FORGE_OK);
+  ASSERT_EQ(control.prefill({1, 2, 3, 4, 5}), FORGE_OK);
+  ASSERT_EQ(fresh.prefill({1, 2, 3, 4, 5}), FORGE_OK);
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_EQ(session.sample(), control.sample());
+  }
+  ASSERT_EQ(forge_session_truncate(session.handle, 2), FORGE_OK);
+  ASSERT_EQ(session.prefill({3, 4, 5}), FORGE_OK);
+  const std::vector<std::int32_t> got = session.draws();
+  const std::vector<std::int32_t> want = control.draws();
+  EXPECT_EQ(got, want);
+  EXPECT_NE(fresh.draws(), want);
 }
 
 // --- cancellation ------------------------------------------------------------

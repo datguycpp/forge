@@ -387,16 +387,27 @@ GenerationConfig parse_generation_config(std::string_view json) {
     g.eos_token_ids = r.token_ids("eos_token_id", *v, kMaxTokenId);
   }
   if (const JsonValue* v = r.optional("temperature")) {
-    g.temperature = r.real("temperature", *v, 0, 100, false);
+    const double d = r.real("temperature", *v, 0, 100, false);
+    // Used as a float, where a tiny value would turn into greedy sampling.
+    if (d > 0 && static_cast<float>(d) == 0) {
+      r.reject("temperature", *v, "zero as a float");
+    }
+    g.temperature = d;
   }
   if (const JsonValue* v = r.optional("top_p")) {
-    g.top_p = r.real("top_p", *v, 0, 1, true);
+    const double d = r.real("top_p", *v, 0, 1, true);
+    if (static_cast<float>(d) == 0) r.reject("top_p", *v, "zero as a float");
+    g.top_p = d;
   }
   if (const JsonValue* v = r.optional("top_k")) {
     g.top_k = r.integer("top_k", *v, 0, kMaxTokenId);
   }
   if (const JsonValue* v = r.optional("repetition_penalty")) {
-    g.repetition_penalty = r.real("repetition_penalty", *v, 0, 100, true);
+    const double d = r.real("repetition_penalty", *v, 0, 100, true);
+    if (static_cast<float>(d) == 0) {
+      r.reject("repetition_penalty", *v, "zero as a float");
+    }
+    g.repetition_penalty = d;
   }
   if (const JsonValue* v = r.optional("do_sample")) {
     g.do_sample = r.boolean("do_sample", *v);

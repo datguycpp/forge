@@ -70,8 +70,9 @@ typedef struct forge_sampling_t {
   int32_t top_k;             // >= 0; 0 is off
   float top_p;               // in (0, 1]; 1 is off
   float repetition_penalty;  // finite, > 0; 1 is off
-  uint32_t greedy;           // 0 or 1; 1 ignores the first three
-  uint32_t reserved;         // must be 0
+  // 0 or 1; 1 ignores the first three, which must still be in range
+  uint32_t greedy;
+  uint32_t reserved;  // must be 0
   uint64_t seed;
 } forge_sampling_t;
 
@@ -80,8 +81,9 @@ typedef struct forge_model_info_t {
   int64_t max_positions;  // longest sequence the model has positions for
   uint64_t weight_bytes;  // memory the weights take
   // Ids that end a generation: those of generation_config.json and of
-  // config.json together, ascending. Borrowed: valid until the model is freed.
-  // Non-null even when the count is 0.
+  // config.json together, ascending, without repeats and leaving out ids
+  // outside the vocabulary. Borrowed: valid until the model is freed. Non-null
+  // even when the count is 0.
   const int32_t* stop_ids;
   uint64_t stop_id_count;
   // The defaults of generation_config.json: greedy when it says do_sample is

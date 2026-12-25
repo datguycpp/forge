@@ -72,6 +72,7 @@ void set_error(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 // A message longer than the buffer is cut before the UTF-8 character that does
 // not fit whole.
 void set_error(const char* fmt, ...) {
+  g_last_error[0] = '\0';
   va_list args;
   va_start(args, fmt);
   const int wanted =

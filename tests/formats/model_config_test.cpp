@@ -285,6 +285,54 @@ TEST(GenerationConfig, RangeChecks) {
   EXPECT_EQ(parse_generation_config("{\"top_p\":1}").top_p, 1.0);
 }
 
+TEST(GenerationConfig, FloatRangeChecks) {
+  const std::pair<const char*, const char*> bad[] = {
+      {"temperature", "1e-60"},
+      {"temperature", "1e-46"},
+      {"top_p", "1e-60"},
+      {"top_p", "1e-46"},
+      {"repetition_penalty", "1e-60"},
+      {"repetition_penalty", "1e-46"}};
+  for (const auto& [key, value] : bad) {
+    const std::string text = std::string("{\"") + key + "\":" + value + "}";
+    try {
+      parse_generation_config(text);
+      ADD_FAILURE() << "accepted: " << text;
+    } catch (const ParseError& e) {
+      EXPECT_NE(std::string(e.what()).find(key), std::string::npos) << e.what();
+    }
+  }
+
+  const GenerationConfig t0 = parse_generation_config("{\"temperature\":0}");
+  ASSERT_TRUE(t0.temperature.has_value());
+  EXPECT_EQ(*t0.temperature, 0.0);
+  EXPECT_EQ(static_cast<float>(*t0.temperature), 0.0f);
+
+  const GenerationConfig t_min =
+      parse_generation_config("{\"temperature\":1e-45}");
+  ASSERT_TRUE(t_min.temperature.has_value());
+  EXPECT_GT(static_cast<float>(*t_min.temperature), 0.0f);
+  EXPECT_EQ(parse_generation_config("{\"temperature\":100}").temperature,
+            100.0);
+
+  const GenerationConfig p_min = parse_generation_config("{\"top_p\":1e-45}");
+  ASSERT_TRUE(p_min.top_p.has_value());
+  EXPECT_GT(static_cast<float>(*p_min.top_p), 0.0f);
+  const GenerationConfig p_hi =
+      parse_generation_config("{\"top_p\":0.999999999999}");
+  ASSERT_TRUE(p_hi.top_p.has_value());
+  EXPECT_EQ(static_cast<float>(*p_hi.top_p), 1.0f);
+  EXPECT_EQ(parse_generation_config("{\"top_p\":1}").top_p, 1.0);
+
+  const GenerationConfig r_min =
+      parse_generation_config("{\"repetition_penalty\":1e-45}");
+  ASSERT_TRUE(r_min.repetition_penalty.has_value());
+  EXPECT_GT(static_cast<float>(*r_min.repetition_penalty), 0.0f);
+  EXPECT_EQ(parse_generation_config("{\"repetition_penalty\":100}")
+                .repetition_penalty,
+            100.0);
+}
+
 TEST(ModelConfigFuzz, MutationsParseOrThrowParseError) {
   const std::vector<std::string> seeds = {
       config(), kGeneration,

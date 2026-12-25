@@ -28,7 +28,7 @@
 // for L layers — out must be disjoint from x_in). Grouped-query: H query
 // heads over KV = kv_heads K/V heads (ADR 0008 §2); the ungrouped overloads
 // have KV = H.
-//   norm1    = rmsnorm(x_in, eps)                       [S, d_model]
+//   norm1    = rmsnorm(x_in, eps) (* g1)                [S, d_model]
 //   q,k,v    = scatter_headmajor(norm1 @ wq/wk/wv)      [H|KV, S, d_head]
 //              (+ bq/bk/bv: one F32 row add after each matmul, ADR 0008 §3)
 //   q_rope   = rope(q per head, cos, sin)                [H, S, d_head]
@@ -37,7 +37,7 @@
 //   attn_merge = scatter_rowmajor(attn_out)             [S, d_model]
 //   o_proj   = attn_merge @ wo                           [S, d_model]
 //   x_resid  = x_in + o_proj                             [S, d_model]
-//   norm2    = rmsnorm(x_resid, eps)                     [S, d_model]
+//   norm2    = rmsnorm(x_resid, eps) (* g2)              [S, d_model]
 //   mlp_gate = norm2 @ w_gate; mlp_up = norm2 @ w_up     [S, ffn]
 //   mlp_act  = swiglu(mlp_gate, mlp_up)                  [S, ffn]
 //   mlp_down = mlp_act @ w_down                          [S, d_model]
@@ -68,6 +68,14 @@ namespace forge::models {
 // bias-free aggregate initialisation compiles unchanged). There is no o_proj
 // bias: Qwen2 and the ungrouped block have none. Applied as one F32 add per
 // element right after the projection matmul (the matmul's rounding first).
+//
+// Optional norm gains (ADR 0010, Qwen2RMSNorm): rank-1 F32 contiguous
+// [d_model] views, g1 for the norm before attention, g2 for the norm before
+// the MLP. nullptr means no gain and leaves every output bit unchanged. Applied
+// as one F32 multiply per element right after the rmsnorm, in place, so with a
+// gain scratch.norm1 / norm2 hold what the projections consume (gain * norm).
+// The un-gained norm is ops::rmsnorm(x_in) resp. ops::rmsnorm(scratch.x_resid);
+// neither input is ever overwritten.
 struct BlockWeights {
   const Tensor& wq;
   const Tensor& wk;
@@ -79,6 +87,8 @@ struct BlockWeights {
   const Tensor* bq = nullptr;
   const Tensor* bk = nullptr;
   const Tensor* bv = nullptr;
+  const Tensor* g1 = nullptr;
+  const Tensor* g2 = nullptr;
 };
 
 // Dumb data: no methods, no hidden allocation; the caller owns every member.

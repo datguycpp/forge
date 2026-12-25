@@ -61,8 +61,9 @@ void check_weight(const Tensor& t, Dim rows, Dim cols, const char* name) {
   require_rank2(t, rows, cols, what);
 }
 
-// Optional bias: rank-1 F32 contiguous [width]; the caller checks nullptr.
-void check_bias(const Tensor& t, Dim width, const char* name) {
+// Optional bias or gain: rank-1 F32 contiguous [width]; the caller checks
+// nullptr.
+void check_vector(const Tensor& t, Dim width, const char* name) {
   const std::string what = std::string("weights.") + name;
   require_f32_contiguous(t, what);
   if (t.sizes().size() != 1 || t.sizes()[0] != width) {
@@ -80,6 +81,17 @@ void add_bias_rows(float* m, Dim rows, Dim width, const float* bias) {
     float* row = m + i * width;
     for (Dim j = 0; j < width; ++j) {
       row[j] = row[j] + bias[j];
+    }
+  }
+}
+
+// Norm gain on a contiguous [rows, width] buffer, in place: one F32 multiply
+// per element (ADR 0010). A lone multiply, so nothing can be fused into it.
+void mul_gain_rows(float* m, Dim rows, Dim width, const float* gain) {
+  for (Dim i = 0; i < rows; ++i) {
+    float* row = m + i * width;
+    for (Dim j = 0; j < width; ++j) {
+      row[j] = row[j] * gain[j];
     }
   }
 }
@@ -108,9 +120,11 @@ void validate_block_weights(const BlockWeights& weights, Dim d_model,
   check_weight(weights.w_gate, d_model, ffn, "w_gate");
   check_weight(weights.w_up, d_model, ffn, "w_up");
   check_weight(weights.w_down, ffn, d_model, "w_down");
-  if (weights.bq != nullptr) check_bias(*weights.bq, d_model, "bq");
-  if (weights.bk != nullptr) check_bias(*weights.bk, kv_dim, "bk");
-  if (weights.bv != nullptr) check_bias(*weights.bv, kv_dim, "bv");
+  if (weights.bq != nullptr) check_vector(*weights.bq, d_model, "bq");
+  if (weights.bk != nullptr) check_vector(*weights.bk, kv_dim, "bk");
+  if (weights.bv != nullptr) check_vector(*weights.bv, kv_dim, "bv");
+  if (weights.g1 != nullptr) check_vector(*weights.g1, d_model, "g1");
+  if (weights.g2 != nullptr) check_vector(*weights.g2, d_model, "g2");
 }
 
 void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
@@ -209,6 +223,8 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
   const std::string n_bq = "weights.bq";
   const std::string n_bk = "weights.bk";
   const std::string n_bv = "weights.bv";
+  const std::string n_g1 = "weights.g1";
+  const std::string n_g2 = "weights.g2";
 
   const std::vector<Member> members = {
       {&scratch.attn.q_s, &n_attn_qs, {s, d_head}},
@@ -260,6 +276,8 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
   if (weights.bq != nullptr) inputs.emplace_back(weights.bq, &n_bq);
   if (weights.bk != nullptr) inputs.emplace_back(weights.bk, &n_bk);
   if (weights.bv != nullptr) inputs.emplace_back(weights.bv, &n_bv);
+  if (weights.g1 != nullptr) inputs.emplace_back(weights.g1, &n_g1);
+  if (weights.g2 != nullptr) inputs.emplace_back(weights.g2, &n_g2);
   for (std::size_t i = 0; i < members.size(); ++i) {
     const Tensor& owned = *members[i].t;
     const std::string& oname = *members[i].name;
@@ -287,6 +305,10 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
 
   // --- the layer -----------------------------------------------------------
   ops::rmsnorm(x_in, scratch.norm1, eps);
+  if (weights.g1 != nullptr) {
+    mul_gain_rows(static_cast<float*>(scratch.norm1.data()), s, d_model,
+                  static_cast<const float*>(weights.g1->data()));
+  }
 
   // proj is rewritten per projection; the matmul output is a contiguous
   // [S, kv_dim] prefix view of proj's storage when kv_dim < d_model (the
@@ -338,6 +360,10 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
   ops::add(x_in, scratch.o_proj, scratch.x_resid);
 
   ops::rmsnorm(scratch.x_resid, scratch.norm2, eps);
+  if (weights.g2 != nullptr) {
+    mul_gain_rows(static_cast<float*>(scratch.norm2.data()), s, d_model,
+                  static_cast<const float*>(weights.g2->data()));
+  }
   ops::matmul(scratch.norm2, weights.w_gate, scratch.mlp_gate);
   ops::matmul(scratch.norm2, weights.w_up, scratch.mlp_up);
   ops::swiglu(scratch.mlp_gate, scratch.mlp_up, scratch.mlp_act);

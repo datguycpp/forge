@@ -52,7 +52,11 @@ struct TensorInfo {
   // Little-endian elements, exactly numel * stored_dtype_size(dtype) bytes.
   // Not necessarily aligned for the element type: convert, or copy with
   // memcpy; never read through a typed pointer.
+  // Empty for the entries of a SafetensorsFile.
   std::span<const std::byte> data;
+  std::size_t offset = 0;  // of the data, from the start of the file
+
+  std::size_t byte_size() const;  // numel * stored_dtype_size(dtype)
 };
 
 struct SafetensorsIndex {
@@ -69,18 +73,14 @@ struct SafetensorsIndex {
 SafetensorsIndex parse_safetensors(std::span<const std::byte> file,
                                    const SafetensorsLimits& limits = {});
 
-// A read-only memory mapping of a Safetensors file. Move-only; tensor data is
-// never copied. Spans are valid while the object that holds the mapping
-// lives (moving it does not move the mapping).
-//
-// The size is checked once, at open. If another process truncates the file
-// while it is mapped, reading a page past the new end raises SIGBUS; a
-// process that rewrites it in place changes the weights under the reader.
-// Do not modify a model file that is in use.
+// An open Safetensors file whose header has been read and checked. Move-only.
+// Tensor data is read on request, never mapped: a file that another process
+// shortens gives a ParseError, not a SIGBUS. A process that rewrites the file
+// in place still changes the weights under the reader.
 class SafetensorsFile {
  public:
-  // Throws ParseError when the path is not a readable regular file or its
-  // contents are invalid.
+  // Reads only the header. Throws ParseError when the path is not a readable
+  // regular file or its header does not describe a file of its size.
   static SafetensorsFile open(const std::filesystem::path& path,
                               const SafetensorsLimits& limits = {});
 
@@ -90,6 +90,7 @@ class SafetensorsFile {
   SafetensorsFile& operator=(const SafetensorsFile&) = delete;
   ~SafetensorsFile();
 
+  // In these entries `data` is empty; use byte_size() and read().
   const std::vector<TensorInfo>& tensors() const { return index_.tensors; }
   const TensorInfo* find(std::string_view name) const {
     return index_.find(name);
@@ -98,12 +99,19 @@ class SafetensorsFile {
     return index_.metadata;
   }
 
+  // Copies out.size() bytes of the data of `tensor`, an entry of this file,
+  // starting at its byte `first`. Any number of threads may read at once.
+  // Throws std::invalid_argument when the range is not inside the tensor,
+  // ParseError when the file no longer has the bytes or cannot be read; `out`
+  // is then unspecified.
+  void read(const TensorInfo& tensor, std::size_t first,
+            std::span<std::byte> out) const;
+
  private:
   SafetensorsFile() = default;
-  void unmap() noexcept;
+  void close() noexcept;
 
-  void* map_ = nullptr;
-  std::size_t map_size_ = 0;
+  int fd_ = -1;
   SafetensorsIndex index_;
 };
 

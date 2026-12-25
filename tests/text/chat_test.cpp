@@ -124,4 +124,47 @@ TEST(Chat, RefusesAnUnknownOrMissingTemplate) {
                formats::ParseError);
 }
 
+TEST(Chat, RefusesTokenizerWithoutSpecialChatTokens) {
+  const std::string base = cli_test::read_file(
+      std::filesystem::path(FORGE_TOKENIZER_DATA_DIR) / "tokenizer.json");
+  const auto replace_one = [](std::string text, const std::string& from,
+                              const std::string& to) {
+    const std::size_t at = text.find(from);
+    EXPECT_NE(at, std::string::npos) << from;
+    if (at != std::string::npos) text.replace(at, from.size(), to);
+    return text;
+  };
+  const std::string im_start =
+      R"({"id":1970,"content":"<|im_start|>","single_word":false,)"
+      R"("lstrip":false,"rstrip":false,"normalized":false,"special":true})";
+  const std::string im_end =
+      R"({"id":1971,"content":"<|im_end|>","single_word":false,)"
+      R"("lstrip":false,"rstrip":false,"normalized":false,"special":true})";
+
+  const std::vector<std::pair<std::string, const char*>> cases = {
+      {replace_one(base, "\"<|im_start|>\"", "\"<|im_start_x|>\""),
+       "<|im_start|>"},
+      {replace_one(base, "\"<|im_end|>\"", "\"<|im_end_x|>\""), "<|im_end|>"},
+      {replace_one(
+           base, im_start,
+           replace_one(im_start, "\"special\":true", "\"special\":false")),
+       "<|im_start|>"},
+      {replace_one(
+           base, im_end,
+           replace_one(im_end, "\"special\":true", "\"special\":false")),
+       "<|im_end|>"},
+  };
+  for (const auto& [json, token] : cases) {
+    const text::Tokenizer modified = text::Tokenizer::from_json(json);
+    try {
+      text::ChatTemplate::load(modified, FORGE_CLI_DATA_DIR);
+      ADD_FAILURE() << "accepted tokenizer without special " << token;
+    } catch (const formats::ParseError& e) {
+      const std::string what = e.what();
+      EXPECT_NE(what.find("no special token"), std::string::npos) << what;
+      EXPECT_NE(what.find(token), std::string::npos) << what;
+    }
+  }
+}
+
 }  // namespace

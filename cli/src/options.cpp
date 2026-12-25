@@ -64,9 +64,16 @@ std::optional<std::uint64_t> unsigned_number(std::string_view s,
   return value;
 }
 
-// A decimal number as F32: no hex, inf, nan, blanks or trailing characters,
-// and nothing that overflows F32.
-std::optional<float> decimal(const std::string& s) {
+bool is_zero_text(std::string_view s) {
+  const std::string_view mantissa = s.substr(0, s.find_first_of("eE"));
+  return mantissa.find_first_of("123456789") == std::string_view::npos;
+}
+
+// A decimal number checked as double before narrowing to F32: no hex, inf,
+// nan, blanks or trailing characters, nothing that overflows F32, and nothing
+// non-zero that rounds to 0 as F32. The program never calls setlocale, so
+// std::strtod reads the C locale.
+std::optional<double> decimal(const std::string& s) {
   if (s.empty() || s.find_first_not_of("0123456789.eE+-") != s.npos) {
     return std::nullopt;
   }
@@ -78,7 +85,10 @@ std::optional<float> decimal(const std::string& s) {
       std::fabs(value) > std::numeric_limits<float>::max()) {
     return std::nullopt;
   }
-  return static_cast<float>(value);
+  if (static_cast<float>(value) == 0.0f && !is_zero_text(s)) {
+    return std::nullopt;
+  }
+  return value;
 }
 
 }  // namespace
@@ -203,16 +213,18 @@ std::optional<std::string> parse_options(std::span<const char* const> args,
       out.threads = static_cast<int>(*n);
     } else if (flag == "--temperature") {
       const auto x = decimal(value);
-      if (!x || !(*x >= 0)) return bad("a number of 0 or more");
-      out.temperature = *x;
+      if (!x || value[0] == '-' || !(*x >= 0.0)) {
+        return bad("a number of 0 or more");
+      }
+      out.temperature = static_cast<float>(*x);
     } else if (flag == "--top-p") {
       const auto x = decimal(value);
-      if (!x || !(*x > 0 && *x <= 1)) return bad("a number in (0, 1]");
-      out.top_p = *x;
+      if (!x || !(*x > 0.0 && *x <= 1.0)) return bad("a number in (0, 1]");
+      out.top_p = static_cast<float>(*x);
     } else {
       const auto x = decimal(value);
-      if (!x || !(*x > 0)) return bad("a number above 0");
-      out.repetition_penalty = *x;
+      if (!x || !(*x > 0.0)) return bad("a number above 0");
+      out.repetition_penalty = static_cast<float>(*x);
     }
   }
   if (out.model.empty()) return std::string("--model is required");

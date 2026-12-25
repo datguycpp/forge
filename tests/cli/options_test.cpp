@@ -53,6 +53,29 @@ TEST(Options, Accepted) {
   EXPECT_TRUE(o.version);
 }
 
+TEST(Options, AcceptedEdgeNumbers) {
+  const std::vector<std::pair<const char*, float>> temp_ok = {
+      {"0", 0.0f},  {"0.0", 0.0f}, {"0e5", 0.0f},  {".5", 0.5f},
+      {"1.", 1.0f}, {"1e0", 1.0f}, {"+0.7", 0.7f}, {"1.0", 1.0f},
+  };
+  for (const auto& [text, want] : temp_ok) {
+    Options o;
+    ASSERT_FALSE(parse({"--model", "m", "--temperature", text}, o)) << text;
+    EXPECT_EQ(o.temperature, want) << text;
+  }
+  const std::vector<std::pair<const char*, float>> positive_ok = {
+      {".5", 0.5f}, {"1.", 1.0f}, {"1e0", 1.0f}, {"+0.7", 0.7f}, {"1.0", 1.0f},
+  };
+  for (const auto& [text, want] : positive_ok) {
+    Options o;
+    ASSERT_FALSE(parse({"--model", "m", "--top-p", text}, o)) << text;
+    EXPECT_EQ(o.top_p, want) << text;
+    ASSERT_FALSE(parse({"--model", "m", "--repetition-penalty", text}, o))
+        << text;
+    EXPECT_EQ(o.repetition_penalty, want) << text;
+  }
+}
+
 TEST(Options, Refused) {
   const std::vector<std::vector<const char*>> bad = {
       {},
@@ -111,6 +134,38 @@ TEST(Options, RefusedNumbers) {
     const auto error = parse({"--model", "m", flag, value}, o);
     ASSERT_TRUE(error) << flag << " " << value;
     EXPECT_NE(error->find(flag), std::string::npos) << *error;
+  }
+}
+
+TEST(Options, RefusedEdgeNumbers) {
+  struct Case {
+    const char* flag;
+    const char* value;
+    const char* expected;
+  };
+  const std::vector<Case> cases = {
+      {"--temperature", "-0", "a number of 0 or more"},
+      {"--temperature", "-0.0", "a number of 0 or more"},
+      {"--temperature", "-1e-50", "a number of 0 or more"},
+      {"--temperature", "-1e-400", "a number of 0 or more"},
+      {"--temperature", "1e-50", "a number of 0 or more"},
+      {"--temperature", "1e-400", "a number of 0 or more"},
+      {"--top-p", "1e-50", "a number in (0, 1]"},
+      {"--top-p", "1e-400", "a number in (0, 1]"},
+      {"--top-p", "1.00000001", "a number in (0, 1]"},
+      {"--top-p", "-0", "a number in (0, 1]"},
+      {"--top-p", "-0.0", "a number in (0, 1]"},
+      {"--repetition-penalty", "1e-50", "a number above 0"},
+      {"--repetition-penalty", "1e-400", "a number above 0"},
+      {"--repetition-penalty", "-0", "a number above 0"},
+      {"--repetition-penalty", "-0.0", "a number above 0"},
+  };
+  for (const auto& c : cases) {
+    Options o;
+    const auto error = parse({"--model", "m", c.flag, c.value}, o);
+    ASSERT_TRUE(error) << c.flag << " " << c.value;
+    EXPECT_NE(error->find(c.flag), std::string::npos) << *error;
+    EXPECT_NE(error->find(c.expected), std::string::npos) << *error;
   }
 }
 

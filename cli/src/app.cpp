@@ -17,6 +17,7 @@
 #include <new>
 #include <optional>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <system_error>
 #include <vector>
@@ -44,7 +45,10 @@ void say(Io& io, const std::string& line) { io.write_err(line + "\n"); }
 
 // Standard output: stops the program when it cannot be written any more.
 void write_out(Io& io, std::string_view text) {
-  const int error = io.write_out(text);
+  int error = 0;
+  do {
+    error = io.write_out(text);
+  } while (error == EINTR);
   if (error == 0) return;
   if (error == EPIPE) throw Stop{0};  // the reader has had enough
   die(io,
@@ -75,31 +79,6 @@ auto loading(Io& io, const std::string& what, F&& step) {
   } catch (const std::exception& e) {
     die(io, "cannot load " + what + ": " + message_of(e));
   }
-}
-
-sampling::SamplingParams sampling_params(const Options& options,
-                                         const models::LoadedModel& model) {
-  sampling::SamplingParams p;
-  if (model.generation) {
-    const formats::GenerationConfig& g = *model.generation;
-    if (g.temperature) p.temperature = static_cast<float>(*g.temperature);
-    if (g.top_k) p.top_k = static_cast<int>(*g.top_k);
-    if (g.top_p) p.top_p = static_cast<float>(*g.top_p);
-    if (g.repetition_penalty) {
-      p.repetition_penalty = static_cast<float>(*g.repetition_penalty);
-    }
-    // do_sample false means greedy, unless a sampling flag asks otherwise.
-    p.greedy = g.do_sample.has_value() && !*g.do_sample &&
-               !options.temperature && !options.top_k && !options.top_p;
-  }
-  if (options.temperature) p.temperature = *options.temperature;
-  if (options.top_k) p.top_k = *options.top_k;
-  if (options.top_p) p.top_p = *options.top_p;
-  if (options.repetition_penalty) {
-    p.repetition_penalty = *options.repetition_penalty;
-  }
-  if (options.greedy) p.greedy = true;
-  return p;
 }
 
 std::size_t half_of_memory() {
@@ -165,16 +144,18 @@ struct Session {
     if (options.print_ids) say(io, ids_line("prompt ids:", prompt));
     const bool terminal = io.out_is_terminal();
     int write_error = 0;
-    const Generation g =
-        generate(source, tokenizer, prompt, sampler, generate_options,
-                 [&](std::string_view piece) {
-                   write_error = terminal ? io.write_out(terminal_safe(piece))
-                                          : io.write_out(piece);
-                   return write_error == 0;
-                 });
+    Generation g = generate(source, tokenizer, prompt, sampler,
+                            generate_options, [&](std::string_view piece) {
+                              write_error =
+                                  terminal ? io.write_out(terminal_safe(piece))
+                                           : io.write_out(piece);
+                              return write_error == 0;
+                            });
     if (write_error == EPIPE) throw Stop{0};
     // An interrupted blocking write is the user's Ctrl-C, not a failure.
-    if (write_error != 0 && write_error != EINTR) {
+    if (write_error == EINTR) {
+      g.reason = StopReason::Cancelled;
+    } else if (write_error != 0) {
       die(io, "cannot write standard output: " +
                   std::system_category().message(write_error));
     }
@@ -263,7 +244,7 @@ void interactive(Session& s, const text::ChatTemplate& chat) {
       say(s.io, "forge: conversation cleared");
       continue;
     }
-    if (line[0] == '/' && line.find(' ') == std::string::npos) {
+    if (line[0] == '/' && line.find_first_of(" \t") == std::string::npos) {
       say(s.io, "forge: unknown command '" + printable(line) +
                     "' (commands: /reset, /exit)");
       continue;
@@ -275,11 +256,14 @@ void interactive(Session& s, const text::ChatTemplate& chat) {
 
     messages.push_back({"user", std::move(line)});
     const std::vector<std::int32_t> ids = chat.render_ids(messages, true);
-    s.io.clear_interrupt();
     try {
       const Generation g = s.answer(ids);
+      std::span<const std::int32_t> shown_ids = g.ids;
+      if (g.reason == StopReason::Eos && !shown_ids.empty()) {
+        shown_ids = shown_ids.first(shown_ids.size() - 1);
+      }
       // What the user saw is what the model is told it said.
-      messages.push_back({"assistant", s.tokenizer.decode(g.ids)});
+      messages.push_back({"assistant", s.tokenizer.decode(shown_ids)});
     } catch (const PromptTooLong& e) {
       messages.pop_back();
       say(s.io, std::string("forge: the conversation no longer fits: ") +
@@ -341,7 +325,8 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
   }
   std::optional<sampling::Sampler> sampler;
   try {
-    sampler.emplace(source.vocab_size(), sampling_params(options, model), seed);
+    sampler.emplace(source.vocab_size(),
+                    sampling_params(options, model.generation), seed);
   } catch (const std::invalid_argument& e) {
     die(io, "unusable sampling parameters: " + message_of(e));
   }
@@ -367,6 +352,32 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
 }
 
 }  // namespace
+
+sampling::SamplingParams sampling_params(
+    const Options& options,
+    const std::optional<formats::GenerationConfig>& generation) {
+  sampling::SamplingParams p;
+  if (generation) {
+    const formats::GenerationConfig& g = *generation;
+    if (g.temperature) p.temperature = static_cast<float>(*g.temperature);
+    if (g.top_k) p.top_k = static_cast<int>(*g.top_k);
+    if (g.top_p) p.top_p = static_cast<float>(*g.top_p);
+    if (g.repetition_penalty) {
+      p.repetition_penalty = static_cast<float>(*g.repetition_penalty);
+    }
+    // do_sample false means greedy, unless a sampling flag asks otherwise.
+    p.greedy = g.do_sample.has_value() && !*g.do_sample &&
+               !options.temperature && !options.top_k && !options.top_p;
+  }
+  if (options.temperature) p.temperature = *options.temperature;
+  if (options.top_k) p.top_k = *options.top_k;
+  if (options.top_p) p.top_p = *options.top_p;
+  if (options.repetition_penalty) {
+    p.repetition_penalty = *options.repetition_penalty;
+  }
+  if (options.greedy) p.greedy = true;
+  return p;
+}
 
 int run(const Options& options, Io& io, const Settings& settings) {
   try {

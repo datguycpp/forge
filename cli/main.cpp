@@ -28,14 +28,14 @@ extern "C" void on_interrupt(int) {
   errno = saved;
 }
 
-int write_all(int fd, std::string_view text) {
+int write_all(int fd, std::string_view text, bool stop_on_interrupt) {
   while (!text.empty()) {
     const ssize_t n = ::write(fd, text.data(), text.size());
     if (n >= 0) {
       text.remove_prefix(static_cast<std::size_t>(n));
     } else if (errno != EINTR) {
       return errno;
-    } else if (interrupted.load()) {
+    } else if (stop_on_interrupt && interrupted.load()) {
       return EINTR;
     }
   }
@@ -45,10 +45,10 @@ int write_all(int fd, std::string_view text) {
 class PosixIo final : public forge::cli::Io {
  public:
   int write_out(std::string_view text) override {
-    return write_all(STDOUT_FILENO, text);
+    return write_all(STDOUT_FILENO, text, true);
   }
   void write_err(std::string_view text) override {
-    write_all(STDERR_FILENO, text);  // nowhere left to report a failure
+    write_all(STDERR_FILENO, text, false);  // nowhere left to report a failure
   }
 
   Read read_all(std::string& into, std::size_t max_bytes) override {
@@ -102,16 +102,21 @@ class PosixIo final : public forge::cli::Io {
   }
 
   void clear_interrupt() override {
+    // Clear the flag before draining the pipe: a signal arriving in between
+    // may have its wake byte drained, but `interrupted` stays true so fill()
+    // notices it before polling. The reverse order loses the flag, and
+    // sigprocmask would not block delivery to a worker thread.
+    interrupted.store(false);
     char drain[64];
     while (wake_pipe[0] >= 0 && ::read(wake_pipe[0], drain, sizeof drain) > 0) {
     }
-    interrupted.store(false);
   }
 
  private:
   // Appends what standard input has next.
   Read fill(std::string& into) {
     for (;;) {
+      if (interrupted.load()) return Read::Interrupted;
       pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {wake_pipe[0], POLLIN, 0}};
       // A negative descriptor is ignored by poll.
       if (::poll(fds, 2, -1) < 0) {

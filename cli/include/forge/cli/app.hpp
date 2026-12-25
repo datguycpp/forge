@@ -5,6 +5,9 @@
 #include <atomic>
 #include <cstddef>
 #include <forge/cli/options.hpp>
+#include <forge/formats/model_config.hpp>
+#include <forge/sampling.hpp>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -34,6 +37,11 @@ struct Settings {
   // Cap on the decoder's workspace. 0: half of the physical memory.
   std::size_t memory_limit = 0;
 };
+
+// The model's sampling defaults with the options applied on top (ADR 0015).
+sampling::SamplingParams sampling_params(
+    const Options& options,
+    const std::optional<formats::GenerationConfig>& generation);
 
 // Returns the exit code: 0 ok, 1 runtime error, 2 usage error.
 int run(const Options& options, Io& io, const Settings& settings = {});

@@ -107,7 +107,8 @@ struct GenerateOptions {
 // The sampler sees the prompt and the generated ids as history, and must have
 // been built for source.vocab_size(). The EOS token's text is not emitted;
 // neither is that of any other special token. The pieces passed to `sink` are
-// whole UTF-8 characters and join to tokenizer.decode() of the ids.
+// whole UTF-8 characters and join to tokenizer.decode() of the ids without
+// the stopping EOS id (unless `sink` stopped early).
 // Throws PromptTooLong before doing anything, std::invalid_argument on a prompt
 // id outside the vocabulary.
 Generation generate(LogitsSource& source, const text::Tokenizer& tokenizer,

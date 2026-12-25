@@ -314,6 +314,45 @@ if(FORGE_BUILD_TESTS)
   gtest_discover_tests(forge_loader_tests)
 endif()
 
+# --- Chat template and command-line program (F-21, ADR 0015) -----------------
+target_sources(forge_text PRIVATE text/src/chat.cpp)
+
+add_library(forge_cli_core STATIC
+  cli/src/app.cpp
+  cli/src/generate.cpp
+  cli/src/options.cpp
+)
+target_include_directories(forge_cli_core PUBLIC cli/include)
+target_link_libraries(forge_cli_core PUBLIC forge::models forge::text)
+target_compile_definitions(forge_cli_core
+  PRIVATE FORGE_VERSION="${PROJECT_VERSION}")
+add_executable(forge_cli cli/main.cpp)
+target_link_libraries(forge_cli PRIVATE forge_cli_core)
+set_target_properties(forge_cli PROPERTIES OUTPUT_NAME forge)
+
+if(FORGE_BUILD_TESTS)
+  add_executable(forge_cli_tests
+    tests/cli/app_test.cpp
+    tests/cli/generate_test.cpp
+    tests/cli/options_test.cpp
+    tests/text/chat_test.cpp
+  )
+  target_link_libraries(forge_cli_tests
+    PRIVATE forge_cli_core GTest::gtest_main)
+  target_include_directories(forge_cli_tests PRIVATE tests)
+  target_compile_definitions(forge_cli_tests PRIVATE
+    FORGE_CLI_EXECUTABLE="$<TARGET_FILE:forge_cli>"
+    FORGE_CLI_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data/cli"
+    FORGE_TOKENIZER_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data/tokenizer"
+    FORGE_TINY_MODEL_DIR="${CMAKE_SOURCE_DIR}/tests/data/tiny_model")
+  add_dependencies(forge_cli_tests forge_cli)
+  gtest_discover_tests(forge_cli_tests)
+
+  # Driven by tools/compare_generation.py against transformers.
+  add_executable(forge_chat_cases tests/text/chat_cases.cpp)
+  target_link_libraries(forge_chat_cases PRIVATE forge::text)
+endif()
+
 # --- Benchmarks (I-4) --------------------------------------------------------
 # M1 baseline: the naive kernels measured as the permanent "before" for
 # Phases 5-6. No optimization claims live here (see docs/benchmarks/).

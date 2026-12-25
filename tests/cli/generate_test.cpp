@@ -62,7 +62,9 @@ struct Scripted : cli::LogitsSource {
   std::size_t bytes_required(std::int64_t n) const override {
     return static_cast<std::size_t>(n * n);
   }
-  void reserve(std::int64_t capacity) override { reserved = capacity; }
+  void reserve(std::int64_t capacity, std::size_t) override {
+    reserved = capacity;
+  }
   std::span<const float> next(std::span<const std::int32_t> ids,
                               const std::atomic<bool>*) override {
     if (lengths.empty()) prompt = ids.size();
@@ -216,9 +218,11 @@ TEST(Generate, ContinuesTheTinyModelsLikeTheirReference) {
     ASSERT_FALSE(want.empty()) << name;
     const models::LoadedModel model = models::load_model(dir);
     cli::DecoderSource source(model);
+    cli::UncachedDecoderSource uncached(model);
     cli::GenerateOptions options;  // no EOS: the reference has none
     options.max_new_tokens = static_cast<std::int64_t>(want.size());
     EXPECT_EQ(play(source, prompt, options).g.ids, want) << name;
+    EXPECT_EQ(play(uncached, prompt, options).g.ids, want) << name;
   }
 }
 
@@ -310,18 +314,69 @@ TEST(Generate, DecoderSourceStopsForACancelAndRunsWithout) {
   forge::cli_test::TempDir dir;
   forge::cli_test::compose_tiny_model(dir.path);
   const models::LoadedModel model = models::load_model(dir.path);
-  cli::DecoderSource source(model);
-  const std::vector<std::int32_t> ids{1, 2, 3};
-  EXPECT_THROW(source.next(ids, nullptr), std::invalid_argument);
-  source.reserve(3);
-  std::atomic<bool> flag{true};
-  EXPECT_TRUE(source.next(ids, &flag).empty());
-  flag = false;
-  const auto checked = source.next(ids, &flag);
-  const std::vector<float> first(checked.begin(), checked.end());
-  ASSERT_EQ(first.size(), 2000u);
-  const auto plain = source.next(ids, nullptr);
-  EXPECT_TRUE(std::equal(first.begin(), first.end(), plain.begin()));
+  cli::DecoderSource cached(model);
+  cli::UncachedDecoderSource uncached(model);
+  for (cli::LogitsSource* each :
+       std::initializer_list<cli::LogitsSource*>{&cached, &uncached}) {
+    cli::LogitsSource& source = *each;
+    const std::vector<std::int32_t> ids{1, 2, 3};
+    EXPECT_THROW(source.next(ids, nullptr), std::invalid_argument);
+    source.reserve(3, static_cast<std::size_t>(-1));
+    std::atomic<bool> flag{true};
+    EXPECT_TRUE(source.next(ids, &flag).empty());
+    flag = false;
+    const auto checked = source.next(ids, &flag);
+    const std::vector<float> first(checked.begin(), checked.end());
+    ASSERT_EQ(first.size(), 2000u);
+    const auto plain = source.next(ids, nullptr);
+    EXPECT_TRUE(std::equal(first.begin(), first.end(), plain.begin()));
+  }
+}
+
+// Turns that share a start, diverge, shrink, grow and are cancelled: every
+// call gives the uncached bits, and only the common prefix is kept.
+TEST(Generate, DecoderSourceKeepsTheCommonPrefixAndGivesTheUncachedBits) {
+  forge::cli_test::TempDir dir;
+  forge::cli_test::compose_tiny_model(dir.path);
+  const models::LoadedModel model = models::load_model(dir.path);
+  cli::DecoderSource cached(model);
+  cli::UncachedDecoderSource uncached(model);
+  const std::size_t all = static_cast<std::size_t>(-1);
+  cached.reserve(8, all);
+  uncached.reserve(128, all);
+  struct Turn {
+    std::vector<std::int32_t> ids;
+    std::int64_t reused;
+  };
+  const Turn turns[] = {{{1, 2, 3}, 0},
+                        {{1, 2, 3, 4}, 3},
+                        {{1, 2, 3, 4}, 3},
+                        {{1, 2, 9, 4, 5}, 2},
+                        {{1, 2}, 1},
+                        {{7}, 0},
+                        {{7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, 1}};
+  for (const Turn& t : turns) {
+    // Beyond what was asked for, but within the whole context: no new cache.
+    if (t.ids.size() > 8) cached.reserve(10, all);
+    const auto got = cached.next(t.ids, nullptr);
+    const auto want = uncached.next(t.ids, nullptr);
+    ASSERT_EQ(got.size(), want.size());
+    EXPECT_TRUE(std::equal(got.begin(), got.end(), want.begin()))
+        << t.ids.size();
+    EXPECT_EQ(cached.reused_positions(), t.reused) << t.ids.size();
+  }
+  // A limit below the whole context: the cache has what was asked for, and
+  // growing it starts afresh.
+  cli::DecoderSource small(model);
+  small.reserve(4, small.bytes_required(4));
+  const std::vector<std::int32_t> ids{1, 2, 3, 4, 5};
+  EXPECT_THROW(small.next(ids, nullptr), std::invalid_argument);
+  small.next(std::span(ids).first(4), nullptr);
+  small.reserve(5, small.bytes_required(5));
+  const auto got = small.next(ids, nullptr);
+  const auto want = uncached.next(ids, nullptr);
+  EXPECT_TRUE(std::equal(got.begin(), got.end(), want.begin()));
+  EXPECT_EQ(small.reused_positions(), 0);
 }
 
 }  // namespace

@@ -6,7 +6,7 @@
         --forge BUILD/forge --work SCRATCH [--only NAME,...]
     python -I tools/compare_generation.py fixtures --tiny TINY_DIR/tied
 
-`bench --model DIR --forge BUILD/forge` times uncached generation (standard
+`bench --model DIR --forge BUILD/forge` times generation (standard
 library only). `fixtures` rewrites tests/data/cli/{chat_cases,tiny_expected}.json from the
 committed tiny tokenizer, chat template and tiny model: the CI references.
 Needs torch, transformers and tokenizers. Runs offline.
@@ -362,7 +362,14 @@ def run_greedy(args):
                          if line.startswith(("prompt ids:", "output ids:")))
             forge_prompt = [int(i) for i in lines["prompt ids"].split()]
             forge = [int(i) for i in lines["output ids"].split()]
+            # The same run with the whole sequence recomputed at every step.
+            plain = subprocess.run(command + ["--no-cache"], input=text.encode(),
+                                   capture_output=True, check=True)
+            plain_ids = next(line for line in plain.stderr.decode().splitlines()
+                             if line.startswith("output ids:")).split(":", 1)[1]
             row = {
+                "forge_no_cache_equal": [int(i) for i in plain_ids.split()] == forge
+                and plain.stdout == done.stdout,
                 "name": name, "raw": raw, "penalty": penalty, "prompt_tokens": len(ids),
                 "new_tokens": len(forge), "prompt_ids_equal": forge_prompt == ids,
                 "seconds": round(time.time() - began, 1),
@@ -387,12 +394,14 @@ def run_greedy(args):
             rows.append(row)
             print(f"{name:14} penalty {penalty}: prompt {len(ids):5} new {len(forge):3} "
                   f"prompt ids {'same' if row['prompt_ids_equal'] else 'DIFFER'}, "
+                  f"forge --no-cache {'same' if row['forge_no_cache_equal'] else 'DIFFER'}, "
                   f"no cache {'same' if row['no_cache'] else 'DIFFER'}, "
                   f"cache {'same' if row['cache'] else 'DIFFER'}, "
                   f"smallest gap {row['no_cache_smallest_gap']:.3g}, {row['seconds']} s",
                   flush=True)
             (work / "greedy.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1))
-    bad = [r for r in rows if not (r["no_cache"] and r["cache"] and r["prompt_ids_equal"])]
+    bad = [r for r in rows if not (r["no_cache"] and r["cache"] and r["prompt_ids_equal"]
+                                   and r["forge_no_cache_equal"])]
     print(f"transformers {transformers.__version__}, torch {torch.__version__}: "
           f"{len(rows)} runs, {sum(r['new_tokens'] >= args.tokens for r in rows)} of full length, "
           f"{len(bad)} with a difference")
@@ -405,7 +414,7 @@ BENCH_SENTENCE = "The history of the printing press is long. "
 
 
 def run_bench(args):
-    """Uncached generation speed through the CLI, as rows for docs/benchmarks/."""
+    """Generation speed through the CLI, as rows for docs/benchmarks/."""
     print("| repeats | prompt tokens | trial | load average | load s | first token s "
           "| tokens/s after the first | generation s | peak MiB |")
     print("|---|---|---|---|---|---|---|---|---|")
@@ -414,7 +423,8 @@ def run_bench(args):
             before = os.getloadavg()[0]
             done = subprocess.run(
                 [args.forge, "--model", args.model, "--raw", "--prompt", "-", "--greedy",
-                 "--repetition-penalty", "1.1", "--max-tokens", "32", "--stats"],
+                 "--repetition-penalty", "1.1", "--max-tokens", "32", "--stats"]
+                + (["--no-cache"] if args.no_cache else []),
                 input=(BENCH_SENTENCE * repeats).encode(), capture_output=True, check=True)
             stats = {}
             for line in done.stderr.decode().splitlines():
@@ -451,6 +461,7 @@ def main():
     bench.add_argument("--forge", required=True)
     bench.add_argument("--repeats", default="1,25,100")
     bench.add_argument("--trials", type=int, default=3)
+    bench.add_argument("--no-cache", action="store_true")
     args = parser.parse_args()
     run = {"chat": run_chat, "greedy": run_greedy, "fixtures": write_fixtures,
            "bench": run_bench}[args.command]

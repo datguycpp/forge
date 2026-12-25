@@ -138,6 +138,8 @@ at the prompt exits.
   --greedy                 take the most likely token
   --seed N                 sampling seed (default: random)
   --threads N              compute threads, 1 to 1024
+  --no-cache               recompute the whole sequence at every step (slow;
+                           same output, for comparison)
   --stats                  report timing, memory and seed on standard error
   --print-ids              report token ids on standard error
   --version                print the version
@@ -167,6 +169,7 @@ std::optional<std::string> parse_options(std::span<const char* const> args,
                    : flag == "--greedy"    ? &out.greedy
                    : flag == "--stats"     ? &out.stats
                    : flag == "--print-ids" ? &out.print_ids
+                   : flag == "--no-cache"  ? &out.no_cache
                                            : nullptr;
     const bool takes_value = flag == "--model" || flag == "--prompt" ||
                              flag == "--system" || flag == "--max-tokens" ||

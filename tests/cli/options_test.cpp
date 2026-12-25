@@ -34,7 +34,8 @@ TEST(Options, Accepted) {
                       "--threads",
                       "1024",
                       "--stats",
-                      "--print-ids"},
+                      "--print-ids",
+                      "--no-cache"},
                      o));
   EXPECT_EQ(o.model, "m");
   EXPECT_EQ(o.prompt, "--greedy") << "the value of a flag is not a flag";
@@ -45,7 +46,7 @@ TEST(Options, Accepted) {
   EXPECT_EQ(o.repetition_penalty, 1.1f);
   EXPECT_EQ(o.seed, ~0ull);
   EXPECT_EQ(o.threads, 1024);
-  EXPECT_TRUE(o.stats && o.print_ids);
+  EXPECT_TRUE(o.stats && o.print_ids && o.no_cache);
 
   ASSERT_FALSE(parse({"--help", "--nonsense"}, o));
   EXPECT_TRUE(o.help);

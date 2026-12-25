@@ -1,9 +1,9 @@
 // The generation loop (F-21, ADR 0015): prompt ids, one forward pass per new
 // token, the sampler, the stop checks and streaming text.
 //
-// The forward pass sits behind LogitsSource. DecoderSource is the uncached one
-// of this phase: it runs the decoder over the whole sequence at every step.
-// Phase 5 replaces it.
+// The forward pass sits behind LogitsSource. DecoderSource runs the decoder
+// with a KV cache (ADR 0016); UncachedDecoderSource runs it over the whole
+// sequence at every step, for comparison (--no-cache). Both give the same bits.
 #pragma once
 
 #include <atomic>
@@ -31,15 +31,22 @@ class LogitsSource {
   virtual std::int64_t max_positions() const = 0;
   // Memory needed to run sequences of up to `positions` tokens.
   virtual std::size_t bytes_required(std::int64_t positions) const = 0;
-  // Called once before a generation whose sequences stay within `capacity`.
-  virtual void reserve(std::int64_t capacity) = 0;
+  // Called once before a generation whose sequences stay within `capacity`,
+  // with bytes_required(capacity) <= memory_limit. A source may take more than
+  // `capacity` needs, within the limit.
+  virtual void reserve(std::int64_t capacity, std::size_t memory_limit) = 0;
   // The vocab_size() logits of the last position of `ids`, valid until the
   // next call. Empty when `cancel` was set before the pass finished.
   virtual std::span<const float> next(std::span<const std::int32_t> ids,
                                       const std::atomic<bool>* cancel) = 0;
+  // How many leading positions of the last next() came from a cache.
+  virtual std::int64_t reused_positions() const { return 0; }
 };
 
-// Uncached decoder. `model` is borrowed and must outlive the source.
+// Cached decoder. next() keeps the longest prefix of `ids` that the cache
+// already holds (but runs at least the last id) and appends the rest, so a
+// chat turn pays only for what is new in it. `model` is borrowed and must
+// outlive the source.
 class DecoderSource final : public LogitsSource {
  public:
   explicit DecoderSource(const models::LoadedModel& model);
@@ -47,8 +54,30 @@ class DecoderSource final : public LogitsSource {
 
   std::int32_t vocab_size() const override;
   std::int64_t max_positions() const override;
+  // The KV cache and the decoder's scratch.
   std::size_t bytes_required(std::int64_t positions) const override;
-  void reserve(std::int64_t capacity) override;
+  // Takes the whole context when that fits the limit, so that later, longer
+  // sequences keep the cache; else `capacity`. Growing drops the cache.
+  void reserve(std::int64_t capacity, std::size_t memory_limit) override;
+  std::span<const float> next(std::span<const std::int32_t> ids,
+                              const std::atomic<bool>* cancel) override;
+  std::int64_t reused_positions() const override;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+// Uncached decoder. `model` is borrowed and must outlive the source.
+class UncachedDecoderSource final : public LogitsSource {
+ public:
+  explicit UncachedDecoderSource(const models::LoadedModel& model);
+  ~UncachedDecoderSource() override;
+
+  std::int32_t vocab_size() const override;
+  std::int64_t max_positions() const override;
+  std::size_t bytes_required(std::int64_t positions) const override;
+  void reserve(std::int64_t capacity, std::size_t memory_limit) override;
   std::span<const float> next(std::span<const std::int32_t> ids,
                               const std::atomic<bool>* cancel) override;
 
@@ -65,7 +94,7 @@ enum class StopReason {
   Eos,
   MaxTokens,
   ContextLimit,  // max_position_embeddings
-  MemoryLimit,   // the cap on the workspace
+  MemoryLimit,   // the cap on the decoder's memory
   Cancelled,
   OutputClosed,  // the text callback returned false
 };
@@ -92,6 +121,7 @@ struct Generation {
   StopReason reason = StopReason::MaxTokens;
   double first_token_seconds = 0;  // from the start to the first token
   double total_seconds = 0;
+  std::int64_t reused_tokens = 0;  // prompt tokens already in the cache
 };
 
 // Receives each non-empty piece of text. Returning false stops.

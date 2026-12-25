@@ -34,7 +34,8 @@ class Io {
 };
 
 struct Settings {
-  // Cap on the decoder's workspace. 0: half of the physical memory.
+  // Cap on the decoder's memory (KV cache and scratch; the workspace with
+  // --no-cache). 0: half of the physical memory.
   std::size_t memory_limit = 0;
 };
 

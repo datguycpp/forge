@@ -237,6 +237,43 @@ TEST_F(Tiny, InteractiveSessionThroughAPipe) {
   EXPECT_NE(r.err.find("conversation cleared"), std::string::npos);
 }
 
+// The second turn starts with the first one's ids, so the cache serves them;
+// --no-cache gives the same conversation.
+TEST_F(Tiny, ChatReusesTheCacheAndNoCacheGivesTheSameOutput) {
+  const std::vector<std::string> args =
+      with({"--greedy", "--max-tokens", "6", "--print-ids", "--stats"});
+  std::vector<std::string> plain = args;
+  plain.push_back("--no-cache");
+  const std::string input = "Hello\nagain\n/reset\nHello\n";
+  const Result cached = forge_cli(args, input);
+  const Result uncached = forge_cli(plain, input);
+  ASSERT_EQ(cached.code, 0) << cached.err;
+  ASSERT_EQ(uncached.code, 0) << uncached.err;
+  EXPECT_EQ(cached.out, uncached.out);
+  for (std::size_t turn = 0; turn < 3; ++turn) {
+    EXPECT_EQ(ids_after(cached.err, "output ids:", turn),
+              ids_after(uncached.err, "output ids:", turn));
+  }
+  const auto reused = [](const Result& r) {
+    std::vector<long> counts;
+    const std::string label = "prompt tokens from the cache ";
+    for (std::size_t at = r.err.find(label); at != std::string::npos;
+         at = r.err.find(label, at + 1)) {
+      counts.push_back(std::stol(r.err.substr(at + label.size())));
+    }
+    return counts;
+  };
+  const std::vector<long> got = reused(cached);
+  ASSERT_EQ(got.size(), 3u) << cached.err;
+  EXPECT_EQ(got[0], 0);
+  const auto first = ids_after(cached.err, "prompt ids:", 0);
+  // At least the whole first prompt.
+  EXPECT_GE(got[1], static_cast<long>(first.size()));
+  // /reset forgets the messages, not the ids they start with.
+  EXPECT_GT(got[2], 0);
+  EXPECT_EQ(reused(uncached), (std::vector<long>{0, 0, 0}));
+}
+
 TEST_F(Tiny, InteractiveEndsAtEndOfInput) {
   const Result r =
       forge_cli(with({"--greedy", "--max-tokens", "2"}), "no newline");
@@ -515,9 +552,7 @@ TEST_F(Tiny, TheMemoryCapShortensOrRefuses) {
   FakeIo shortened;
   ASSERT_EQ(cli::run(o, shortened, {.memory_limit = limit}), 0)
       << shortened.err;
-  EXPECT_NE(
-      shortened.err.find("reached the memory limit of uncached attention"),
-      std::string::npos)
+  EXPECT_NE(shortened.err.find("reached the memory limit"), std::string::npos)
       << shortened.err;
   EXPECT_EQ(ids_after(shortened.err, "output ids:").size(), 5u);
   EXPECT_FALSE(shortened.out.empty());

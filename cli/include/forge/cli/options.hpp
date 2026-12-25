@@ -27,6 +27,7 @@ struct Options {
   std::optional<int> threads;
   bool stats = false;
   bool print_ids = false;
+  bool no_cache = false;
 };
 
 // Parses argv without its first element. Returns a message for the user when

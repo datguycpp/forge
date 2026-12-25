@@ -14,6 +14,7 @@
 #include <forge/models/loader.hpp>
 #include <forge/ops.hpp>
 #include <forge/text/chat.hpp>
+#include <memory>
 #include <new>
 #include <optional>
 #include <random>
@@ -119,7 +120,7 @@ const char* describe(StopReason reason) {
     case StopReason::ContextLimit:
       return "reached the model's context limit";
     case StopReason::MemoryLimit:
-      return "reached the memory limit of uncached attention";
+      return "reached the memory limit";
     case StopReason::Cancelled:
       return "interrupted";
     case StopReason::OutputClosed:
@@ -164,6 +165,8 @@ struct Session {
     if (options.print_ids) say(io, ids_line("output ids:", g.ids));
     if (options.stats) {
       say(io, "stats: prompt tokens " + std::to_string(prompt.size()));
+      say(io, "stats: prompt tokens from the cache " +
+                  std::to_string(g.reused_tokens));
       say(io, "stats: new tokens " + std::to_string(g.ids.size()));
       say(io,
           "stats: time to first token " + fixed(g.first_token_seconds) + " s");
@@ -315,7 +318,13 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
     }
   }
 
-  DecoderSource source(model);
+  std::unique_ptr<LogitsSource> source_ptr;
+  if (options.no_cache) {
+    source_ptr = std::make_unique<UncachedDecoderSource>(model);
+  } else {
+    source_ptr = std::make_unique<DecoderSource>(model);
+  }
+  LogitsSource& source = *source_ptr;
   std::uint64_t seed = 0;
   if (options.seed) {
     seed = *options.seed;

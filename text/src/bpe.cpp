@@ -27,17 +27,20 @@ struct Candidate {
 }  // namespace
 
 bool Merges::build(std::vector<MergeRule> rules, std::size_t vocab_size) {
-  std::sort(rules.begin(), rules.end(), [](const MergeRule& a, const MergeRule& b) {
-    return std::tie(a.left, a.right) < std::tie(b.left, b.right);
-  });
+  std::sort(rules.begin(), rules.end(),
+            [](const MergeRule& a, const MergeRule& b) {
+              return std::tie(a.left, a.right) < std::tie(b.left, b.right);
+            });
   const bool repeated =
-      std::adjacent_find(rules.begin(), rules.end(), [](const MergeRule& a, const MergeRule& b) {
-        return a.left == b.left && a.right == b.right;
-      }) != rules.end();
+      std::adjacent_find(rules.begin(), rules.end(),
+                         [](const MergeRule& a, const MergeRule& b) {
+                           return a.left == b.left && a.right == b.right;
+                         }) != rules.end();
   if (repeated) rules.clear();
 
   first_.assign(vocab_size + 1, 0);
-  for (const MergeRule& r : rules) ++first_[static_cast<std::size_t>(r.left) + 1];
+  for (const MergeRule& r : rules)
+    ++first_[static_cast<std::size_t>(r.left) + 1];
   for (std::size_t i = 1; i < first_.size(); ++i) first_[i] += first_[i - 1];
   rules_ = std::move(rules);
   return !repeated;
@@ -49,8 +52,8 @@ const MergeRule* Merges::find(std::int32_t left, std::int32_t right,
   if (l + 1 >= first_.size()) return nullptr;
   const MergeRule* const begin = rules_.data() + first_[l];
   const MergeRule* const end = rules_.data() + first_[l + 1];
-  const MergeRule* const it =
-      std::lower_bound(begin, end, right, [comparisons](const MergeRule& r, std::int32_t v) {
+  const MergeRule* const it = std::lower_bound(
+      begin, end, right, [comparisons](const MergeRule& r, std::int32_t v) {
         if (comparisons != nullptr) ++*comparisons;
         return r.right < v;
       });

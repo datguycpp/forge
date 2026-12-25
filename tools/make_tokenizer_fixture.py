@@ -23,6 +23,7 @@ from tokenizers import Regex, Tokenizer, normalizers, pre_tokenizers
 # -I leaves this script's directory out of sys.path.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import compare_tokenizer as ct  # noqa: E402
+import gen_unicode_tables as tables  # noqa: E402
 
 BASE_MERGES = 1500
 CASE_BUDGET = 1500
@@ -173,24 +174,46 @@ def fnv1a(chunks):
     return "%016x" % h
 
 
+def sample_code_points():
+    """Both sides of every edge of the reference's classes and NFC data, and
+    every 257th code point: what sanitizer builds check instead of everything."""
+    letters, numbers, spaces, ccc, decompositions, _, unsafe = tables.generate()
+    edges = []
+    for cps in (letters, numbers, spaces, unsafe, decompositions):
+        edges += tables.ranges(cps)
+    for value in set(ccc.values()):
+        edges += tables.ranges(c for c in ccc if ccc[c] == value)
+    sample = set(range(0, 0x110000, 257))
+    for first, last in edges:
+        sample.update((first - 1, first, last, last + 1))
+    return sorted(sample.intersection(ct.SCALARS))
+
+
 def unicode_digests():
     """The contexts must match tests/text/unicode_test.cpp and pretokenize_test.cpp."""
     nfc = normalizers.NFC().normalize_str
     split = pre_tokenizers.Split(Regex(SPLIT_PATTERN), behavior="isolated").pre_tokenize_str
 
-    def normalized():
-        for c in ct.SCALARS:
+    def normalized(code_points):
+        for c in code_points:
             ch = chr(c)
             for s in (ch, "a" + ch + "\u0301", ch + "\u0316\u0301", "\u1100" + ch):
                 yield nfc(s).encode("utf-8") + b"\0"
 
-    def pieces():
-        for c in ct.SCALARS:
+    def pieces(code_points):
+        for c in code_points:
             ch = chr(c)
             for s in (ch, "a" + ch + "b", " " + ch + " ", "'" + ch + "a", "1" + ch + "!", "  " + ch):
                 yield bytes(len(p.encode("utf-8")) for p, _ in split(s)) + b"\0"
 
-    return {"nfc": fnv1a(normalized()), "split": fnv1a(pieces())}
+    sample = sample_code_points()
+    return {
+        "nfc": fnv1a(normalized(ct.SCALARS)),
+        "split": fnv1a(pieces(ct.SCALARS)),
+        "nfc_sample": fnv1a(normalized(sample)),
+        "split_sample": fnv1a(pieces(sample)),
+        "sample": sample,
+    }
 
 
 def main():

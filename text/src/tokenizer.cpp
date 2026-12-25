@@ -114,8 +114,9 @@ struct Tokenizer::Impl {
   std::vector<bool> special;       // by id
   // Every lookup keyed on text from the file is by comparison, not by hash: a
   // file can make keys collide.
-  std::vector<std::pair<std::string, TokenId>> vocab;  // model vocabulary, sorted by bytes
-  std::map<std::string, TokenId> added;                // added tokens, by content
+  std::vector<std::pair<std::string, TokenId>>
+      vocab;                             // model vocabulary, sorted by bytes
+  std::map<std::string, TokenId> added;  // added tokens, by content
   detail::Merges merges;
 
   // Trie over the added tokens: state 0 is the root.
@@ -129,9 +130,10 @@ struct Tokenizer::Impl {
   }
 
   std::optional<TokenId> vocab_id(const std::string& b) const {
-    const auto it = std::lower_bound(
-        vocab.begin(), vocab.end(), b,
-        [](const std::pair<std::string, TokenId>& e, const std::string& v) { return e.first < v; });
+    const auto it =
+        std::lower_bound(vocab.begin(), vocab.end(), b,
+                         [](const std::pair<std::string, TokenId>& e,
+                            const std::string& v) { return e.first < v; });
     if (it == vocab.end() || it->first != b) return std::nullopt;
     return it->second;
   }
@@ -165,8 +167,10 @@ void Tokenizer::Impl::check_pipeline(const JsonValue& root) const {
               name);
     require_type(v, "ByteLevel", name);
     for (const char* flag : {"add_prefix_space", "trim_offsets", "use_regex"}) {
-      // Any value is fine, but it has to be a boolean: as_bool throws otherwise.
-      if (const JsonValue* value = v.find(flag)) static_cast<void>(value->as_bool());
+      // Any value is fine, but it has to be a boolean: as_bool throws
+      // otherwise.
+      if (const JsonValue* value = v.find(flag))
+        static_cast<void>(value->as_bool());
     }
   };
   byte_level(member(root, "decoder", "the file"), "decoder");
@@ -222,13 +226,15 @@ void Tokenizer::Impl::load_vocab(const JsonValue& model) {
     vocab.emplace_back(std::move(*b), static_cast<TokenId>(id));
   }
   std::sort(vocab.begin(), vocab.end());
-  if (std::adjacent_find(vocab.begin(), vocab.end(), [](const auto& a, const auto& b) {
-        return a.first == b.first;
-      }) != vocab.end()) {
+  if (std::adjacent_find(vocab.begin(), vocab.end(),
+                         [](const auto& a, const auto& b) {
+                           return a.first == b.first;
+                         }) != vocab.end()) {
     fail("duplicate vocabulary entry");
   }
   for (int b = 0; b < 256; ++b) {
-    const std::optional<TokenId> id = vocab_id(std::string(1, static_cast<char>(b)));
+    const std::optional<TokenId> id =
+        vocab_id(std::string(1, static_cast<char>(b)));
     if (!id) fail("the vocabulary lacks a single-byte token");
     merges.byte_ids[b] = *id;
   }
@@ -270,7 +276,8 @@ void Tokenizer::Impl::load_merges(const JsonValue& model) {
 }
 
 void Tokenizer::Impl::load_added(const JsonValue& tokens) {
-  if (tokens.as_array().size() > kMaxAddedTokens) unsupported("number of added tokens");
+  if (tokens.as_array().size() > kMaxAddedTokens)
+    unsupported("number of added tokens");
   std::size_t total = 0;
   for (const JsonValue& t : tokens.as_array()) {
     object_of(t,
@@ -291,19 +298,21 @@ void Tokenizer::Impl::load_added(const JsonValue& tokens) {
       unsupported("added token content (printable ASCII without spaces only)");
     }
     total += content.size();
-    if (total > kMaxAddedTotalBytes) unsupported("total size of the added tokens");
+    if (total > kMaxAddedTotalBytes)
+      unsupported("total size of the added tokens");
     const std::int64_t id = member(t, "id", "added token").as_int();
     const bool is_special = member(t, "special", "added token").as_bool();
 
     // The reference assigns ids itself: the vocabulary's if the content is in
     // it, the next free one otherwise. A file that says anything else is wrong.
     const std::optional<TokenId> known = vocab_id(content);
-    // encode(text, false) must never yield a special id, whatever the file says.
-    // BPE only produces vocabulary ids, so a special token outside the
+    // encode(text, false) must never yield a special id, whatever the file
+    // says. BPE only produces vocabulary ids, so a special token outside the
     // vocabulary cannot come out of it. The reference accepts such a file and
     // would then emit the id for ordinary text.
     if (is_special && known) {
-      fail("special added token " + content + " is also in the base vocabulary");
+      fail("special added token " + content +
+           " is also in the base vocabulary");
     }
     const std::int64_t expected =
         known ? *known : static_cast<std::int64_t>(bytes.size());

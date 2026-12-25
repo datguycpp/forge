@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "test_util.hpp"
+
 namespace {
 
 using forge::text::detail::bpe_encode;
@@ -20,7 +22,8 @@ struct Model {
   std::int32_t next = 256;
 
   std::int32_t add(std::int32_t left, std::int32_t right) {
-    rules.push_back({left, right, next, static_cast<std::uint32_t>(next - 256)});
+    rules.push_back(
+        {left, right, next, static_cast<std::uint32_t>(next - 256)});
     return next++;
   }
   std::vector<std::int32_t> encode(const std::string& s) const {
@@ -84,17 +87,20 @@ TEST(Bpe, CollidingPairsCannotSlowLookups) {
     std::vector<MergeRule> rules;
     for (std::size_t i = 0; i < kRules; ++i) {
       const std::uint64_t left = one_left ? 1 : i;
-      const std::uint64_t residue = (buckets - (left * shift) % buckets) % buckets;
+      const std::uint64_t residue =
+          (buckets - (left * shift) % buckets) % buckets;
       const std::uint64_t right = residue + (one_left ? i * buckets : buckets);
       if (right > 0x7FFFFFFF) break;
       ASSERT_EQ(((left << 32) | right) % buckets, 0u);
-      rules.push_back({static_cast<std::int32_t>(left), static_cast<std::int32_t>(right), 0,
+      rules.push_back({static_cast<std::int32_t>(left),
+                       static_cast<std::int32_t>(right), 0,
                        static_cast<std::uint32_t>(i)});
     }
     ASSERT_GT(rules.size(), 10000u);
     std::size_t largest = 0;
     for (const MergeRule& r : rules) {
-      largest = std::max(largest, static_cast<std::size_t>(std::max(r.left, r.right)));
+      largest = std::max(largest,
+                         static_cast<std::size_t>(std::max(r.left, r.right)));
     }
     Merges m;
     // first_ is indexed by left ids only, so their bound is enough.
@@ -107,16 +113,18 @@ TEST(Bpe, CollidingPairsCannotSlowLookups) {
       ASSERT_EQ(found->rank, r.rank);
     }
     const double bound = std::log2(static_cast<double>(rules.size())) + 2;
-    EXPECT_LE(static_cast<double>(comparisons), static_cast<double>(rules.size()) * bound);
+    EXPECT_LE(static_cast<double>(comparisons),
+              static_cast<double>(rules.size()) * bound);
   }
 }
 
 // A quadratic merge loop would take hours here.
 TEST(Bpe, LongInputIsNotQuadratic) {
+  const int doublings = forge::testing::kSanitized ? 17 : 20;
   Model m;
   std::int32_t t = 'a';
-  for (int i = 0; i < 20; ++i) t = m.add(t, t);
-  EXPECT_EQ(m.encode(std::string(1u << 20, 'a')), (V{t}));
+  for (int i = 0; i < doublings; ++i) t = m.add(t, t);
+  EXPECT_EQ(m.encode(std::string(std::size_t{1} << doublings, 'a')), (V{t}));
 }
 
 }  // namespace

@@ -95,8 +95,8 @@ TEST(Tokenizer, RealModelMatchesTheReference) {
 // Overlapping added tokens: the longest match wins, and nothing is looked for
 // inside a special token that is not parsed. Ids from the reference.
 TEST(Tokenizer, AddedTokenRulesMatchTheReference) {
-  const Tokenizer t =
-      Tokenizer::from_file(std::string(FORGE_TOKENIZER_DATA_DIR) + "/rules_tokenizer.json");
+  const Tokenizer t = Tokenizer::from_file(
+      std::string(FORGE_TOKENIZER_DATA_DIR) + "/rules_tokenizer.json");
   const JsonValue cases = data_json("rules_cases.json");
   ASSERT_GE(cases.as_array().size(), 15u);
   for (const JsonValue& c : cases.as_array()) {
@@ -209,11 +209,13 @@ TEST(Tokenizer, RoundTripsValidNormalizedText) {
 
 TEST(Tokenizer, LongInputsWithoutSpaces) {
   const Tokenizer& t = small();
+  const std::size_t bytes = std::size_t{1}
+                            << (forge::testing::kSanitized ? 17 : 20);
   std::string cjk;
-  for (int i = 0; i < 350000; ++i) cjk += "\xE4\xB8\x80";
+  while (cjk.size() < bytes) cjk += "\xE4\xB8\x80";
   for (const std::string& text :
-       {std::string(1u << 20, 'a'), cjk, std::string(1u << 20, ' '),
-        std::string(1u << 20, '<')}) {
+       {std::string(bytes, 'a'), cjk, std::string(bytes, ' '),
+        std::string(bytes, '<')}) {
     EXPECT_EQ(t.decode(t.encode(text)), text);
   }
 }
@@ -258,7 +260,8 @@ TEST(Loader, RefusesWhatItDoesNotImplement) {
       {R"("add_prefix_space":false)", R"("add_prefix_space":true)"},
       // Flags that are ignored still have to be booleans.
       {R"("trim_offsets":false)", R"("trim_offsets":0)"},
-      {R"("decoder":{"type":"ByteLevel")", R"("decoder":{"type":"ByteLevel","x":1)"},
+      {R"("decoder":{"type":"ByteLevel")",
+       R"("decoder":{"type":"ByteLevel","x":1)"},
       {R"("decoder":{"type":"ByteLevel","add_prefix_space":false)",
        R"("decoder":{"type":"ByteLevel","add_prefix_space":"no")"},
       {R"("post_processor":{"type":"ByteLevel","add_prefix_space":false)",
@@ -319,9 +322,11 @@ std::string with_added_tokens(std::size_t n, std::size_t length) {
                                    .size();
   for (std::size_t i = 0; i < n; ++i) {
     std::string content = "<" + std::to_string(i) + ">";
-    if (content.size() < length) content.insert(1, length - content.size(), '~');
+    if (content.size() < length)
+      content.insert(1, length - content.size(), '~');
     list += (i == 0 ? "" : ",");
-    list += R"({"id":)" + std::to_string(first_id + i) + R"(,"content":")" + content +
+    list += R"({"id":)" + std::to_string(first_id + i) + R"(,"content":")" +
+            content +
             R"(","single_word":false,"lstrip":false,"rstrip":false,)"
             R"("normalized":false,"special":true})";
   }
@@ -331,7 +336,8 @@ std::string with_added_tokens(std::size_t n, std::size_t length) {
 TEST(Loader, LimitsTheAddedTokens) {
   EXPECT_NO_THROW(Tokenizer::from_json(with_added_tokens(16384, 0)));
   EXPECT_THROW(Tokenizer::from_json(with_added_tokens(16385, 0)), ParseError);
-  EXPECT_NO_THROW(Tokenizer::from_json(with_added_tokens(4096, 256)));  // 1 MiB in all
+  EXPECT_NO_THROW(
+      Tokenizer::from_json(with_added_tokens(4096, 256)));  // 1 MiB in all
   EXPECT_THROW(Tokenizer::from_json(with_added_tokens(4097, 256)), ParseError);
 }
 
@@ -348,12 +354,14 @@ TEST(Loader, RefusesASpecialTokenTheVocabularyCanSpell) {
   for (const char* content : {"ab", "x"}) {
     const auto with = [&](bool is_special) {
       // The id the reference gives an added token that the vocabulary has.
-      const std::string token = R"({"id":)" + std::to_string(vocab->find(content)->as_int()) +
-                                R"(,"content":")" + content +
-                                R"(","single_word":false,"lstrip":false,"rstrip":false,)"
-                                R"("normalized":false,"special":)" +
-                                (is_special ? "true" : "false") + "},";
-      return replaced(file, R"("added_tokens":[)", R"("added_tokens":[)" + token);
+      const std::string token =
+          R"({"id":)" + std::to_string(vocab->find(content)->as_int()) +
+          R"(,"content":")" + content +
+          R"(","single_word":false,"lstrip":false,"rstrip":false,)"
+          R"("normalized":false,"special":)" +
+          (is_special ? "true" : "false") + "},";
+      return replaced(file, R"("added_tokens":[)",
+                      R"("added_tokens":[)" + token);
     };
     EXPECT_THROW(Tokenizer::from_json(with(true)), ParseError) << content;
     // Not special, it is harmless and loads; no new id appears.

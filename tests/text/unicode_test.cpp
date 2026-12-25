@@ -86,20 +86,27 @@ TEST(Classes, MatchTheReferencesRegexEngine) {
   EXPECT_FALSE(is_space(U'\u200B'));
 }
 
-// Every code point, alone and in three contexts, against the reference.
-TEST(Nfc, AllCodePointsMatchTheReference) {
+std::string nfc_digest(const std::vector<char32_t>& code_points) {
   forge::testing::Digest digest;
-  for (char32_t c = 0; c <= 0x10FFFF; ++c) {
-    if (c >= 0xD800 && c <= 0xDFFF) continue;
+  for (const char32_t c : code_points) {
     const std::u32string one(1, c);
     digest.add(nfc(utf8(one)));
     digest.add(nfc(utf8(U"a" + one + U"\u0301")));
     digest.add(nfc(utf8(one + U"\u0316\u0301")));
     digest.add(nfc(utf8(U"\u1100" + one)));
   }
-  EXPECT_EQ(digest.hex(), forge::testing::data_json("unicode_digests.json")
-                              .find("nfc")
-                              ->as_string());
+  return digest.hex();
+}
+
+// Code points alone and in three contexts, against the reference.
+TEST(Nfc, CodePointsMatchTheReference) {
+  const auto file = forge::testing::data_json("unicode_digests.json");
+  EXPECT_EQ(nfc_digest(forge::testing::sample_code_points()),
+            file.find("nfc_sample")->as_string());
+  if (!forge::testing::kSanitized) {
+    EXPECT_EQ(nfc_digest(forge::testing::all_code_points()),
+              file.find("nfc")->as_string());
+  }
 }
 
 }  // namespace

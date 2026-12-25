@@ -48,7 +48,7 @@ jobs:
       - name: Build (sanitized)
         run: cmake --build build-san --parallel
       - name: Test (sanitized)
-        run: ctest --test-dir build-san --output-on-failure
+        run: ctest --test-dir build-san --output-on-failure --parallel 4
       - name: Rust toolchain (pinned by rust-toolchain.toml)
         run: rustup show
       - name: cargo test under ASan/UBSan (FFI surface, R-5)

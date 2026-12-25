@@ -31,12 +31,14 @@ class Merges {
                         std::size_t* comparisons = nullptr) const;
 
  private:
-  std::vector<MergeRule> rules_;    // by (left, right)
-  std::vector<std::size_t> first_;  // rules_[first_[l], first_[l + 1]) has left == l
+  std::vector<MergeRule> rules_;  // by (left, right)
+  std::vector<std::size_t>
+      first_;  // rules_[first_[l], first_[l + 1]) has left == l
 };
 
 // Appends the tokens of one pre-tokenized piece to out. The lowest rank merges
 // first, the leftmost pair among equal ranks. O(n log n) in the piece length.
-void bpe_encode(const Merges& merges, std::string_view piece, std::vector<std::int32_t>& out);
+void bpe_encode(const Merges& merges, std::string_view piece,
+                std::vector<std::int32_t>& out);
 
 }  // namespace forge::text::detail

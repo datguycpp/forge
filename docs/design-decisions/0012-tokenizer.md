@@ -148,8 +148,10 @@ splitter is tested on its pieces as well, not only through ids:
 CI has no model. It checks a cut-down `tokenizer.json` with the same structure
 against reference ids (`tests/data/tokenizer/`, written by
 `tools/make_tokenizer_fixture.py`), and NFC and splitting of every code point
-against digests taken from the reference. With `FORGE_MODEL_DIR` set, one more
-test checks committed cases against the full file.
+against digests taken from the reference. Sanitizer builds check a sample of the
+code points (both sides of every table edge, and every 257th) and shorter long
+inputs. With `FORGE_MODEL_DIR` set, one more test checks committed cases against
+the full file.
 
 The fixtures contain part of the model's vocabulary and merge list (Qwen2.5,
 Apache-2.0).

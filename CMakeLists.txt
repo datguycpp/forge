@@ -286,6 +286,10 @@ if(FORGE_BUILD_TESTS)
   target_include_directories(forge_text_tests PRIVATE text/src tests)
   target_compile_definitions(forge_text_tests
     PRIVATE FORGE_TOKENIZER_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data/tokenizer")
+  # Sampled Unicode sweeps and smaller long inputs under ASan (test_util.hpp).
+  if(FORGE_ENABLE_SANITIZERS)
+    target_compile_definitions(forge_text_tests PRIVATE FORGE_SANITIZED)
+  endif()
   gtest_discover_tests(forge_text_tests)
 
   # Driven by tools/compare_tokenizer.py against the reference library.

@@ -61,12 +61,10 @@ TEST(Split, WhiteSpaceBacktracks) {
             (V{"\xE3\x80\x80", "\xE3\x80\x80x"}));
 }
 
-// Piece lengths around every code point, against the reference's Split.
-TEST(Split, AllCodePointsMatchTheReference) {
+std::string split_digest(const std::vector<char32_t>& code_points) {
   forge::testing::Digest digest;
   std::string lengths;
-  for (char32_t c = 0; c <= 0x10FFFF; ++c) {
-    if (c >= 0xD800 && c <= 0xDFFF) continue;
+  for (const char32_t c : code_points) {
     std::string ch;
     forge::text::detail::append_utf8(ch, c);
     for (const std::string& s : {ch, "a" + ch + "b", " " + ch + " ",
@@ -80,9 +78,18 @@ TEST(Split, AllCodePointsMatchTheReference) {
       digest.add(lengths);
     }
   }
-  EXPECT_EQ(digest.hex(), forge::testing::data_json("unicode_digests.json")
-                              .find("split")
-                              ->as_string());
+  return digest.hex();
+}
+
+// Piece lengths around code points, against the reference's Split.
+TEST(Split, CodePointsMatchTheReference) {
+  const auto file = forge::testing::data_json("unicode_digests.json");
+  EXPECT_EQ(split_digest(forge::testing::sample_code_points()),
+            file.find("split_sample")->as_string());
+  if (!forge::testing::kSanitized) {
+    EXPECT_EQ(split_digest(forge::testing::all_code_points()),
+              file.find("split")->as_string());
+  }
 }
 
 }  // namespace

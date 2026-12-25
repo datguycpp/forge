@@ -6,6 +6,7 @@
 // (std::invalid_argument). `src` and `out` must not overlap.
 
 #include <cstddef>
+#include <cstdint>
 #include <forge/formats/safetensors.hpp>
 #include <forge/shape.hpp>
 #include <span>
@@ -32,5 +33,14 @@ void transpose_rows_to_f32(StoredDType dtype,
                            std::span<const std::byte> src_rows, Dim rows,
                            Dim cols, Dim row_begin, Dim row_end,
                            std::span<float> out);
+
+// Like transpose_rows_to_f32, but writes BF16 bit patterns (16-bit values) to
+// out. BF16 input is copied unchanged. F32 input is rounded with
+// quant::f32_to_bf16; a finite value that rounds to infinity throws
+// std::overflow_error (after which `out` is unspecified).
+void transpose_rows_to_bf16(StoredDType dtype,
+                            std::span<const std::byte> src_rows, Dim rows,
+                            Dim cols, Dim row_begin, Dim row_end,
+                            std::span<std::uint16_t> out);
 
 }  // namespace forge::formats

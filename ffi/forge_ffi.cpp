@@ -56,7 +56,7 @@ static_assert(offsetof(forge_model_info_t, stop_ids) == 24);
 static_assert(offsetof(forge_model_info_t, stop_id_count) == 32);
 static_assert(offsetof(forge_model_info_t, sampling) == 40);
 static_assert(offsetof(forge_model_info_t, backend) == 72);
-static_assert(offsetof(forge_model_info_t, reserved) == 76);
+static_assert(offsetof(forge_model_info_t, weights) == 76);
 static_assert(offsetof(forge_model_info_t, device_name) == 80);
 static_assert(offsetof(forge_model_info_t, fallback_reason) == 88);
 static_assert(sizeof(forge_session_stats_t) == 48);
@@ -378,7 +378,7 @@ forge_status forge_view_check(const forge_view_t* view) {
 }
 
 forge_status forge_model_load(const char* dir, uint32_t backend,
-                              forge_model_t** out) {
+                              uint32_t weights, forge_model_t** out) {
   const char* const where = "forge_model_load";
   return guard(where, [&] {
     if (dir == nullptr || out == nullptr) return null_argument(where);
@@ -397,6 +397,27 @@ forge_status forge_model_load(const char* dir, uint32_t backend,
         set_error("%s: unknown backend %u", where, backend);
         return FORGE_INVALID_ARG;
     }
+    models::WeightType weight_type = models::WeightType::Auto;
+    switch (weights) {
+      case FORGE_WEIGHTS_AUTO:
+        weight_type = models::WeightType::Auto;
+        break;
+      case FORGE_WEIGHTS_F32:
+        weight_type = models::WeightType::F32;
+        break;
+      case FORGE_WEIGHTS_BF16:
+        weight_type = models::WeightType::BF16;
+        break;
+      case FORGE_WEIGHTS_INT8:
+        weight_type = models::WeightType::Int8;
+        break;
+      case FORGE_WEIGHTS_INT4:
+        weight_type = models::WeightType::Int4;
+        break;
+      default:
+        set_error("%s: unknown weights %u", where, weights);
+        return FORGE_INVALID_ARG;
+    }
     // Opened before any file is read so an unusable Metal request fails at
     // once; declared before loaded so it outlives the weights on error too.
     accelerators::OpenedEngine opened = accelerators::open_engine(choice);
@@ -410,6 +431,7 @@ forge_status forge_model_load(const char* dir, uint32_t backend,
     try {
       models::LoadOptions load;
       load.allocator = opened.engine->weight_allocator();
+      load.weights = weight_type;
       models::LoadedModel loaded =
           models::load_model(std::filesystem::path(dir), load);
       accelerators::settle_engine(opened, choice, loaded.config);
@@ -434,10 +456,8 @@ forge_status forge_model_info(const forge_model_t* model,
     forge_model_info_t info{};
     info.vocab_size = m.loaded.config.vocab;
     info.max_positions = m.loaded.config.max_positions;
-    // Every weight is F32; tied embeddings are counted once.
     info.weight_bytes =
-        static_cast<std::uint64_t>(m.loaded.model_config.parameter_count) *
-        sizeof(float);
+        static_cast<std::uint64_t>(models::weight_bytes(m.loaded.weights));
     info.stop_ids = m.stop_ids.empty() ? &kNoIds : m.stop_ids.data();
     info.stop_id_count = m.stop_ids.size();
     info.sampling =
@@ -445,7 +465,22 @@ forge_status forge_model_info(const forge_model_t* model,
     info.backend = m.engine->backend() == accelerators::Backend::Metal
                        ? FORGE_BACKEND_METAL
                        : FORGE_BACKEND_CPU;
-    info.reserved = 0;
+    switch (m.loaded.weight_type) {
+      case models::WeightType::F32:
+        info.weights = FORGE_WEIGHTS_F32;
+        break;
+      case models::WeightType::BF16:
+        info.weights = FORGE_WEIGHTS_BF16;
+        break;
+      case models::WeightType::Int8:
+        info.weights = FORGE_WEIGHTS_INT8;
+        break;
+      case models::WeightType::Int4:
+        info.weights = FORGE_WEIGHTS_INT4;
+        break;
+      case models::WeightType::Auto:
+        return refuse(FORGE_RUNTIME, where, "unresolved weight type");
+    }
     info.device_name = m.device_name.c_str();
     info.fallback_reason = m.fallback_reason.c_str();
     *out = info;

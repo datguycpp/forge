@@ -163,7 +163,14 @@ impl RawSession {
         };
         let mut model = ptr::null_mut();
         // SAFETY: `cdir` is NUL-terminated and `model` is a valid out pointer.
-        if unsafe { sys::forge_model_load(cdir.as_ptr(), raw_backend, &mut model) } != sys::FORGE_OK
+        if unsafe {
+            sys::forge_model_load(
+                cdir.as_ptr(),
+                raw_backend,
+                sys::FORGE_WEIGHTS_AUTO,
+                &mut model,
+            )
+        } != sys::FORGE_OK
         {
             return Err(last_error());
         }

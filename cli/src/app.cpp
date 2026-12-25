@@ -337,6 +337,10 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
       options.backend == accelerators::BackendChoice::Metal) {
     die(io, "--no-cache runs on the CPU only", 2);
   }
+  if (options.no_cache && options.weights != models::WeightType::Auto &&
+      options.weights != models::WeightType::F32) {
+    die(io, "--no-cache runs with f32 weights only", 2);
+  }
   const accelerators::BackendChoice choice =
       options.no_cache ? accelerators::BackendChoice::Cpu : options.backend;
   // Opened before reading any model file so an unusable --backend metal fails
@@ -384,6 +388,8 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
         models::LoadOptions load;
         load.threads = options.threads.value_or(0);
         load.allocator = opened.engine->weight_allocator();
+        load.weights =
+            options.no_cache ? models::WeightType::F32 : options.weights;
         return models::load_model(dir, load);
       });
   if (tokenizer.vocab_size() > static_cast<std::size_t>(model.config.vocab)) {
@@ -441,6 +447,11 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
     } else {
       say(io, "stats: backend cpu");
     }
+    say(io, std::string("stats: weights ") +
+                models::weight_type_name(model.weight_type));
+    say(io, "stats: weight memory " +
+                std::to_string(models::weight_bytes(model.weights) >> 20) +
+                " MiB");
     say(io, "stats: load time " + fixed(took.count()) + " s");
     say(io, "stats: seed " + std::to_string(seed));
   }

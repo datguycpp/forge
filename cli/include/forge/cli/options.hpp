@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <forge/accelerators/backend.hpp>
+#include <forge/models/weight_type.hpp>
 #include <optional>
 #include <span>
 #include <string>
@@ -31,6 +32,8 @@ struct Options {
   bool no_cache = false;
   // Auto unless --backend is given. --no-cache runs on the CPU only.
   accelerators::BackendChoice backend = accelerators::BackendChoice::Auto;
+  // Auto unless --weights is given. --no-cache runs with f32 weights only.
+  models::WeightType weights = models::WeightType::Auto;
 };
 
 // Parses argv without its first element. Returns a message for the user when

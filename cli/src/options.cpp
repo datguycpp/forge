@@ -139,8 +139,12 @@ at the prompt exits.
   --seed N                 sampling seed (default: random)
   --threads N              compute threads, 1 to 1024
   --backend NAME           auto (default), cpu or metal
+  --weights NAME           auto (default), f32, bf16, int8 or int4; auto keeps
+                           what the files hold; int8 and int4 change the output
+                           (int4 clearly)
   --no-cache               recompute the whole sequence at every step (slow,
-                           on the CPU; same output as --backend cpu)
+                           on the CPU with f32 weights; same output as
+                           --backend cpu --weights f32)
   --stats                  report timing, memory and seed on standard error
   --print-ids              report token ids on standard error
   --version                print the version
@@ -177,7 +181,7 @@ std::optional<std::string> parse_options(std::span<const char* const> args,
         flag == "--max-tokens" || flag == "--temperature" ||
         flag == "--top-k" || flag == "--top-p" ||
         flag == "--repetition-penalty" || flag == "--seed" ||
-        flag == "--threads" || flag == "--backend";
+        flag == "--threads" || flag == "--backend" || flag == "--weights";
     if (toggle == nullptr && !takes_value) {
       return "unknown argument '" + printable(flag) + "'";
     }
@@ -219,6 +223,10 @@ std::optional<std::string> parse_options(std::span<const char* const> args,
       const auto choice = accelerators::parse_backend(value);
       if (!choice) return bad("auto, cpu or metal");
       out.backend = *choice;
+    } else if (flag == "--weights") {
+      const auto type = models::parse_weight_type(value);
+      if (!type) return bad("auto, f32, bf16, int8 or int4");
+      out.weights = *type;
     } else if (flag == "--temperature") {
       const auto x = decimal(value);
       if (!x || value[0] == '-' || !(*x >= 0.0)) {
@@ -242,6 +250,10 @@ std::optional<std::string> parse_options(std::span<const char* const> args,
   }
   if (out.no_cache && out.backend == accelerators::BackendChoice::Metal) {
     return std::string("--no-cache runs on the CPU only");
+  }
+  if (out.no_cache && out.weights != models::WeightType::Auto &&
+      out.weights != models::WeightType::F32) {
+    return std::string("--no-cache runs with f32 weights only");
   }
   return std::nullopt;
 }

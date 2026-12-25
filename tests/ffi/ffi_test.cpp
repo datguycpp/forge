@@ -172,8 +172,10 @@ std::vector<std::int32_t> some_ids(std::size_t n, std::int32_t vocab) {
 
 struct Model {
   explicit Model(const std::string& dir = kUntied,
-                 std::uint32_t backend = FORGE_BACKEND_CPU) {
-    EXPECT_EQ(forge_model_load(dir.c_str(), backend, &handle), FORGE_OK)
+                 std::uint32_t backend = FORGE_BACKEND_CPU,
+                 std::uint32_t weights = FORGE_WEIGHTS_AUTO) {
+    EXPECT_EQ(forge_model_load(dir.c_str(), backend, weights, &handle),
+              FORGE_OK)
         << forge_last_error();
     if (handle != nullptr) {
       EXPECT_EQ(forge_model_info(handle, &info), FORGE_OK);
@@ -465,8 +467,9 @@ TEST_F(FfiLoanTest, NullArgumentsAreInvalidArg) {
 
   const forge_status statuses[] = {
       forge_view_check(nullptr),
-      forge_model_load(nullptr, FORGE_BACKEND_CPU, &model),
-      forge_model_load(kTied.c_str(), FORGE_BACKEND_CPU, nullptr),
+      forge_model_load(nullptr, FORGE_BACKEND_CPU, FORGE_WEIGHTS_AUTO, &model),
+      forge_model_load(kTied.c_str(), FORGE_BACKEND_CPU, FORGE_WEIGHTS_AUTO,
+                       nullptr),
       forge_model_info(nullptr, &info),
       forge_model_info(m, nullptr),
       forge_model_free(nullptr),
@@ -682,10 +685,13 @@ TEST(FfiModel, InfoDescribesTheModel) {
   for (const std::string& dir : {kTied, kUntied}) {
     SCOPED_TRACE(dir);
     const Model m(dir);
-    const models::LoadedModel direct = models::load_model(dir);
+    const models::LoadedModel direct =
+        models::load_model(dir, {.weights = models::WeightType::Auto});
     EXPECT_EQ(m.info.vocab_size, direct.config.vocab);
     EXPECT_EQ(m.info.max_positions, direct.config.max_positions);
-    EXPECT_EQ(m.info.weight_bytes, weight_bytes_of(direct.weights));
+    EXPECT_EQ(m.info.weight_bytes, models::weight_bytes(direct.weights));
+    EXPECT_EQ(m.info.weights,
+              dir == kTied ? FORGE_WEIGHTS_BF16 : FORGE_WEIGHTS_F32);
     ASSERT_NE(m.info.stop_ids, nullptr);
     const std::vector<std::int32_t> stops(
         m.info.stop_ids, m.info.stop_ids + m.info.stop_id_count);
@@ -748,7 +754,8 @@ TEST(FfiModel, BadDirectoriesAreBadModel) {
                               truncated.dir.string()};
   for (const std::string& dir : dirs) {
     forge_model_t* out = nullptr;
-    EXPECT_EQ(forge_model_load(dir.c_str(), FORGE_BACKEND_CPU, &out),
+    EXPECT_EQ(forge_model_load(dir.c_str(), FORGE_BACKEND_CPU,
+                               FORGE_WEIGHTS_AUTO, &out),
               FORGE_BAD_MODEL)
         << dir << ": " << forge_last_error();
     EXPECT_EQ(out, nullptr);
@@ -760,7 +767,8 @@ TEST(FfiModel, BackendSelectionInfoAndStats) {
   // Invalid backend numbers are FORGE_INVALID_ARG.
   for (const std::uint32_t bad : {3u, 99u, UINT32_MAX}) {
     forge_model_t* out = nullptr;
-    EXPECT_EQ(forge_model_load(kUntied.c_str(), bad, &out), FORGE_INVALID_ARG);
+    EXPECT_EQ(forge_model_load(kUntied.c_str(), bad, FORGE_WEIGHTS_AUTO, &out),
+              FORGE_INVALID_ARG);
     EXPECT_EQ(out, nullptr);
     EXPECT_TRUE(message_contains("unknown backend")) << forge_last_error();
   }
@@ -769,7 +777,7 @@ TEST(FfiModel, BackendSelectionInfoAndStats) {
   {
     const Model m(kUntied, FORGE_BACKEND_CPU);
     EXPECT_EQ(m.info.backend, FORGE_BACKEND_CPU);
-    EXPECT_EQ(m.info.reserved, 0u);
+    EXPECT_EQ(m.info.weights, FORGE_WEIGHTS_F32);
     ASSERT_NE(m.info.device_name, nullptr);
     ASSERT_NE(m.info.fallback_reason, nullptr);
     EXPECT_STREQ(m.info.device_name, "");
@@ -809,10 +817,64 @@ TEST(FfiModel, BackendSelectionInfoAndStats) {
   if (!forge::metal::availability().usable) {
     forge_model_t* out = nullptr;
     EXPECT_EQ(forge_model_load("/nonexistent/forge-metal-model",
-                               FORGE_BACKEND_METAL, &out),
+                               FORGE_BACKEND_METAL, FORGE_WEIGHTS_AUTO, &out),
               FORGE_UNAVAILABLE)
         << forge_last_error();
     EXPECT_EQ(out, nullptr);
+  }
+}
+
+TEST(FfiModel, WeightSelectionInfoAndGeneration) {
+  for (const std::uint32_t bad : {5u, 99u, UINT32_MAX}) {
+    forge_model_t* out = nullptr;
+    EXPECT_EQ(forge_model_load("/nonexistent/forge-model", FORGE_BACKEND_CPU,
+                               bad, &out),
+              FORGE_INVALID_ARG);
+    EXPECT_EQ(out, nullptr);
+    EXPECT_TRUE(message_contains("unknown weights")) << forge_last_error();
+  }
+
+  struct Case {
+    std::uint32_t c_type;
+    models::WeightType cpp_type;
+  };
+  const Case cases[] = {
+      {FORGE_WEIGHTS_F32, models::WeightType::F32},
+      {FORGE_WEIGHTS_AUTO, models::WeightType::Auto},
+      {FORGE_WEIGHTS_BF16, models::WeightType::BF16},
+      {FORGE_WEIGHTS_INT8, models::WeightType::Int8},
+      {FORGE_WEIGHTS_INT4, models::WeightType::Int4},
+  };
+  for (const std::string& dir : {kTied, kUntied}) {
+    SCOPED_TRACE(dir);
+    std::vector<std::uint32_t> f32_bits;
+    for (const Case& tc : cases) {
+      SCOPED_TRACE(tc.c_type);
+      const Model m(dir, FORGE_BACKEND_CPU, tc.c_type);
+      const models::LoadedModel direct =
+          models::load_model(dir, {.weights = tc.cpp_type});
+      const std::uint32_t want_c =
+          direct.weight_type == models::WeightType::F32    ? FORGE_WEIGHTS_F32
+          : direct.weight_type == models::WeightType::BF16 ? FORGE_WEIGHTS_BF16
+          : direct.weight_type == models::WeightType::Int8 ? FORGE_WEIGHTS_INT8
+                                                           : FORGE_WEIGHTS_INT4;
+      EXPECT_EQ(m.info.weights, want_c);
+      EXPECT_NE(m.info.weights, FORGE_WEIGHTS_AUTO);
+      EXPECT_EQ(m.info.weight_bytes, models::weight_bytes(direct.weights));
+
+      Session s(m, options(16, 4));
+      ASSERT_EQ(s.prefill({1, 2, 3, 4}), FORGE_OK) << forge_last_error();
+      const std::vector<std::uint32_t> bits = s.bits();
+      ASSERT_EQ(bits.size(), static_cast<std::size_t>(m.info.vocab_size));
+      if (tc.c_type == FORGE_WEIGHTS_F32) {
+        f32_bits = bits;
+      } else if (tc.c_type == FORGE_WEIGHTS_AUTO ||
+                 (tc.c_type == FORGE_WEIGHTS_BF16 && dir == kTied)) {
+        EXPECT_EQ(bits, f32_bits);
+      }
+      const std::vector<std::int32_t> gen = s.generate(4);
+      EXPECT_EQ(gen.size(), 4u);
+    }
   }
 }
 
@@ -843,7 +905,8 @@ TEST(FfiErrors, ALongMessageIsCutBetweenCharacters) {
     for (int i = 0; i < 180; ++i) dir += '\x01';
     for (int i = 0; i < 150; ++i) dir += "\u00e9";
     forge_model_t* out = nullptr;
-    ASSERT_EQ(forge_model_load(dir.c_str(), FORGE_BACKEND_CPU, &out),
+    ASSERT_EQ(forge_model_load(dir.c_str(), FORGE_BACKEND_CPU,
+                               FORGE_WEIGHTS_AUTO, &out),
               FORGE_BAD_MODEL);
     const std::string message = forge_last_error();
     EXPECT_TRUE(valid_utf8(message)) << shift;
@@ -864,7 +927,8 @@ TEST(FfiErrors, LongMessageCutInsideMultiByteCharactersAtEveryOffset) {
       for (int i = 0; i < 180; ++i) dir += '\x01';
       for (int i = 0; i < 150; ++i) dir += utf8_char;
       forge_model_t* out = nullptr;
-      ASSERT_EQ(forge_model_load(dir.c_str(), FORGE_BACKEND_CPU, &out),
+      ASSERT_EQ(forge_model_load(dir.c_str(), FORGE_BACKEND_CPU,
+                                 FORGE_WEIGHTS_AUTO, &out),
                 FORGE_BAD_MODEL);
       const std::string msg = forge_last_error();
       EXPECT_TRUE(valid_utf8(msg)) << "shift " << shift;
@@ -880,7 +944,8 @@ TEST(FfiErrors, LongMessageCutInsideMultiByteCharactersAtEveryOffset) {
 
 TEST(FfiErrors, LastErrorIsPerThread) {
   forge_model_t* out = nullptr;
-  ASSERT_EQ(forge_model_load("", FORGE_BACKEND_CPU, &out), FORGE_BAD_MODEL);
+  ASSERT_EQ(forge_model_load("", FORGE_BACKEND_CPU, FORGE_WEIGHTS_AUTO, &out),
+            FORGE_BAD_MODEL);
   std::string other = "unset";
   std::thread([&] { other = forge_last_error(); }).join();
   EXPECT_EQ(other, "");
@@ -1525,7 +1590,8 @@ TEST_F(FfiLoanTest, FailureAtEveryAllocationLeavesPreviousLoanUntouched) {
 TEST(FfiAllocation, ModelLoadFailsCleanly) {
   forge_model_t* out = nullptr;
   const auto call = [&] {
-    return forge_model_load(kTied.c_str(), FORGE_BACKEND_CPU, &out);
+    return forge_model_load(kTied.c_str(), FORGE_BACKEND_CPU,
+                            FORGE_WEIGHTS_AUTO, &out);
   };
   ASSERT_EQ(call(), FORGE_OK);  // one-time allocations happen here
   ASSERT_EQ(forge_model_free(out), FORGE_OK);

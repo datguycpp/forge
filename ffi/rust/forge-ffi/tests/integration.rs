@@ -52,7 +52,12 @@ impl Raw {
         // the model handle is freed once, after the session was made.
         unsafe {
             assert_eq!(
-                sys::forge_model_load(dir.as_ptr().cast(), sys::FORGE_BACKEND_CPU, &mut model),
+                sys::forge_model_load(
+                    dir.as_ptr().cast(),
+                    sys::FORGE_BACKEND_CPU,
+                    sys::FORGE_WEIGHTS_AUTO,
+                    &mut model
+                ),
                 sys::FORGE_OK,
                 "{}",
                 last_error()

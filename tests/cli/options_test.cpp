@@ -47,6 +47,7 @@ TEST(Options, Accepted) {
   EXPECT_EQ(o.seed, ~0ull);
   EXPECT_EQ(o.threads, 1024);
   EXPECT_EQ(o.backend, forge::accelerators::BackendChoice::Auto);
+  EXPECT_EQ(o.weights, forge::models::WeightType::Auto);
   EXPECT_TRUE(o.stats && o.print_ids && o.no_cache);
 
   ASSERT_FALSE(parse({"--model", "m", "--backend", "cpu"}, o));
@@ -59,6 +60,23 @@ TEST(Options, Accepted) {
   EXPECT_EQ(o.backend, forge::accelerators::BackendChoice::Auto);
   EXPECT_TRUE(o.no_cache);
   EXPECT_NE(usage_text().find("--backend"), std::string_view::npos);
+
+  for (const auto& [name, want] :
+       std::vector<std::pair<const char*, forge::models::WeightType>>{
+           {"auto", forge::models::WeightType::Auto},
+           {"f32", forge::models::WeightType::F32},
+           {"bf16", forge::models::WeightType::BF16},
+           {"int8", forge::models::WeightType::Int8},
+           {"int4", forge::models::WeightType::Int4}}) {
+    ASSERT_FALSE(parse({"--model", "m", "--weights", name}, o)) << name;
+    EXPECT_EQ(o.weights, want) << name;
+  }
+  ASSERT_FALSE(parse({"--model", "m", "--weights", "auto", "--no-cache"}, o));
+  ASSERT_FALSE(parse({"--model", "m", "--weights", "f32", "--no-cache"}, o));
+  EXPECT_NE(usage_text().find("--weights"), std::string_view::npos);
+  EXPECT_NE(usage_text().find("auto"), std::string_view::npos);
+  EXPECT_NE(usage_text().find("int8"), std::string_view::npos);
+  EXPECT_NE(usage_text().find("int4"), std::string_view::npos);
 
   ASSERT_FALSE(parse({"--help", "--nonsense"}, o));
   EXPECT_TRUE(o.help);
@@ -109,11 +127,30 @@ TEST(Options, Refused) {
       {"--model", "m", "--backend", "gpu"},
       {"--model", "m", "--backend", "cpu", "--backend", "cpu"},
       {"--model", "m", "--backend", "metal", "--no-cache"},
+      {"--model", "m", "--weights"},
+      {"--model", "m", "--weights", "fp16"},
+      {"--model", "m", "--weights", "f32", "--weights", "f32"},
+      {"--model", "m", "--weights", "bf16", "--no-cache"},
+      {"--model", "m", "--weights", "int8", "--no-cache"},
+      {"--model", "m", "--weights", "int4", "--no-cache"},
   };
   for (const auto& args : bad) {
     Options o;
     EXPECT_TRUE(parse(args, o)) << (args.empty() ? "" : args.back());
   }
+  Options o;
+  const auto bad_weights = parse({"--model", "m", "--weights", "fp16"}, o);
+  ASSERT_TRUE(bad_weights);
+  EXPECT_NE(bad_weights->find("--weights"), std::string::npos) << *bad_weights;
+  EXPECT_NE(bad_weights->find("auto, f32, bf16, int8 or int4"),
+            std::string::npos)
+      << *bad_weights;
+  const auto bad_no_cache =
+      parse({"--model", "m", "--weights", "int4", "--no-cache"}, o);
+  ASSERT_TRUE(bad_no_cache);
+  EXPECT_NE(bad_no_cache->find("--no-cache"), std::string::npos)
+      << *bad_no_cache;
+  EXPECT_NE(bad_no_cache->find("f32"), std::string::npos) << *bad_no_cache;
 }
 
 TEST(Options, RefusedNumbers) {

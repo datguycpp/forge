@@ -2,6 +2,7 @@
 
 use forge_ffi::{
     last_error, sys, Backend, CancelToken, Model, Sampling, Session, SessionOptions, Status,
+    Weights,
 };
 use std::ffi::CString;
 use std::fs;
@@ -912,8 +913,14 @@ impl RawModel {
         let cdir = CString::new(dir.to_str().expect("utf8 path")).expect("cstring");
         let mut model = ptr::null_mut();
         // SAFETY: `cdir` is NUL-terminated and `model` is a valid out pointer.
-        let status =
-            unsafe { sys::forge_model_load(cdir.as_ptr(), sys::FORGE_BACKEND_CPU, &mut model) };
+        let status = unsafe {
+            sys::forge_model_load(
+                cdir.as_ptr(),
+                sys::FORGE_BACKEND_CPU,
+                sys::FORGE_WEIGHTS_AUTO,
+                &mut model,
+            )
+        };
         assert_eq!(status, sys::FORGE_OK, "{}", last_error());
         RawModel(model)
     }
@@ -1125,7 +1132,8 @@ fn backend_selection_info_stats_and_errors() {
     for bad in [3u32, 99, u32::MAX] {
         let mut out = ptr::null_mut();
         // SAFETY: `cdir` is NUL-terminated and `out` is a valid out pointer.
-        let status = unsafe { sys::forge_model_load(cdir.as_ptr(), bad, &mut out) };
+        let status =
+            unsafe { sys::forge_model_load(cdir.as_ptr(), bad, sys::FORGE_WEIGHTS_AUTO, &mut out) };
         assert_eq!(status, sys::FORGE_INVALID_ARG);
         assert!(out.is_null());
         assert!(!last_error().is_empty());
@@ -1172,5 +1180,114 @@ fn backend_selection_info_stats_and_errors() {
         assert_eq!(auto_info.backend, Backend::Metal);
         assert!(auto_info.fallback_reason.is_empty());
         assert!(!auto_info.device_name.is_empty());
+    }
+}
+
+#[test]
+fn weights_selection_info_generation_and_errors() {
+    assert_eq!(Weights::default(), Weights::Auto);
+
+    // Invalid weights numbers fail before reading files.
+    let missing = CString::new("/nonexistent/forge-weights-model").expect("cstring");
+    for bad in [5u32, 99, u32::MAX] {
+        let mut out = ptr::null_mut();
+        // SAFETY: `missing` is NUL-terminated and `out` is a valid out pointer.
+        let status = unsafe {
+            sys::forge_model_load(missing.as_ptr(), sys::FORGE_BACKEND_CPU, bad, &mut out)
+        };
+        assert_eq!(status, sys::FORGE_INVALID_ARG);
+        assert!(out.is_null());
+        assert!(last_error().contains("unknown weights"), "{}", last_error());
+    }
+
+    let matrix_bytes = |dt: u32, r_in: u64, r_out: u64| -> u64 {
+        match dt {
+            sys::FORGE_WEIGHTS_F32 => r_in * r_out * 4,
+            sys::FORGE_WEIGHTS_BF16 => r_in * r_out * 2,
+            sys::FORGE_WEIGHTS_INT8 | sys::FORGE_WEIGHTS_INT4 => {
+                let blocks = r_in.div_ceil(32);
+                let panels = r_out.div_ceil(64);
+                let blk = if dt == sys::FORGE_WEIGHTS_INT8 {
+                    128 + 8 * 64 * 4
+                } else {
+                    128 + 8 * 64 * 2
+                };
+                blocks * panels * blk
+            }
+            _ => unreachable!(),
+        }
+    };
+    let expected_bytes = |vocab: u64,
+                          d: u64,
+                          layers: u64,
+                          q: u64,
+                          kv: u64,
+                          ffn: u64,
+                          tied: bool,
+                          wt: Weights|
+     -> u64 {
+        let (other, heavy) = match wt {
+            Weights::F32 => (sys::FORGE_WEIGHTS_F32, sys::FORGE_WEIGHTS_F32),
+            Weights::Bf16 => (sys::FORGE_WEIGHTS_BF16, sys::FORGE_WEIGHTS_BF16),
+            Weights::Int8 => (sys::FORGE_WEIGHTS_INT8, sys::FORGE_WEIGHTS_INT8),
+            Weights::Int4 => (sys::FORGE_WEIGHTS_INT4, sys::FORGE_WEIGHTS_INT8),
+            Weights::Auto => unreachable!(),
+        };
+        let mut total = matrix_bytes(heavy, d, vocab) + d * 4;
+        if !tied {
+            total += matrix_bytes(heavy, d, vocab);
+        }
+        let per_layer = matrix_bytes(other, d, q)
+            + matrix_bytes(other, d, kv)
+            + matrix_bytes(heavy, d, kv)
+            + matrix_bytes(other, q, d)
+            + matrix_bytes(other, d, ffn)
+            + matrix_bytes(other, d, ffn)
+            + matrix_bytes(heavy, ffn, d)
+            + (d + d + q + kv + kv) * 4;
+        total + layers * per_layer
+    };
+
+    for (name, dir, auto_want, dims) in [
+        (
+            "tied",
+            tied_dir(),
+            Weights::Bf16,
+            (2000, 16, 3, 16, 8, 24, true),
+        ),
+        (
+            "untied",
+            untied_dir(),
+            Weights::F32,
+            (257, 12, 2, 12, 12, 20, false),
+        ),
+    ] {
+        let (vocab, d, layers, q, kv, ffn, tied) = dims;
+        let mut f32_ids = Vec::new();
+        for (asked, want) in [
+            (Weights::F32, Weights::F32),
+            (Weights::Auto, auto_want),
+            (Weights::Bf16, Weights::Bf16),
+            (Weights::Int8, Weights::Int8),
+            (Weights::Int4, Weights::Int4),
+        ] {
+            let model = Model::load_with(&dir, Backend::Cpu, asked).expect("load model");
+            let info = model.info().expect("info");
+            assert_eq!(info.weights, want, "{name} {asked:?}");
+            assert_ne!(info.weights, Weights::Auto);
+            assert_eq!(
+                info.weight_bytes,
+                expected_bytes(vocab, d, layers, q, kv, ffn, tied, want),
+                "{name} {asked:?} weight_bytes"
+            );
+
+            let ids = generate_ids(&model, &[1, 2, 3, 4], greedy_sampling(1.0), 6, &[]);
+            assert_eq!(ids.len(), 6, "{name} {asked:?}");
+            if asked == Weights::F32 {
+                f32_ids = ids;
+            } else if asked == Weights::Auto || (asked == Weights::Bf16 && name == "tied") {
+                assert_eq!(ids, f32_ids, "{name} {asked:?} matches f32 greedy");
+            }
+        }
     }
 }

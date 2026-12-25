@@ -49,6 +49,16 @@ enum {
   FORGE_BACKEND_METAL = 2,  // or FORGE_UNAVAILABLE: never the CPU instead
 };
 
+// How weight matrices are held (ADR 0018). A uint32_t in every signature.
+enum {
+  // As in the files, BF16 or F32; forge_model_info says which.
+  FORGE_WEIGHTS_AUTO = 0,
+  FORGE_WEIGHTS_F32 = 1,
+  FORGE_WEIGHTS_BF16 = 2,
+  FORGE_WEIGHTS_INT8 = 3,  // changes the model's output slightly
+  FORGE_WEIGHTS_INT4 = 4,  // changes the model's output noticeably
+};
+
 typedef struct forge_model_t forge_model_t;
 typedef struct forge_session_t forge_session_t;
 typedef struct forge_cancel_t forge_cancel_t;
@@ -98,8 +108,8 @@ typedef struct forge_model_info_t {
   // The defaults of generation_config.json: greedy when it says do_sample is
   // false, neutral values for absent keys. The seed is 0.
   forge_sampling_t sampling;
-  uint32_t backend;   // FORGE_BACKEND_CPU or FORGE_BACKEND_METAL
-  uint32_t reserved;  // 0
+  uint32_t backend;  // FORGE_BACKEND_CPU or FORGE_BACKEND_METAL
+  uint32_t weights;  // a FORGE_WEIGHTS_*, never FORGE_WEIGHTS_AUTO
   // NUL-terminated, never null, borrowed like stop_ids. The GPU's name, "" on
   // the CPU; and why FORGE_BACKEND_AUTO fell back to the CPU, else "".
   const char* device_name;
@@ -148,12 +158,14 @@ const char* forge_last_error(void);
 forge_status forge_view_check(const forge_view_t* view);
 
 // --- model -------------------------------------------------------------------
-// Loads the model directory `dir` (NUL-terminated path) for a FORGE_BACKEND_*;
-// every session on the model runs there. FORGE_BAD_MODEL when its files are at
-// fault. FORGE_UNAVAILABLE, before any file is read, when FORGE_BACKEND_METAL
+// Loads the model directory `dir` (NUL-terminated path) for a FORGE_BACKEND_*,
+// with its weight matrices held as a FORGE_WEIGHTS_*; every session on the
+// model runs there. FORGE_INVALID_ARG for an unknown value of either, before
+// any file is read. FORGE_BAD_MODEL when its files are at fault.
+// FORGE_UNAVAILABLE, also before any file is read, when FORGE_BACKEND_METAL
 // cannot be used.
 forge_status forge_model_load(const char* dir, uint32_t backend,
-                              forge_model_t** out);
+                              uint32_t weights, forge_model_t** out);
 forge_status forge_model_info(const forge_model_t* model,
                               forge_model_info_t* out);
 // Releases the handle. Sessions keep the weights they use: the memory is

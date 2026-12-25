@@ -31,6 +31,12 @@ pub mod sys {
     pub const FORGE_BACKEND_CPU: u32 = 1;
     pub const FORGE_BACKEND_METAL: u32 = 2;
 
+    pub const FORGE_WEIGHTS_AUTO: u32 = 0;
+    pub const FORGE_WEIGHTS_F32: u32 = 1;
+    pub const FORGE_WEIGHTS_BF16: u32 = 2;
+    pub const FORGE_WEIGHTS_INT8: u32 = 3;
+    pub const FORGE_WEIGHTS_INT4: u32 = 4;
+
     #[repr(C)]
     pub struct forge_model_t {
         _opaque: [u8; 0],
@@ -84,7 +90,7 @@ pub mod sys {
         pub stop_id_count: u64,
         pub sampling: forge_sampling_t,
         pub backend: u32,
-        pub reserved: u32,
+        pub weights: u32,
         pub device_name: *const c_char,
         pub fallback_reason: *const c_char,
     }
@@ -136,7 +142,7 @@ pub mod sys {
         assert!(offset_of!(forge_model_info_t, stop_id_count) == 32);
         assert!(offset_of!(forge_model_info_t, sampling) == 40);
         assert!(offset_of!(forge_model_info_t, backend) == 72);
-        assert!(offset_of!(forge_model_info_t, reserved) == 76);
+        assert!(offset_of!(forge_model_info_t, weights) == 76);
         assert!(offset_of!(forge_model_info_t, device_name) == 80);
         assert!(offset_of!(forge_model_info_t, fallback_reason) == 88);
         assert!(size_of::<forge_session_stats_t>() == 48);
@@ -158,6 +164,7 @@ pub mod sys {
         pub fn forge_model_load(
             dir: *const c_char,
             backend: u32,
+            weights: u32,
             out: *mut *mut forge_model_t,
         ) -> forge_status;
         pub fn forge_model_info(
@@ -246,6 +253,29 @@ impl Backend {
             Backend::Auto => sys::FORGE_BACKEND_AUTO,
             Backend::Cpu => sys::FORGE_BACKEND_CPU,
             Backend::Metal => sys::FORGE_BACKEND_METAL,
+        }
+    }
+}
+
+/// How weight matrices are held in memory (ADR 0018).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Weights {
+    #[default]
+    Auto,
+    F32,
+    Bf16,
+    Int8,
+    Int4,
+}
+
+impl Weights {
+    fn raw(self) -> u32 {
+        match self {
+            Weights::Auto => sys::FORGE_WEIGHTS_AUTO,
+            Weights::F32 => sys::FORGE_WEIGHTS_F32,
+            Weights::Bf16 => sys::FORGE_WEIGHTS_BF16,
+            Weights::Int8 => sys::FORGE_WEIGHTS_INT8,
+            Weights::Int4 => sys::FORGE_WEIGHTS_INT4,
         }
     }
 }
@@ -377,6 +407,7 @@ pub struct ModelInfo {
     pub stop_ids: Vec<i32>,
     pub sampling: Sampling,
     pub backend: Backend,
+    pub weights: Weights,
     /// The GPU's name, or "" on the CPU.
     pub device_name: String,
     /// Why `Backend::Auto` fell back to the CPU, or "".
@@ -404,13 +435,18 @@ unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
 
 impl Model {
-    /// Loads a model on the CPU.
+    /// Loads a model on the CPU with [`Weights::Auto`].
     pub fn load(dir: &Path) -> Result<Self> {
         Self::load_on(dir, Backend::Cpu)
     }
 
-    /// Loads a model on the requested backend.
+    /// Loads a model on the requested backend with [`Weights::Auto`].
     pub fn load_on(dir: &Path, backend: Backend) -> Result<Self> {
+        Self::load_with(dir, backend, Weights::Auto)
+    }
+
+    /// Loads a model on the requested backend with the requested weight type.
+    pub fn load_with(dir: &Path, backend: Backend, weights: Weights) -> Result<Self> {
         #[cfg(unix)]
         let bytes = std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str()).to_vec();
         #[cfg(not(unix))]
@@ -429,7 +465,9 @@ impl Model {
         let mut out = ptr::null_mut();
         // SAFETY: `dir` is NUL-terminated and lives through the call; `out` is a
         // valid place for a handle.
-        check(unsafe { sys::forge_model_load(dir.as_ptr(), backend.raw(), &mut out) })?;
+        check(unsafe {
+            sys::forge_model_load(dir.as_ptr(), backend.raw(), weights.raw(), &mut out)
+        })?;
         non_null(out).map(Model)
     }
 
@@ -450,6 +488,18 @@ impl Model {
                 return Err(Error {
                     status: Status::Runtime,
                     message: format!("unknown backend code {other}"),
+                });
+            }
+        };
+        let weights = match info.weights {
+            sys::FORGE_WEIGHTS_F32 => Weights::F32,
+            sys::FORGE_WEIGHTS_BF16 => Weights::Bf16,
+            sys::FORGE_WEIGHTS_INT8 => Weights::Int8,
+            sys::FORGE_WEIGHTS_INT4 => Weights::Int4,
+            other => {
+                return Err(Error {
+                    status: Status::Runtime,
+                    message: format!("unknown weights code {other}"),
                 });
             }
         };
@@ -477,6 +527,7 @@ impl Model {
                 seed: s.seed,
             },
             backend,
+            weights,
             device_name,
             fallback_reason,
         })

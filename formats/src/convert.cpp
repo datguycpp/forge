@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <forge/formats/convert.hpp>
+#include <forge/quant.hpp>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -28,6 +30,26 @@ struct FromF32 {
   }
 };
 
+struct FromBF16ToBF16 {
+  static constexpr std::size_t kSize = 2;
+  static void load(const std::byte* src, std::uint16_t* dst) {
+    std::memcpy(dst, src, 2);
+  }
+};
+
+struct FromF32ToBF16 {
+  static constexpr std::size_t kSize = 4;
+  static void load(const std::byte* src, std::uint16_t* dst) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, src, sizeof(bits));
+    const std::uint16_t half = quant::f32_to_bf16(std::bit_cast<float>(bits));
+    if ((bits & 0x7F800000u) != 0x7F800000u && (half & 0x7F80u) == 0x7F80u) {
+      throw std::overflow_error("transpose to BF16: value overflows BF16");
+    }
+    std::memcpy(dst, &half, sizeof(half));
+  }
+};
+
 template <class From>
 void convert(const std::byte* src, float* out, std::size_t n) {
   for (std::size_t i = 0; i < n; ++i) {
@@ -39,8 +61,8 @@ void convert(const std::byte* src, float* out, std::size_t n) {
 // block in cache.
 constexpr std::size_t kBlock = 32;
 
-template <class From>
-void transpose(const std::byte* src_rows, float* out, std::size_t rows,
+template <class From, class Out>
+void transpose(const std::byte* src_rows, Out* out, std::size_t rows,
                std::size_t cols, std::size_t row_begin, std::size_t row_end) {
   for (std::size_t r0 = row_begin; r0 < row_end; r0 += kBlock) {
     const std::size_t r1 = std::min(r0 + kBlock, row_end);
@@ -137,6 +159,27 @@ void transpose_rows_to_f32(StoredDType dtype,
     transpose<FromBF16>(src_rows.data(), out.data(), r, c, begin, end);
   } else {
     transpose<FromF32>(src_rows.data(), out.data(), r, c, begin, end);
+  }
+}
+
+void transpose_rows_to_bf16(StoredDType dtype,
+                            std::span<const std::byte> src_rows, Dim rows,
+                            Dim cols, Dim row_begin, Dim row_end,
+                            std::span<std::uint16_t> out) {
+  const std::size_t elem = element_size(dtype);
+  const std::size_t n =
+      check_transpose_args(rows, cols, row_begin, row_end, out.size());
+  const auto row_elems = static_cast<std::size_t>((row_end - row_begin) * cols);
+  check_sizes(src_rows.size(), elem, row_elems);
+  if (n == 0 || row_begin == row_end) return;
+  const auto r = static_cast<std::size_t>(rows);
+  const auto c = static_cast<std::size_t>(cols);
+  const auto begin = static_cast<std::size_t>(row_begin);
+  const auto end = static_cast<std::size_t>(row_end);
+  if (dtype == StoredDType::BF16) {
+    transpose<FromBF16ToBF16>(src_rows.data(), out.data(), r, c, begin, end);
+  } else {
+    transpose<FromF32ToBF16>(src_rows.data(), out.data(), r, c, begin, end);
   }
 }
 

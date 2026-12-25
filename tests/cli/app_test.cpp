@@ -319,11 +319,66 @@ TEST_F(Tiny, StatsGoToStandardError) {
       {"--prompt", "Hello", "--max-tokens", "3", "--stats", "--seed", "42"}));
   ASSERT_EQ(r.code, 0) << r.err;
   for (const char* line :
-       {"load time", "seed 42", "prompt tokens", "time to first token",
-        "tokens/s", "peak memory", "stopped: reached --max-tokens"}) {
-    EXPECT_NE(r.err.find(line), std::string::npos) << line;
+       {"stats: weights bf16", "stats: weight memory", "load time", "seed 42",
+        "prompt tokens", "time to first token", "tokens/s", "peak memory",
+        "stopped: reached --max-tokens"}) {
+    EXPECT_NE(r.err.find(line), std::string::npos) << line << "\n" << r.err;
     EXPECT_EQ(r.out.find(line), std::string::npos) << line;
   }
+}
+
+TEST_F(Tiny, WeightsFlagControlsStorageAndStats) {
+  const auto run_with = [&](const std::string& w) {
+    return forge_cli(with({"--prompt", "Hello", "--greedy", "--max-tokens", "8",
+                           "--weights", w, "--stats", "--print-ids"}));
+  };
+  const Result r_auto = run_with("auto");
+  const Result r_f32 = run_with("f32");
+  const Result r_bf16 = run_with("bf16");
+  const Result r_int8 = run_with("int8");
+  const Result r_int4 = run_with("int4");
+  for (const auto& [name, r] :
+       std::vector<std::pair<const char*, const Result*>>{{"bf16", &r_auto},
+                                                          {"f32", &r_f32},
+                                                          {"bf16", &r_bf16},
+                                                          {"int8", &r_int8},
+                                                          {"int4", &r_int4}}) {
+    ASSERT_EQ(r->code, 0) << name << ": " << r->err;
+    EXPECT_NE(r->err.find(std::string("stats: weights ") + name),
+              std::string::npos)
+        << r->err;
+    EXPECT_NE(r->err.find("stats: weight memory "), std::string::npos)
+        << r->err;
+    EXPECT_FALSE(r->out.empty()) << name;
+  }
+  EXPECT_EQ(r_auto.out, r_f32.out);
+  EXPECT_EQ(r_auto.out, r_bf16.out);
+  EXPECT_EQ(ids_after(r_auto.err, "output ids:"),
+            ids_after(r_f32.err, "output ids:"));
+  EXPECT_EQ(ids_after(r_auto.err, "output ids:"),
+            ids_after(r_bf16.err, "output ids:"));
+
+  const Result nc_auto =
+      forge_cli(with({"--prompt", "Hello", "--greedy", "--max-tokens", "3",
+                      "--weights", "auto", "--no-cache", "--stats"}));
+  ASSERT_EQ(nc_auto.code, 0) << nc_auto.err;
+  EXPECT_NE(nc_auto.err.find("stats: weights f32"), std::string::npos)
+      << nc_auto.err;
+
+  for (const char* w : {"bf16", "int8", "int4"}) {
+    const Result bad =
+        forge_cli(with({"--prompt", "Hello", "--weights", w, "--no-cache"}));
+    EXPECT_EQ(bad.code, 2) << w << ": " << bad.err;
+    EXPECT_NE(bad.err.find("--no-cache runs with f32 weights only"),
+              std::string::npos)
+        << bad.err;
+  }
+  const Result unknown =
+      forge_cli(with({"--prompt", "Hello", "--weights", "fp16"}));
+  EXPECT_EQ(unknown.code, 2) << unknown.err;
+  EXPECT_NE(unknown.err.find("auto, f32, bf16, int8 or int4"),
+            std::string::npos)
+      << unknown.err;
 }
 
 TEST_F(Tiny, HelpAndVersion) {

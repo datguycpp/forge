@@ -7,13 +7,21 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <forge/formats/json.hpp>
 #include <forge/formats/safetensors.hpp>
+#include <forge/models/cached_decoder.hpp>
+#include <forge/models/kv_cache.hpp>
 #include <forge/models/loader.hpp>
+#include <forge/models/weight_type.hpp>
+#include <forge/ops.hpp>
+#include <forge/quant.hpp>
 #include <fstream>
 #include <functional>
 #include <new>
@@ -23,6 +31,79 @@
 #include <vector>
 
 #include "loader_reference.hpp"
+
+namespace {
+
+std::atomic<long> g_alloc_calls{0};
+std::atomic<std::size_t> g_alloc_bytes{0};
+
+void* counted_alloc(std::size_t n, std::size_t align) {
+  g_alloc_calls.fetch_add(1, std::memory_order_relaxed);
+  g_alloc_bytes.fetch_add(n, std::memory_order_relaxed);
+  if (n == 0) n = 1;
+  if (align <= alignof(std::max_align_t)) return std::malloc(n);
+  void* p = nullptr;
+  return posix_memalign(&p, align, n) == 0 ? p : nullptr;
+}
+
+void* counted_alloc_or_throw(std::size_t n, std::size_t align) {
+  if (void* p = counted_alloc(n, align)) return p;
+  throw std::bad_alloc();
+}
+
+}  // namespace
+
+void* operator new(std::size_t n) { return counted_alloc_or_throw(n, 0); }
+void* operator new[](std::size_t n) { return counted_alloc_or_throw(n, 0); }
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
+  return counted_alloc(n, 0);
+}
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
+  return counted_alloc(n, 0);
+}
+void* operator new(std::size_t n, std::align_val_t a) {
+  return counted_alloc_or_throw(n, static_cast<std::size_t>(a));
+}
+void* operator new[](std::size_t n, std::align_val_t a) {
+  return counted_alloc_or_throw(n, static_cast<std::size_t>(a));
+}
+void* operator new(std::size_t n, std::align_val_t a,
+                   const std::nothrow_t&) noexcept {
+  return counted_alloc(n, static_cast<std::size_t>(a));
+}
+void* operator new[](std::size_t n, std::align_val_t a,
+                     const std::nothrow_t&) noexcept {
+  return counted_alloc(n, static_cast<std::size_t>(a));
+}
+
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept {
+  std::free(p);
+}
+void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept {
+  std::free(p);
+}
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
+  std::free(p);
+}
+void operator delete(void* p, std::align_val_t,
+                     const std::nothrow_t&) noexcept {
+  std::free(p);
+}
+void operator delete[](void* p, std::align_val_t,
+                       const std::nothrow_t&) noexcept {
+  std::free(p);
+}
+
+namespace forge::models::detail {
+extern std::uint64_t physical_memory_override_for_test;
+}
 
 namespace forge::testing {
 namespace {
@@ -445,11 +526,126 @@ TEST(LoaderTiedHead, IsAcceptedOnlyWhenItIsTheEmbedding) {
   expect_refused(other_shape, {"lm_head.weight", "differs"});
 }
 
-TEST(LoaderRefuses, ShardedWeights) {
+TEST(LoaderShards, OneTwoAndFiveShardsMatchSingleFile) {
+  const auto same_tensor = [](const Tensor& a, const Tensor& b) {
+    return a.dtype() == b.dtype() && a.sizes().size() == b.sizes().size() &&
+           std::equal(a.sizes().begin(), a.sizes().end(), b.sizes().begin()) &&
+           a.byte_size() == b.byte_size() &&
+           std::memcmp(a.data(), b.data(), a.byte_size()) == 0;
+  };
+  const auto same_weights = [&](const models::DecoderWeights& a,
+                                const models::DecoderWeights& b) {
+    if (!same_tensor(a.embedding, b.embedding)) return false;
+    if (!same_tensor(a.final_gain, b.final_gain)) return false;
+    if (a.head.has_value() != b.head.has_value()) return false;
+    if (a.head && !same_tensor(*a.head, *b.head)) return false;
+    if (a.layers.size() != b.layers.size()) return false;
+    for (std::size_t i = 0; i < a.layers.size(); ++i) {
+      const auto& x = a.layers[i];
+      const auto& y = b.layers[i];
+      if (!same_tensor(x.wq, y.wq) || !same_tensor(x.wk, y.wk) ||
+          !same_tensor(x.wv, y.wv) || !same_tensor(x.wo, y.wo) ||
+          !same_tensor(x.w_gate, y.w_gate) || !same_tensor(x.w_up, y.w_up) ||
+          !same_tensor(x.w_down, y.w_down) || !same_tensor(x.g1, y.g1) ||
+          !same_tensor(x.g2, y.g2) || !same_tensor(*x.bq, *y.bq) ||
+          !same_tensor(*x.bk, *y.bk) || !same_tensor(*x.bv, *y.bv)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  for (const char* name : kModels) {
+    SCOPED_TRACE(name);
+    const models::LoadedModel single =
+        models::load_model(kTiny / name, {.weights = models::WeightType::Auto});
+    for (const std::size_t shard_count :
+         {std::size_t{1}, std::size_t{2}, std::size_t{5}}) {
+      SCOPED_TRACE(shard_count);
+      Directory dir(name);
+      const std::vector<Entry> entries =
+          read_entries(dir.path / "model.safetensors");
+      fs::remove(dir.path / "model.safetensors");
+      std::vector<std::vector<Entry>> shards(shard_count);
+      std::string map;
+      std::uint64_t total_size = 0;
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        const std::size_t s = i % shard_count;
+        shards[s].push_back(entries[i]);
+        total_size += entries[i].bytes.size();
+        const std::string shard_name = "model-" + std::to_string(s + 1) +
+                                       "-of-" + std::to_string(shard_count) +
+                                       ".safetensors";
+        if (!map.empty()) map += ",";
+        map += "\"" + entries[i].name + "\":\"" + shard_name + "\"";
+      }
+      for (std::size_t s = 0; s < shard_count; ++s) {
+        const std::string shard_name = "model-" + std::to_string(s + 1) +
+                                       "-of-" + std::to_string(shard_count) +
+                                       ".safetensors";
+        write_entries(dir.path / shard_name, shards[s]);
+      }
+      write_file(dir.path / "model.safetensors.index.json",
+                 "{\"metadata\":{\"total_size\":" + std::to_string(total_size) +
+                     "},\"weight_map\":{" + map + "}}");
+      const models::LoadedModel loaded =
+          models::load_model(dir.path, {.weights = models::WeightType::Auto});
+      EXPECT_EQ(loaded.weight_type, single.weight_type);
+      EXPECT_TRUE(same_weights(loaded.weights, single.weights));
+    }
+  }
+}
+
+TEST(LoaderShards, TiedDuplicateHeadInAnotherShard) {
+  const auto write_tied_shards = [](Directory& dir, bool corrupt_head) {
+    std::vector<Entry> entries = read_entries(dir.path / "model.safetensors");
+    fs::remove(dir.path / "model.safetensors");
+    Entry head = entry(entries, "model.embed_tokens.weight");
+    head.name = "lm_head.weight";
+    if (corrupt_head) head.bytes.back() ^= 1;
+    std::uint64_t total_size = head.bytes.size();
+    std::string map = "\"lm_head.weight\":\"head.safetensors\"";
+    for (const Entry& e : entries) {
+      total_size += e.bytes.size();
+      map += ",\"" + e.name + "\":\"body.safetensors\"";
+    }
+    write_entries(dir.path / "body.safetensors", entries);
+    write_entries(dir.path / "head.safetensors", {head});
+    write_file(dir.path / "model.safetensors.index.json",
+               "{\"metadata\":{\"total_size\":" + std::to_string(total_size) +
+                   "},\"weight_map\":{" + map + "}}");
+  };
+
+  Directory same("tied");
+  write_tied_shards(same, false);
+  const models::LoadedModel model = models::load_model(same.path);
+  EXPECT_FALSE(model.weights.head.has_value());
+
+  Directory differs("tied");
+  write_tied_shards(differs, true);
+  expect_refused(differs, {"lm_head.weight", "differs"});
+}
+
+TEST(LoaderShards, MissingTensorMessage) {
   Directory dir("tied");
+  std::vector<Entry> entries = read_entries(dir.path / "model.safetensors");
   fs::remove(dir.path / "model.safetensors");
-  write_file(dir.path / "model.safetensors.index.json", "{}");
-  expect_refused(dir, {"sharded"});
+  std::erase_if(entries, [](const Entry& e) {
+    return e.name == "model.layers.1.self_attn.v_proj.weight";
+  });
+  std::vector<Entry> s0, s1;
+  std::string map;
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    const std::string shard = (i % 2 == 0) ? "a.safetensors" : "b.safetensors";
+    (i % 2 == 0 ? s0 : s1).push_back(entries[i]);
+    if (!map.empty()) map += ",";
+    map += "\"" + entries[i].name + "\":\"" + shard + "\"";
+  }
+  write_entries(dir.path / "a.safetensors", s0);
+  write_entries(dir.path / "b.safetensors", s1);
+  write_file(dir.path / "model.safetensors.index.json",
+             "{\"weight_map\":{" + map + "}}");
+  expect_refused(dir, {"model.layers.1.self_attn.v_proj.weight", "missing"});
 }
 
 TEST(LoaderRefuses, MissingAndBadFiles) {
@@ -697,6 +893,458 @@ TEST(LoaderRefuses, AModelTruncatedDuringLoad) {
   }
   EXPECT_TRUE(allocator.truncated());
   EXPECT_EQ(allocator.live(), 0);
+}
+
+// --- multi-dtype weight loading (ADR 0018) -----------------------------------
+
+std::vector<float> transpose_rows_f32_ref(const SafetensorsFile& file,
+                                          const std::string& name, Dim& out_dim,
+                                          Dim& in_dim) {
+  const formats::TensorInfo* t = file.find(name);
+  EXPECT_NE(t, nullptr) << name;
+  out_dim = t->shape[0];
+  in_dim = t->shape[1];
+  const std::size_t n =
+      static_cast<std::size_t>(out_dim) * static_cast<std::size_t>(in_dim);
+  std::vector<float> rows(n);
+  std::vector<std::byte> bytes(t->byte_size());
+  file.read(*t, 0, bytes);
+  const std::size_t size = bytes.size() / n;  // 2 or 4: the high half is BF16
+  for (std::size_t i = 0; i < n; ++i) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, bytes.data() + i * size, size);
+    rows[i] = std::bit_cast<float>(size == 2 ? bits << 16 : bits);
+  }
+  return rows;
+}
+
+void expect_matrix_values(const Tensor& loaded, DType want_dtype,
+                          const SafetensorsFile& file,
+                          const std::string& name) {
+  SCOPED_TRACE(name);
+  EXPECT_EQ(loaded.dtype(), want_dtype);
+  Dim out = 0, in = 0;
+  const std::vector<float> rows = transpose_rows_f32_ref(file, name, out, in);
+  ASSERT_EQ(std::vector<Dim>(loaded.sizes().begin(), loaded.sizes().end()),
+            (std::vector<Dim>{in, out}));
+  if (want_dtype == DType::F32) {
+    expect_transpose(loaded, file, name);
+  } else if (want_dtype == DType::BF16) {
+    const auto* got = static_cast<const std::uint16_t*>(loaded.data());
+    const formats::TensorInfo* t = file.find(name);
+    ASSERT_NE(t, nullptr);
+    for (Dim i = 0; i < in; ++i) {
+      for (Dim o = 0; o < out; ++o) {
+        std::uint16_t want = 0;
+        if (t->dtype == formats::StoredDType::BF16) {
+          std::byte b[2];
+          file.read(*t, static_cast<std::size_t>(o * in + i) * 2, b);
+          std::memcpy(&want, b, 2);
+        } else {
+          want = quant::f32_to_bf16(rows[static_cast<std::size_t>(o * in + i)]);
+        }
+        ASSERT_EQ(got[i * out + o], want) << "in " << i << " out " << o;
+      }
+    }
+  } else {
+    std::vector<std::byte> expected(quant::matrix_bytes(want_dtype, in, out));
+    quant::quantize_outputs(want_dtype, rows, in, out, 0, out, expected.data());
+    ASSERT_EQ(loaded.byte_size(), expected.size());
+    EXPECT_EQ(std::memcmp(loaded.data(), expected.data(), expected.size()), 0);
+  }
+}
+
+void expect_vector_f32(const Tensor& loaded, const SafetensorsFile& file,
+                       const std::string& name) {
+  EXPECT_EQ(loaded.dtype(), DType::F32) << name;
+  expect_copy(loaded, file, name);
+}
+
+TEST(LoaderWeights, EveryTypeDTypesAndValues) {
+  const models::WeightType types[] = {
+      models::WeightType::Auto, models::WeightType::F32,
+      models::WeightType::BF16, models::WeightType::Int8,
+      models::WeightType::Int4,
+  };
+  for (const char* name : kModels) {
+    SCOPED_TRACE(name);
+    const SafetensorsFile file =
+        SafetensorsFile::open(kTiny / name / "model.safetensors");
+    const models::WeightType auto_want = std::string(name) == "tied"
+                                             ? models::WeightType::BF16
+                                             : models::WeightType::F32;
+    for (const models::WeightType asked : types) {
+      SCOPED_TRACE(models::weight_type_name(asked));
+      const models::WeightType want =
+          asked == models::WeightType::Auto ? auto_want : asked;
+      const models::LoadedModel model =
+          models::load_model(kTiny / name, {.weights = asked});
+      EXPECT_EQ(model.weight_type, want);
+      const models::DecoderWeights& w = model.weights;
+      const auto md = [&](models::MatrixRole r) {
+        return models::matrix_dtype(want, r);
+      };
+      expect_matrix_values(w.embedding, md(models::MatrixRole::Token), file,
+                           "model.embed_tokens.weight");
+      expect_vector_f32(w.final_gain, file, "model.norm.weight");
+      if (w.head) {
+        expect_matrix_values(*w.head, md(models::MatrixRole::Head), file,
+                             "lm_head.weight");
+      }
+      for (std::size_t l = 0; l < w.layers.size(); ++l) {
+        const std::string p = "model.layers." + std::to_string(l) + ".";
+        const auto& x = w.layers[l];
+        expect_matrix_values(x.wq, md(models::MatrixRole::Q), file,
+                             p + "self_attn.q_proj.weight");
+        expect_matrix_values(x.wk, md(models::MatrixRole::K), file,
+                             p + "self_attn.k_proj.weight");
+        expect_matrix_values(x.wv, md(models::MatrixRole::V), file,
+                             p + "self_attn.v_proj.weight");
+        expect_matrix_values(x.wo, md(models::MatrixRole::O), file,
+                             p + "self_attn.o_proj.weight");
+        expect_matrix_values(x.w_gate, md(models::MatrixRole::Gate), file,
+                             p + "mlp.gate_proj.weight");
+        expect_matrix_values(x.w_up, md(models::MatrixRole::Up), file,
+                             p + "mlp.up_proj.weight");
+        expect_matrix_values(x.w_down, md(models::MatrixRole::Down), file,
+                             p + "mlp.down_proj.weight");
+        expect_vector_f32(x.g1, file, p + "input_layernorm.weight");
+        expect_vector_f32(x.g2, file, p + "post_attention_layernorm.weight");
+        expect_vector_f32(*x.bq, file, p + "self_attn.q_proj.bias");
+        expect_vector_f32(*x.bk, file, p + "self_attn.k_proj.bias");
+        expect_vector_f32(*x.bv, file, p + "self_attn.v_proj.bias");
+      }
+    }
+  }
+}
+
+TEST(LoaderWeights, ThreadCountDoesNotChangeAnyType) {
+  const auto same = [](const Tensor& a, const Tensor& b) {
+    return a.dtype() == b.dtype() && a.byte_size() == b.byte_size() &&
+           std::memcmp(a.data(), b.data(), a.byte_size()) == 0;
+  };
+  for (const char* name : kModels) {
+    for (const models::WeightType wt :
+         {models::WeightType::Auto, models::WeightType::F32,
+          models::WeightType::BF16, models::WeightType::Int8,
+          models::WeightType::Int4}) {
+      SCOPED_TRACE(std::string(name) + " " + models::weight_type_name(wt));
+      const models::LoadedModel base =
+          models::load_model(kTiny / name, {.threads = 1, .weights = wt});
+      for (const int threads : {2, 4, 16}) {
+        const models::LoadedModel m = models::load_model(
+            kTiny / name, {.threads = threads, .weights = wt});
+        ASSERT_TRUE(same(base.weights.embedding, m.weights.embedding));
+        ASSERT_TRUE(same(base.weights.final_gain, m.weights.final_gain));
+        if (base.weights.head) {
+          ASSERT_TRUE(same(*base.weights.head, *m.weights.head));
+        }
+        for (std::size_t l = 0; l < base.weights.layers.size(); ++l) {
+          const auto& x = base.weights.layers[l];
+          const auto& y = m.weights.layers[l];
+          ASSERT_TRUE(same(x.wq, y.wq));
+          ASSERT_TRUE(same(x.wk, y.wk));
+          ASSERT_TRUE(same(x.wv, y.wv));
+          ASSERT_TRUE(same(x.wo, y.wo));
+          ASSERT_TRUE(same(x.w_gate, y.w_gate));
+          ASSERT_TRUE(same(x.w_up, y.w_up));
+          ASSERT_TRUE(same(x.w_down, y.w_down));
+          ASSERT_TRUE(same(x.g1, y.g1));
+          ASSERT_TRUE(same(x.g2, y.g2));
+          ASSERT_TRUE(same(*x.bq, *y.bq));
+          ASSERT_TRUE(same(*x.bk, *y.bk));
+          ASSERT_TRUE(same(*x.bv, *y.bv));
+        }
+      }
+    }
+  }
+}
+
+class RawCountingAllocator : public Allocator {
+ public:
+  void* allocate(std::size_t bytes, std::size_t alignment) override {
+    total += bytes;
+    ++calls;
+    void* p = nullptr;
+    if (posix_memalign(&p, alignment, bytes == 0 ? 1 : bytes) != 0) {
+      throw std::bad_alloc();
+    }
+    return p;
+  }
+  void deallocate(void* ptr, std::size_t, std::size_t) noexcept override {
+    std::free(ptr);
+  }
+  std::size_t total = 0;
+  std::size_t calls = 0;
+};
+
+TEST(LoaderWeights, BoundedTemporaryAllocations) {
+  constexpr Dim kVocab = 65536;
+  // At this width a task of 2^18 values is an odd number of 32-row blocks: it
+  // must be cut to whole 64-row panels. One F32 embedding is 18 MiB.
+  constexpr Dim kWidth = 72, kKv = 36, kFfn = 64;
+  constexpr std::size_t kMatrixElems =
+      static_cast<std::size_t>(kVocab) * static_cast<std::size_t>(kWidth);
+  constexpr std::size_t kMatrixF32Bytes = kMatrixElems * 4;
+  constexpr std::size_t kTaskElems = std::size_t{1} << 18;  // 262144 floats
+  constexpr std::size_t kTaskF32Bytes = kTaskElems * 4;     // 1 MiB
+
+  Directory dir("tied");
+  dir.edit_config("\"vocab_size\": 2000", "\"vocab_size\": 65536");
+  dir.edit_config("\"hidden_size\": 16", "\"hidden_size\": 72");
+  dir.edit_config("\"num_hidden_layers\": 3", "\"num_hidden_layers\": 1");
+  dir.edit_config("\"num_attention_heads\": 4", "\"num_attention_heads\": 4");
+  dir.edit_config("\"num_key_value_heads\": 2", "\"num_key_value_heads\": 2");
+  dir.edit_config("\"intermediate_size\": 24", "\"intermediate_size\": 64");
+
+  const auto zeros = [](const char* name, std::vector<Dim> shape) {
+    std::size_t n = 4;
+    for (const Dim x : shape) n *= static_cast<std::size_t>(x);
+    return Entry{name, "F32", std::move(shape), std::string(n, '\0')};
+  };
+  std::vector<Entry> entries = {
+      zeros("model.embed_tokens.weight", {kVocab, kWidth}),
+      zeros("model.norm.weight", {kWidth}),
+      zeros("model.layers.0.self_attn.q_proj.weight", {kWidth, kWidth}),
+      zeros("model.layers.0.self_attn.k_proj.weight", {kKv, kWidth}),
+      zeros("model.layers.0.self_attn.v_proj.weight", {kKv, kWidth}),
+      zeros("model.layers.0.self_attn.o_proj.weight", {kWidth, kWidth}),
+      zeros("model.layers.0.mlp.gate_proj.weight", {kFfn, kWidth}),
+      zeros("model.layers.0.mlp.up_proj.weight", {kFfn, kWidth}),
+      zeros("model.layers.0.mlp.down_proj.weight", {kWidth, kFfn}),
+      zeros("model.layers.0.input_layernorm.weight", {kWidth}),
+      zeros("model.layers.0.post_attention_layernorm.weight", {kWidth}),
+      zeros("model.layers.0.self_attn.q_proj.bias", {kWidth}),
+      zeros("model.layers.0.self_attn.k_proj.bias", {kKv}),
+      zeros("model.layers.0.self_attn.v_proj.bias", {kKv}),
+  };
+  std::mt19937 rng(3);
+  for (std::size_t i = 0; i < kMatrixElems; ++i) {
+    const float x = static_cast<float>(rng() % 2001) * 0.001f - 1.0f;
+    std::memcpy(entries[0].bytes.data() + i * 4, &x, 4);
+  }
+  write_entries(dir.path / "model.safetensors", entries);
+  const SafetensorsFile file =
+      SafetensorsFile::open(dir.path / "model.safetensors");
+
+  for (const models::WeightType wt :
+       {models::WeightType::BF16, models::WeightType::Int8,
+        models::WeightType::Int4}) {
+    for (const int threads : {1, 2}) {
+      SCOPED_TRACE(std::string(models::weight_type_name(wt)) +
+                   " t=" + std::to_string(threads));
+      RawCountingAllocator tensor_alloc;
+      g_alloc_bytes.store(0);
+      const models::LoadedModel model = models::load_model(
+          dir.path,
+          {.threads = threads, .allocator = &tensor_alloc, .weights = wt});
+      const std::size_t heap_bytes = g_alloc_bytes.load();
+      EXPECT_EQ(tensor_alloc.total, models::weight_bytes(model.weights));
+      const std::size_t per_thread_buf =
+          wt == models::WeightType::BF16 ? kTaskF32Bytes : 2 * kTaskF32Bytes;
+      const std::size_t bound =
+          static_cast<std::size_t>(threads) * per_thread_buf + (1u << 20);
+      EXPECT_LE(heap_bytes, bound);
+      EXPECT_LT(heap_bytes, kMatrixF32Bytes);
+      if (threads == 2) {
+        expect_matrix_values(
+            model.weights.embedding,
+            models::matrix_dtype(wt, models::MatrixRole::Token), file,
+            "model.embed_tokens.weight");
+      }
+    }
+  }
+}
+
+struct PhysicalMemoryGuard {
+  explicit PhysicalMemoryGuard(std::uint64_t bytes) {
+    models::detail::physical_memory_override_for_test = bytes;
+  }
+  ~PhysicalMemoryGuard() {
+    models::detail::physical_memory_override_for_test = 0;
+  }
+};
+
+TEST(LoaderWeights, MemoryCheckAtExactAndOneByteShort) {
+  for (const char* name : kModels) {
+    for (const models::WeightType wt :
+         {models::WeightType::Auto, models::WeightType::F32,
+          models::WeightType::BF16, models::WeightType::Int8,
+          models::WeightType::Int4}) {
+      SCOPED_TRACE(std::string(name) + " " + models::weight_type_name(wt));
+      const models::LoadedModel ref =
+          models::load_model(kTiny / name, {.weights = wt});
+      const std::uint64_t need = models::weight_bytes(ref.weights);
+      ASSERT_GT(need, 0u);
+      {
+        PhysicalMemoryGuard guard(need);
+        EXPECT_NO_THROW(models::load_model(kTiny / name, {.weights = wt}));
+      }
+      {
+        PhysicalMemoryGuard guard(need - 1);
+        RawCountingAllocator alloc;
+        try {
+          models::load_model(kTiny / name,
+                             {.allocator = &alloc, .weights = wt});
+          FAIL() << "expected physical memory refusal";
+        } catch (const std::runtime_error& e) {
+          const std::string msg = e.what();
+          EXPECT_NE(msg.find(models::weight_type_name(ref.weight_type)),
+                    std::string::npos)
+              << msg;
+          EXPECT_NE(msg.find(std::to_string(need)), std::string::npos) << msg;
+          EXPECT_NE(msg.find(std::to_string(need - 1)), std::string::npos)
+              << msg;
+          EXPECT_EQ(alloc.calls, 0u);
+        }
+      }
+    }
+  }
+}
+
+TEST(LoaderWeights, MixedBF16AndF32MatricesAutoIsF32) {
+  Directory mixed("tied");
+  mixed.edit_tensors([](std::vector<Entry>& entries) {
+    Entry& q = entry(entries, kQ);
+    const std::size_t n = q.bytes.size() / 2;
+    std::string f32(n * 4, '\0');
+    for (std::size_t i = 0; i < n; ++i) {
+      std::uint16_t half = 0;
+      std::memcpy(&half, q.bytes.data() + i * 2, 2);
+      const std::uint32_t bits = static_cast<std::uint32_t>(half) << 16;
+      std::memcpy(f32.data() + i * 4, &bits, 4);
+    }
+    q.dtype = "F32";
+    q.bytes = std::move(f32);
+  });
+  const models::LoadedModel m =
+      models::load_model(mixed.path, {.weights = models::WeightType::Auto});
+  EXPECT_EQ(m.weight_type, models::WeightType::F32);
+  EXPECT_EQ(m.weights.embedding.dtype(), DType::F32);
+
+  // A vector stored as F32 does not prevent Auto from picking BF16.
+  Directory vec_f32("tied");
+  vec_f32.edit_tensors([](std::vector<Entry>& entries) {
+    Entry& g = entry(entries, "model.norm.weight");
+    const std::size_t n = g.bytes.size() / 2;
+    std::string f32(n * 4, '\0');
+    for (std::size_t i = 0; i < n; ++i) {
+      std::uint16_t half = 0;
+      std::memcpy(&half, g.bytes.data() + i * 2, 2);
+      const std::uint32_t bits = static_cast<std::uint32_t>(half) << 16;
+      std::memcpy(f32.data() + i * 4, &bits, 4);
+    }
+    g.dtype = "F32";
+    g.bytes = std::move(f32);
+  });
+  const models::LoadedModel m_bf16 =
+      models::load_model(vec_f32.path, {.weights = models::WeightType::Auto});
+  EXPECT_EQ(m_bf16.weight_type, models::WeightType::BF16);
+  EXPECT_EQ(m_bf16.weights.embedding.dtype(), DType::BF16);
+  EXPECT_EQ(m_bf16.weights.final_gain.dtype(), DType::F32);
+}
+
+TEST(LoaderWeights, BF16OverflowFromF32IsRefused) {
+  for (const std::uint32_t bad : {0x7F7F8000u, 0xFF7F8000u}) {
+    SCOPED_TRACE(bad);
+    Directory dir("untied");
+    dir.edit_tensors([&](std::vector<Entry>& t) {
+      std::string& bytes = entry(t, kQ).bytes;
+      std::memcpy(bytes.data(), &bad, 4);
+    });
+    try {
+      models::load_model(dir.path, {.weights = models::WeightType::BF16});
+      FAIL() << "expected BF16 overflow refusal";
+    } catch (const ParseError& e) {
+      const std::string msg = e.what();
+      EXPECT_NE(msg.find(kQ), std::string::npos) << msg;
+      EXPECT_NE(msg.find("overflow"), std::string::npos) << msg;
+    }
+  }
+}
+
+TEST(LoaderRefuses, NonFiniteWeightsForEveryType) {
+  for (const models::WeightType wt :
+       {models::WeightType::F32, models::WeightType::BF16,
+        models::WeightType::Int8, models::WeightType::Int4}) {
+    SCOPED_TRACE(models::weight_type_name(wt));
+    for (const std::uint32_t bad : {0x7FC00000u, 0x7F800000u, 0xFF800000u}) {
+      Directory dir("untied");
+      dir.edit_tensors([&](std::vector<Entry>& t) {
+        std::memcpy(entry(t, kQ).bytes.data(), &bad, 4);
+      });
+      try {
+        models::load_model(dir.path, {.weights = wt});
+        FAIL() << "expected non-finite refusal";
+      } catch (const ParseError& e) {
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find(kQ), std::string::npos) << msg;
+        EXPECT_NE(msg.find("non-finite"), std::string::npos) << msg;
+      }
+    }
+  }
+}
+
+TEST(LoaderDecoder, BF16MatchesF32BitsAndQuantizedIsInvariant) {
+  const int saved_threads = ops::num_threads();
+  struct RestoreThreads {
+    int n;
+    ~RestoreThreads() { ops::set_num_threads(n); }
+  } restore{saved_threads};
+
+  const auto run_chunked = [](const models::LoadedModel& m,
+                              std::span<const std::int32_t> prompt,
+                              std::size_t chunk, int threads) {
+    ops::set_num_threads(threads);
+    models::CachedDecoder dec(m.config, m.weights,
+                              {.capacity = static_cast<Dim>(prompt.size()),
+                               .max_chunk = static_cast<Dim>(chunk)});
+    models::KvCache cache(m.config, static_cast<Dim>(prompt.size()));
+    std::span<const float> logits;
+    for (std::size_t pos = 0; pos < prompt.size(); pos += chunk) {
+      const std::size_t n = std::min(chunk, prompt.size() - pos);
+      logits = dec.prefill(cache, prompt.subspan(pos, n));
+    }
+    std::vector<std::uint32_t> bits(logits.size());
+    std::memcpy(bits.data(), logits.data(), bits.size() * 4);
+    return bits;
+  };
+
+  const std::vector<std::int32_t> prompt = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+  for (const char* name : kModels) {
+    SCOPED_TRACE(name);
+    const models::LoadedModel f32 =
+        models::load_model(kTiny / name, {.weights = models::WeightType::F32});
+    const models::LoadedModel bf16 =
+        models::load_model(kTiny / name, {.weights = models::WeightType::BF16});
+    const models::LoadedModel q8 =
+        models::load_model(kTiny / name, {.weights = models::WeightType::Int8});
+    const models::LoadedModel q4 =
+        models::load_model(kTiny / name, {.weights = models::WeightType::Int4});
+
+    const std::vector<std::uint32_t> ref_f32 =
+        run_chunked(f32, prompt, prompt.size(), 1);
+    const std::vector<std::uint32_t> ref_bf16 =
+        run_chunked(bf16, prompt, prompt.size(), 1);
+    const std::vector<std::uint32_t> ref_q8 =
+        run_chunked(q8, prompt, prompt.size(), 1);
+    const std::vector<std::uint32_t> ref_q4 =
+        run_chunked(q4, prompt, prompt.size(), 1);
+    if (std::string(name) == "tied") {
+      EXPECT_EQ(ref_bf16, ref_f32);
+    }
+
+    for (const std::size_t chunk :
+         {prompt.size(), std::size_t{3}, std::size_t{1}}) {
+      for (const int threads : {1, 4}) {
+        SCOPED_TRACE("chunk=" + std::to_string(chunk) +
+                     " threads=" + std::to_string(threads));
+        EXPECT_EQ(run_chunked(bf16, prompt, chunk, threads), ref_bf16);
+        EXPECT_EQ(run_chunked(q8, prompt, chunk, threads), ref_q8);
+        EXPECT_EQ(run_chunked(q4, prompt, chunk, threads), ref_q4);
+      }
+    }
+  }
 }
 
 }  // namespace

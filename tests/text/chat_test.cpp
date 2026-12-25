@@ -122,6 +122,12 @@ TEST(Chat, RefusesAnUnknownOrMissingTemplate) {
   write_file(dir.path / "chat_template.jinja", "{{ messages }}");
   EXPECT_THROW(text::ChatTemplate::load(tokenizer(), dir.path),
                formats::ParseError);
+  // One that cannot be examined might differ, so it is not an absent one.
+  std::filesystem::remove(dir.path / "chat_template.jinja");
+  std::filesystem::create_symlink("chat_template.jinja",
+                                  dir.path / "chat_template.jinja");
+  EXPECT_THROW(text::ChatTemplate::load(tokenizer(), dir.path),
+               formats::ParseError);
 }
 
 TEST(Chat, RefusesTokenizerWithoutSpecialChatTokens) {

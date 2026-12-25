@@ -368,6 +368,29 @@ if(FORGE_BUILD_TESTS)
   target_link_libraries(forge_chat_cases PRIVATE forge::text)
 endif()
 
+# --- KV cache tests (F-22) ---------------------------------------------------
+if(FORGE_BUILD_TESTS)
+  target_sources(forge_core_tests PRIVATE tests/core/ops_matmul_strided_test.cpp)
+  target_sources(forge_models_tests PRIVATE tests/models/cached_decoder_test.cpp)
+  target_sources(forge_loader_tests
+    PRIVATE tests/models/cached_decoder_real_test.cpp)
+  # The references in these files repeat or compare the kernels' arithmetic.
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(tests/models/cached_decoder_test.cpp
+      tests/models/cached_decoder_alloc_test.cpp
+      tests/core/ops_matmul_strided_test.cpp
+      PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  endif()
+  # Replaces the global allocation functions: a binary of its own.
+  add_executable(forge_cached_alloc_tests
+    tests/models/cached_decoder_alloc_test.cpp)
+  target_link_libraries(forge_cached_alloc_tests
+    PRIVATE forge::models GTest::gtest_main)
+  # core/src: decoder_reference.hpp picks exp kernels.
+  target_include_directories(forge_cached_alloc_tests PRIVATE tests core/src)
+  gtest_discover_tests(forge_cached_alloc_tests)
+endif()
+
 # --- Benchmarks (I-4) --------------------------------------------------------
 # M1 baseline: the naive kernels measured as the permanent "before" for
 # Phases 5-6. No optimization claims live here (see docs/benchmarks/).

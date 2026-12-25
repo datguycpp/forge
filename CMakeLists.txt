@@ -250,6 +250,7 @@ if(FORGE_BUILD_TESTS)
     tests/formats/convert_test.cpp
     tests/formats/json_test.cpp
     tests/formats/model_config_test.cpp
+    tests/formats/real_model_test.cpp
     tests/formats/safetensors_test.cpp
   )
   target_link_libraries(forge_formats_tests

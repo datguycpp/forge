@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -49,6 +50,14 @@ TEST(RealModel, MatchesTheReferenceLoader) {
   EXPECT_EQ(generation.eos_token_ids,
             std::vector<std::int64_t>({151645, 151643}));
 
+  // The parser's largest real input: the vocabulary is one object.
+  const JsonValue tokenizer =
+      parse_json(read_text_file(dir / "tokenizer.json", 64u << 20));
+  ASSERT_NE(tokenizer.find("model"), nullptr);
+  const JsonValue* vocab = tokenizer.find("model")->find("vocab");
+  ASSERT_NE(vocab, nullptr);
+  EXPECT_EQ(vocab->as_object().size(), 151643u);
+
   const SafetensorsFile file = SafetensorsFile::open(dir / "model.safetensors");
   ASSERT_EQ(file.tensors().size(), 290u);
   EXPECT_EQ(file.find("lm_head.weight"), nullptr);  // tied
@@ -86,7 +95,27 @@ TEST(RealModel, MatchesTheReferenceLoader) {
 
   // Printed by lab/safetensors_reference.py (safetensors + torch + numpy).
   const Expected expected[] = {
-      // EXPECTED
+      {"model.norm.weight", {896}, 13820290037487009465ULL, 0ULL},
+      {"model.layers.0.self_attn.q_proj.bias",
+       {896},
+       7592296710189745406ULL,
+       0ULL},
+      {"model.layers.0.self_attn.k_proj.weight",
+       {128, 896},
+       6162033104127958575ULL,
+       7089722384587429603ULL},
+      {"model.layers.11.self_attn.o_proj.weight",
+       {896, 896},
+       3534089382009850814ULL,
+       9744935282094975922ULL},
+      {"model.layers.23.mlp.down_proj.weight",
+       {896, 4864},
+       7581885030389089509ULL,
+       424333843383432257ULL},
+      {"model.layers.23.mlp.gate_proj.weight",
+       {4864, 896},
+       1434239999571882953ULL,
+       18189487567694241025ULL},
   };
   for (const Expected& e : expected) {
     const TensorInfo* t = file.find(e.name);

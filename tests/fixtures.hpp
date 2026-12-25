@@ -111,6 +111,10 @@ inline constexpr ToleranceRow kToleranceRows[] = {
     {"model_logits", 2e-4, 1e-5, ReductionClass::Deep,
      NonFinitePolicy::Undeclared,
      "Qwen2.5-0.5B-Instruct logits per position, S <= 2048, vs F64"},
+    // The same positions on the GPU (ADR 0004).
+    {"metal_model_logits", 1e-4, 1e-5, ReductionClass::Deep,
+     NonFinitePolicy::Undeclared,
+     "Qwen2.5-0.5B-Instruct logits per position on Metal, S <= 2048, vs F64"},
 };
 
 // Unknown row tuple is a hard error (ADR 0003 §4 reader step 1/5).

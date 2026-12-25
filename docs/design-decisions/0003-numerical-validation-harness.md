@@ -56,8 +56,9 @@ Existing rows are unchanged.
 |---|---|---|---|---|---|
 | model_hidden | one position's hidden state at every layer and after the final norm, whole and without its 16 largest \|ref\| channels, against F64 | deep | 5e-4 | 1.74e-4 | 2.9x |
 | model_logits | one position's logits against F64 | deep | 2e-4 | 4.32e-5 | 4.6x |
+| metal_model_logits | the same on the GPU (F-24), each position as part of a prompt and as a single step | deep | 1e-4 | 1.95e-5 | 5.1x |
 
-`rtol` is 1e-5, the policy undeclared. Regime (validated): Qwen2.5-0.5B-Instruct, nine prompts of 1 to 2048 tokens (3317 positions) and the ten of the review (2012 positions), Apple M4 only. The reference is `tools/reference_qwen2.py`. Trained weights need their own rows: what `decoder_e2e` measured on random weights does not carry over, and per-position scaling with a trimmed second pass is there because a few channels are hundreds of times larger than the rest. ADR 0014 §4 lists what these rows were seen to catch.
+`rtol` is 1e-5, the policy undeclared. Regime (validated): Qwen2.5-0.5B-Instruct, nine prompts of 1 to 2048 tokens (3317 positions) and the ten of the review (2012 positions; not run for the Metal row), Apple M4 only. The reference is `tools/reference_qwen2.py`. Trained weights need their own rows: what `decoder_e2e` measured on random weights does not carry over, and per-position scaling with a trimmed second pass is there because a few channels are hundreds of times larger than the rest. ADR 0014 §4 lists what these rows were seen to catch.
 
 Per-op non-finite and regime declarations (populating the row fields):
 

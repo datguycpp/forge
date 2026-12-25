@@ -23,13 +23,14 @@ class Tensor {
  public:
   // Allocates a contiguous tensor from `allocator` (default_cpu_allocator()
   // when nullptr). The buffer is uninitialized: callers must not read it
-  // before writing. Throws std::invalid_argument on invalid shapes and
-  // std::bad_alloc on allocation failure.
+  // before writing. Throws std::invalid_argument on invalid shapes (a block
+  // dtype needs rank 2) and std::bad_alloc on allocation failure.
   static Tensor empty(std::vector<Dim> sizes, DType dtype,
                       Allocator* allocator = nullptr);
 
   // Non-owning writable view over caller-managed memory. The caller guarantees
-  // the buffer outlives the tensor. Strides default to row-major when empty.
+  // the buffer outlives the tensor. Strides default to row-major when empty; a
+  // block dtype takes no others.
   static Tensor view(void* data, std::vector<Dim> sizes, DType dtype,
                      std::vector<Dim> strides = {},
                      Device device = Device::CPU);
@@ -46,6 +47,9 @@ class Tensor {
   std::span<const Dim> sizes() const { return sizes_; }
   std::span<const Dim> strides() const { return strides_; }
   Dim numel() const;
+  // Bytes of a contiguous tensor of this shape and dtype, block formats and
+  // their padding included.
+  std::size_t byte_size() const;
   bool is_contiguous() const;
   bool is_read_only() const;
 

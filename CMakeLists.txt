@@ -29,6 +29,7 @@ enable_testing()
 
 # --- Core library (F-2/F-3) -------------------------------------------------
 add_library(forge_core STATIC
+  core/src/quant.cpp
   core/src/tensor.cpp
   core/src/cpu/allocator.cpp
   core/src/ops/elementwise.cpp
@@ -52,6 +53,7 @@ target_link_libraries(forge_core PUBLIC Threads::Threads)
 # then add); the compiler must not turn one into the other (ADR 0009).
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set_source_files_properties(
+    core/src/quant.cpp
     core/src/ops/matmul.cpp
     core/src/cpu/matmul_neon.cpp
     core/src/cpu/matmul_portable.cpp

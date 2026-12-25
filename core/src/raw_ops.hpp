@@ -5,6 +5,8 @@
 // one implementation of each. No checks and no allocation: the caller has
 // validated shapes and aliasing. Names follow ops.hpp.
 
+#include <cstddef>
+#include <forge/dtype.hpp>
 #include <forge/shape.hpp>
 
 #include "cpu/vecmath_kernels.hpp"
@@ -16,6 +18,30 @@ namespace forge::raw {
 // Every element has the bits ops::matmul gives for the same operands.
 void matmul(const float* a, Dim lda, const float* b, Dim ldb, float* c, Dim ldc,
             Dim m, Dim k, Dim n) noexcept;
+
+// A weight matrix [in, out] of any dtype: row-major and packed for F32 and
+// BF16, forge/quant.hpp for the block formats. Borrowed.
+struct Weight {
+  DType dtype = DType::F32;
+  const void* data = nullptr;
+  Dim in = 0;
+  Dim out = 0;
+};
+
+// Bytes of scratch matmul below needs for up to `m` rows and a weight of up to
+// `in` inputs, whatever its dtype; grows with both. A multiple of 64.
+std::size_t weight_scratch_bytes(Dim m, Dim in) noexcept;
+
+// c[m, w.out] = a[m, w.in] @ w, with row strides lda and ldc in elements, on
+// ops::num_threads() threads. c overlaps neither a nor w. `scratch` is 64-byte
+// aligned, holds weight_scratch_bytes(m, w.in) and is only used by the block
+// formats.
+//   F32   matmul above.
+//   BF16  the bits matmul above gives for the widened matrix.
+//   Q8, Q4  cpu/quant_kernels.hpp: the same bits from every kernel, at every
+//         thread count and for every way to divide the rows into calls.
+void matmul(const float* a, Dim lda, const Weight& w, float* c, Dim ldc, Dim m,
+            std::byte* scratch) noexcept;
 
 // Starts the pool workers matmul may use at the current ops::num_threads(), so
 // that a later call does not have to.

@@ -143,6 +143,19 @@ The CPU half of the phase was F-15.
 | F-24 | The decoder on the GPU; backend choice in the CLI, C interface and Rust (ADR 0004) | forge | done | F-22, F-23, R-6 |
 | F-25 | CPU and GPU measured against each other; default backend; Phase 6 closed | forge | done | F-24 |
 
+## Milestone M7 — Quantization (Phase 7)
+
+Goal: weights held in less memory, with what each type costs in quality measured
+against the F32 and F64 references (ADR 0018).
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| F-28 | Weight types and block formats: contracts, quantizer, BF16 and Q8/Q4 matmul on the CPU (ADR 0018) | forge | in progress | F-15 |
+| F-29 | Sharded Safetensors (`model.safetensors.index.json`) | forge | in progress | F-27 |
+| F-30 | Quantize while loading; weight type in the CLI, C interface and Rust; memory check for the chosen type | forge | open | F-28, F-29 |
+| F-31 | BF16, Q8 and Q4 on the GPU | forge | open | F-28 |
+| F-32 | Quality and speed of every weight type on two models; default type; Phase 7 closed | forge | open | F-30, F-31 |
+
 ## Completed
 
 - [x] I-1 — Bootstrap repo, docs, build+CI skeleton (forge/bob)

@@ -1,4 +1,5 @@
 #include <cstring>
+#include <forge/quant.hpp>
 #include <forge/tensor.hpp>
 #include <limits>
 #include <stdexcept>
@@ -51,6 +52,27 @@ class Storage {
   bool read_only_;
 };
 
+namespace {
+
+// Bytes of a contiguous tensor; checks what a block dtype needs.
+std::size_t contiguous_bytes(const std::vector<Dim>& sizes, DType dtype) {
+  const Dim n = forge::numel(sizes);
+  if (is_block_dtype(dtype)) {
+    if (sizes.size() != 2) {
+      throw std::invalid_argument("Tensor: a block dtype needs rank 2");
+    }
+    return quant::matrix_bytes(dtype, sizes[0], sizes[1]);
+  }
+  const std::size_t elem = dtype_size(dtype);
+  if (static_cast<std::size_t>(n) >
+      std::numeric_limits<std::size_t>::max() / elem) {
+    throw std::overflow_error("Tensor: byte size overflows size_t");
+  }
+  return static_cast<std::size_t>(n) * elem;
+}
+
+}  // namespace
+
 Tensor::Tensor(std::shared_ptr<Storage> storage, std::size_t byte_offset,
                DType dtype, std::vector<Dim> sizes, std::vector<Dim> strides)
     : storage_(std::move(storage)),
@@ -61,13 +83,7 @@ Tensor::Tensor(std::shared_ptr<Storage> storage, std::size_t byte_offset,
 
 Tensor Tensor::empty(std::vector<Dim> sizes, DType dtype,
                      Allocator* allocator) {
-  const Dim n = forge::numel(sizes);
-  const std::size_t elem = dtype_size(dtype);
-  if (static_cast<std::size_t>(n) >
-      std::numeric_limits<std::size_t>::max() / elem) {
-    throw std::overflow_error("Tensor::empty: byte size overflows size_t");
-  }
-  const std::size_t bytes = static_cast<std::size_t>(n) * elem;
+  const std::size_t bytes = contiguous_bytes(sizes, dtype);
   std::vector<Dim> strides = row_major_strides(sizes);
   if (allocator == nullptr) allocator = &default_cpu_allocator();
   auto storage = std::make_shared<Storage>(allocator, bytes, kTensorAlignment,
@@ -95,6 +111,12 @@ Tensor Tensor::make_view(void* data, std::vector<Dim> sizes, DType dtype,
   if (data == nullptr && n > 0) {
     throw std::invalid_argument("Tensor::view: null data for non-empty shape");
   }
+  if (is_block_dtype(dtype)) {
+    (void)contiguous_bytes(sizes, dtype);
+    if (!strides.empty() && strides != row_major_strides(sizes)) {
+      throw std::invalid_argument("Tensor::view: a block dtype has no strides");
+    }
+  }
   if (strides.empty()) {
     strides = row_major_strides(sizes);
   } else {
@@ -110,6 +132,10 @@ Tensor Tensor::make_view(void* data, std::vector<Dim> sizes, DType dtype,
 Device Tensor::device() const { return storage_->device(); }
 
 Dim Tensor::numel() const { return forge::numel(sizes_); }
+
+std::size_t Tensor::byte_size() const {
+  return contiguous_bytes(sizes_, dtype_);
+}
 
 bool Tensor::is_contiguous() const {
   if (forge::numel(sizes_) == 0) return true;

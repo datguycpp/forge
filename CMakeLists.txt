@@ -297,6 +297,10 @@ if(FORGE_BUILD_TESTS)
   target_link_libraries(forge_tokenizer_cases PRIVATE forge::text)
 endif()
 
+# --- Model loading (F-19, ADR 0014) ------------------------------------------
+target_sources(forge_models PRIVATE models/src/loader.cpp)
+target_link_libraries(forge_models PUBLIC forge::formats)
+
 # --- Benchmarks (I-4) --------------------------------------------------------
 # M1 baseline: the naive kernels measured as the permanent "before" for
 # Phases 5-6. No optimization claims live here (see docs/benchmarks/).

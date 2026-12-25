@@ -89,7 +89,13 @@ other content differently).
 The data is checked too: vocabulary ids are exactly 0 to size-1, every entry is
 in the byte-level alphabet, all 256 single bytes exist, every merge and its
 result are in the vocabulary, no merge repeats, and each added token has the id
-the reference would give it. The file is limited to 64 MiB.
+the reference would give it.
+
+Limits: the file 64 MiB; at most 16,384 added tokens, 256 bytes each and 1 MiB
+together (Qwen2.5 has 22). These limits do not bound memory to the file's size:
+the JSON parser (ADR 0011) holds a node per value, and a 64 MiB array of tiny
+values peaked at 2.1 GB on macOS arm64 before the file was refused. The model's
+file peaks at about 50 MB.
 
 The `add_prefix_space`, `trim_offsets` and `use_regex` flags of the ByteLevel
 decoder and post-processor are accepted with any value: they concern offsets and

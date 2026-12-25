@@ -19,10 +19,15 @@ using formats::ParseError;
 
 namespace {
 
-// Qwen2.5's file is 7 MB. The limits keep a hostile one from costing more than
-// its size.
+// Qwen2.5's file is 7 MB with 22 added tokens; some models have a few thousand.
+// Loading costs far more memory than the file's size: the parsed JSON holds a
+// node per value, and a 64 MiB file made of tiny values peaked at 2.1 GB before
+// any check here could see it. The added tokens are limited separately because
+// each of their bytes can cost a trie state.
 constexpr std::size_t kMaxFileBytes = 64u << 20;
+constexpr std::size_t kMaxAddedTokens = 1u << 14;
 constexpr std::size_t kMaxAddedTokenBytes = 256;
+constexpr std::size_t kMaxAddedTotalBytes = 1u << 20;
 
 [[noreturn]] void fail(const std::string& what) {
   throw ParseError("tokenizer: " + what);
@@ -261,6 +266,8 @@ void Tokenizer::Impl::load_merges(const JsonValue& model) {
 }
 
 void Tokenizer::Impl::load_added(const JsonValue& tokens) {
+  if (tokens.as_array().size() > kMaxAddedTokens) unsupported("number of added tokens");
+  std::size_t total = 0;
   for (const JsonValue& t : tokens.as_array()) {
     object_of(t,
               {"id", "content", "single_word", "lstrip", "rstrip", "normalized",
@@ -279,6 +286,8 @@ void Tokenizer::Impl::load_added(const JsonValue& tokens) {
                      [](char c) { return c > ' ' && c <= '~'; })) {
       unsupported("added token content (printable ASCII without spaces only)");
     }
+    total += content.size();
+    if (total > kMaxAddedTotalBytes) unsupported("total size of the added tokens");
     const std::int64_t id = member(t, "id", "added token").as_int();
     const bool is_special = member(t, "special", "added token").as_bool();
 

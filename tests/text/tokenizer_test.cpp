@@ -271,6 +271,36 @@ TEST(Loader, RefusesWhatItDoesNotImplement) {
   EXPECT_THROW(Tokenizer::from_file("no/such/tokenizer.json"), ParseError);
 }
 
+// The fixture with its added tokens replaced by n tokens of the given length.
+std::string with_added_tokens(std::size_t n, std::size_t length) {
+  const std::string file = data_file("tokenizer.json");
+  const std::size_t begin = file.find(R"("added_tokens":[)");
+  const std::size_t end = file.find(R"(],"normalizer")", begin);
+  EXPECT_NE(end, std::string::npos);
+  std::string list = R"("added_tokens":[)";
+  const std::size_t first_id = forge::formats::parse_json(file)
+                                   .find("model")
+                                   ->find("vocab")
+                                   ->as_object()
+                                   .size();
+  for (std::size_t i = 0; i < n; ++i) {
+    std::string content = "<" + std::to_string(i) + ">";
+    if (content.size() < length) content.insert(1, length - content.size(), '~');
+    list += (i == 0 ? "" : ",");
+    list += R"({"id":)" + std::to_string(first_id + i) + R"(,"content":")" + content +
+            R"(","single_word":false,"lstrip":false,"rstrip":false,)"
+            R"("normalized":false,"special":true})";
+  }
+  return file.substr(0, begin) + list + file.substr(end);
+}
+
+TEST(Loader, LimitsTheAddedTokens) {
+  EXPECT_NO_THROW(Tokenizer::from_json(with_added_tokens(16384, 0)));
+  EXPECT_THROW(Tokenizer::from_json(with_added_tokens(16385, 0)), ParseError);
+  EXPECT_NO_THROW(Tokenizer::from_json(with_added_tokens(4096, 256)));  // 1 MiB in all
+  EXPECT_THROW(Tokenizer::from_json(with_added_tokens(4097, 256)), ParseError);
+}
+
 TEST(Loader, AcceptsBothSpellingsOfAMerge) {
   const std::string file = data_file("tokenizer.json");
   const JsonValue root = forge::formats::parse_json(file);

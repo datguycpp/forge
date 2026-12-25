@@ -389,6 +389,13 @@ if(FORGE_BUILD_TESTS)
   # core/src: decoder_reference.hpp picks exp kernels.
   target_include_directories(forge_cached_alloc_tests PRIVATE tests core/src)
   gtest_discover_tests(forge_cached_alloc_tests)
+  add_executable(forge_cached_contract_tests
+    tests/models/cached_contract_test.cpp)
+  target_link_libraries(forge_cached_contract_tests
+    PRIVATE forge::models GTest::gtest_main)
+  target_compile_definitions(forge_cached_contract_tests
+    PRIVATE FORGE_TINY_MODEL_DIR="${CMAKE_SOURCE_DIR}/tests/data/tiny_model")
+  gtest_discover_tests(forge_cached_contract_tests)
 endif()
 
 # --- Benchmarks (I-4) --------------------------------------------------------

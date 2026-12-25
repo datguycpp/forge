@@ -106,10 +106,19 @@ id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device, id<MTLLibrary> l
   return pso;
 }
 
+// The kernels for BF16 weights need Metal 3.1.
+constexpr const char* kOldSystem = "the Metal backend needs macOS 14 or later";
+
+bool system_is_new_enough() {
+  if (@available(macOS 14.0, *)) return true;
+  return false;
+}
+
 id<MTLDevice> require_supported_device(const TestHooks& hooks) {
   if (hooks.no_device) {
     throw Unavailable("no Metal device (disabled by test hook)");
   }
+  if (!system_is_new_enough()) throw Unavailable(kOldSystem);
   id<MTLDevice> device = MTLCreateSystemDefaultDevice();
   if (device == nil) {
     throw Unavailable("no Metal device");
@@ -222,6 +231,11 @@ Availability availability() {
       return out;
     }
     out.device = read_device_info(device);
+    if (!system_is_new_enough()) {
+      out.usable = false;
+      out.reason = kOldSystem;
+      return out;
+    }
     if (![device supportsFamily:MTLGPUFamilyApple7]) {
       out.usable = false;
       out.reason = "Metal device " + out.device.name + " does not support MTLGPUFamilyApple7";
@@ -276,7 +290,6 @@ std::shared_ptr<Context> create_context_for_test(const TestHooks& hooks) {
     }
 
     MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
-    // bfloat requires Metal 3.1 (ADR 0018).
     if (@available(macOS 14.0, *)) {
       options.languageVersion = MTLLanguageVersion3_1;
     }

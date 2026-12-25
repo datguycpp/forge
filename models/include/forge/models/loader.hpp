@@ -12,8 +12,8 @@
 // transposed from the file's [out, in] to [in, out]. The files are read with
 // pread() and closed before load_model returns, so the directory may change
 // afterwards. While it runs, the peak footprint is the result plus a few MiB of
-// conversion buffers per thread: no whole tensor is ever held in F32 on the way
-// to another dtype.
+// conversion buffers per thread: on the way to another dtype, only the rows
+// being converted are held in F32.
 
 #include <cstdint>
 #include <filesystem>

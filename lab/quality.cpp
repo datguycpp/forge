@@ -103,6 +103,7 @@ std::vector<float> all_logits(Model& m, std::span<const std::int32_t> ids) {
 // to predict.
 void compare_parts(const char* what, Model& reference, Model& other,
                    const std::vector<std::span<const std::int32_t>>& parts) {
+  if (parts.empty()) throw std::runtime_error("no positions to compare");
   forge::lab::LogitStats s;
   const auto vocab = static_cast<std::size_t>(other.loaded.config.vocab);
   for (const auto part : parts) {

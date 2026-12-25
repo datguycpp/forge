@@ -1263,6 +1263,31 @@ TEST(LoaderWeights, BF16OverflowFromF32IsRefused) {
   }
 }
 
+TEST(LoaderRefuses, WeightsTooLargeToQuantize) {
+  for (const models::WeightType wt :
+       {models::WeightType::Int8, models::WeightType::Int4}) {
+    SCOPED_TRACE(models::weight_type_name(wt));
+    // The largest finite value of the dtype each model is stored in.
+    const auto expect_too_large = [&](const char* model, std::string largest) {
+      Directory dir(model);
+      dir.edit_tensors([&](std::vector<Entry>& t) {
+        entry(t, kQ).bytes.replace(0, largest.size(), largest);
+      });
+      EXPECT_NO_THROW(models::load_model(dir.path));
+      try {
+        models::load_model(dir.path, {.weights = wt});
+        FAIL() << "expected a refusal";
+      } catch (const ParseError& e) {
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find(kQ), std::string::npos) << msg;
+        EXPECT_NE(msg.find("2^127"), std::string::npos) << msg;
+      }
+    };
+    expect_too_large("tied", "\x7F\x7F");
+    expect_too_large("untied", "\xFF\xFF\x7F\x7F");
+  }
+}
+
 TEST(LoaderRefuses, NonFiniteWeightsForEveryType) {
   for (const models::WeightType wt :
        {models::WeightType::F32, models::WeightType::BF16,

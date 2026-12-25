@@ -659,6 +659,7 @@ TEST_F(FfiLoanTest, GuardByteLenAboveInt64MaxStaysUnsigned) {
 
 // --- model -------------------------------------------------------------------
 
+// With every weight in F32.
 std::uint64_t weight_bytes_of(const models::DecoderWeights& w) {
   std::uint64_t n = 0;
   const auto add = [&](const forge::Tensor& t) {
@@ -692,6 +693,8 @@ TEST(FfiModel, InfoDescribesTheModel) {
     EXPECT_EQ(m.info.weight_bytes, models::weight_bytes(direct.weights));
     EXPECT_EQ(m.info.weights,
               dir == kTied ? FORGE_WEIGHTS_BF16 : FORGE_WEIGHTS_F32);
+    const Model f32(dir, FORGE_BACKEND_CPU, FORGE_WEIGHTS_F32);
+    EXPECT_EQ(f32.info.weight_bytes, weight_bytes_of(direct.weights));
     ASSERT_NE(m.info.stop_ids, nullptr);
     const std::vector<std::int32_t> stops(
         m.info.stop_ids, m.info.stop_ids + m.info.stop_id_count);

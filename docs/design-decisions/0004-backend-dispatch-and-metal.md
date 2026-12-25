@@ -172,6 +172,7 @@ GitHub's macOS runners are virtual machines. `forge_metal_info` printed there
 (2026-12-25): "Apple Paravirtual device", Apple families 1 to 5, 32 KiB of
 threadgroup memory, largest buffer 3.5 GiB. The backend refuses it, because the
 feature table promises SIMD-group matrices and reductions from Apple7 on only.
+Since ADR 0018 the kernels use `bfloat`, so the backend also needs macOS 14.
 The kernels nevertheless compile there and the two matmul checks pass, so CI runs
 `forge_metal_tests` a second time with `FORGE_TEST_METAL_ANY_FAMILY=1`, a switch
 of the tests and not of the library.

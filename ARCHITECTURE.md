@@ -96,8 +96,8 @@ Dependency direction: `server → runtime → models → core`; `formats` feeds
 - `models::load_model` (ADR 0014): a model directory to `DecoderWeights`. The set
   of tensors must be exactly the expected one. Matrices are transposed and held
   as `WeightType` says: as stored, F32, BF16, INT8 or INT4 (ADR 0018); vectors are
-  F32. The files are read and converted in pieces, never mapped, and no matrix
-  exists in F32 on the way to a smaller type.
+  F32. The files are read and converted in pieces of at most a few MiB, never
+  mapped, so a smaller type never needs the memory of the F32 weights.
 - The caller owns every buffer (`AttentionScratch`, `BlockScratch`, `out`), and
   all checks run before the first write.
 
@@ -115,7 +115,7 @@ Dependency direction: `server → runtime → models → core`; `formats` feeds
 - `metal::Context::allocator()` makes shared `MTLBuffer`s, so the loader writes
   the weights where the GPU reads them: one copy.
 - Kernels are compiled at run time from source embedded in the library, with safe
-  math. They need the Apple7 GPU family. On other systems the same interface
+  math. They need the Apple7 GPU family and macOS 14. On other systems the same interface
   builds and says that Metal is unavailable.
 - GPU results are held to F64 references by tolerance rows of their own; they do
   not have the CPU's bits.

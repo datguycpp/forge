@@ -151,9 +151,9 @@ output can differ where two tokens are nearly tied.
 
 ## 6. Files
 
-**Quantized while loading**, a slice of a matrix at a time; no matrix ever exists
-in F32 as a whole. Whether writing a quantized file would pay is decided from the
-measured load time (§8).
+**Quantized while loading**, a slice of a matrix at a time: per thread, only the
+slice being converted (about 2^18 weights) exists in F32. Whether writing a
+quantized file would pay is decided from the measured load time (F-32).
 
 **Sharded models** are read through `formats::TensorFiles`. The index is as
 untrusted as the shards: names cannot leave the directory, the index and the

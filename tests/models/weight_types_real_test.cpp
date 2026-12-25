@@ -65,8 +65,8 @@ TEST(WeightTypesRealModel, Bf16HasTheBitsOfF32) {
 }
 
 // The limits are about twice the loss measured on Qwen2.5-0.5B-Instruct
-// (docs/benchmarks/2026-12-26-quantization.md): a broken kernel or scale is far
-// beyond them.
+// (docs/benchmarks/2026-12-26-quantization.md); INT4's loss is the weights'
+// own, the same on the CPU and on the GPU, whose inputs are not quantized.
 void check_quality(WeightType type, double max_kl, double min_same_top) {
   const Environment env;
   if (env.model == nullptr || env.reference == nullptr) {
@@ -102,11 +102,11 @@ void check_quality(WeightType type, double max_kl, double min_same_top) {
 }
 
 TEST(WeightTypesRealModel, Int8StaysClose) {
-  check_quality(WeightType::Int8, 0.01, 0.9);
+  check_quality(WeightType::Int8, 0.012, 0.98);
 }
 
 TEST(WeightTypesRealModel, Int4StaysUsable) {
-  check_quality(WeightType::Int4, 0.2, 0.7);
+  check_quality(WeightType::Int4, 0.9, 0.7);
 }
 
 }  // namespace

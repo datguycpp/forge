@@ -487,10 +487,10 @@ else()
 endif()
 add_library(forge::accelerators ALIAS forge_accelerators)
 
-# Prints what the GPU can do and tries every kernel; CI runs it.
 # What a weight type costs in quality (F-32): real models, run by hand.
 add_executable(forge_quality lab/quality.cpp)
 target_link_libraries(forge_quality PRIVATE forge::accelerators forge::text)
+# Prints what the GPU can do and tries every kernel; CI runs it.
 add_executable(forge_metal_info lab/metal_info.cpp)
 target_link_libraries(forge_metal_info PRIVATE forge::accelerators)
 target_include_directories(forge_metal_info PRIVATE accelerators/metal)

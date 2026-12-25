@@ -50,7 +50,6 @@ std::uint16_t ref_up_bf16(float value) {
 std::vector<std::byte> ref_quantize(DType dtype, const std::vector<float>& rows,
                                     Dim in, Dim out) {
   const Dim blocks = blocks_of(in);
-  const Dim panels = panels_of(out);
   const std::size_t bbytes = block_bytes(dtype);
   const std::size_t gb = group_bytes(dtype);
   std::vector<std::byte> dst(matrix_bytes(dtype, in, out), std::byte{0});

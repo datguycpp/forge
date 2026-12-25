@@ -75,12 +75,18 @@ const char* status_name(MTLCommandBufferStatus status) {
 }
 
 id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device, id<MTLLibrary> library,
-                                          NSString* name) {
-  id<MTLFunction> fn = [library newFunctionWithName:name];
-  if (fn == nil) {
-    throw ShaderError("missing Metal kernel function: " + to_std_string(name));
-  }
+                                          NSString* name,
+                                          MTLFunctionConstantValues* constants = nil) {
   NSError* error = nil;
+  id<MTLFunction> fn = constants != nil ? [library newFunctionWithName:name
+                                                        constantValues:constants
+                                                                 error:&error]
+                                        : [library newFunctionWithName:name];
+  if (fn == nil) {
+    const std::string detail = error != nil ? ": " + format_ns_error(error) : "";
+    throw ShaderError("missing Metal kernel function: " + to_std_string(name) + detail);
+  }
+  error = nil;
   id<MTLComputePipelineState> pso = [device newComputePipelineStateWithFunction:fn error:&error];
   if (pso == nil) {
     throw ShaderError("failed to create Metal pipeline " + to_std_string(name) + ": " +
@@ -270,6 +276,10 @@ std::shared_ptr<Context> create_context_for_test(const TestHooks& hooks) {
     }
 
     MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
+    // bfloat requires Metal 3.1 (ADR 0018).
+    if (@available(macOS 14.0, *)) {
+      options.languageVersion = MTLLanguageVersion3_1;
+    }
     if (@available(macOS 15.0, *)) {
       options.mathMode = MTLMathModeSafe;
       options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
@@ -286,10 +296,26 @@ std::shared_ptr<Context> create_context_for_test(const TestHooks& hooks) {
       throw ShaderError("Metal shader compilation failed: " + format_ns_error(error));
     }
 
+    MTLFunctionConstantValues* q8_const = [[MTLFunctionConstantValues alloc] init];
+    const bool is_q8 = false;
+    [q8_const setConstantValue:&is_q8 type:MTLDataTypeBool atIndex:0];
+    MTLFunctionConstantValues* q4_const = [[MTLFunctionConstantValues alloc] init];
+    const bool is_q4 = true;
+    [q4_const setConstantValue:&is_q4 type:MTLDataTypeBool atIndex:0];
+
     Pipelines pipelines;
     pipelines.matmul_one_row = make_pipeline(device, library, @"matmul_one_row");
     pipelines.matmul_tiled = make_pipeline(device, library, @"matmul_tiled");
+    pipelines.matmul_one_row_bf16 = make_pipeline(device, library, @"matmul_one_row_bf16");
+    pipelines.matmul_tiled_bf16 = make_pipeline(device, library, @"matmul_tiled_bf16");
+    pipelines.matmul_one_row_q8 = make_pipeline(device, library, @"matmul_one_row_quant", q8_const);
+    pipelines.matmul_tiled_q8 = make_pipeline(device, library, @"matmul_tiled_quant", q8_const);
+    pipelines.matmul_one_row_q4 = make_pipeline(device, library, @"matmul_one_row_quant", q4_const);
+    pipelines.matmul_tiled_q4 = make_pipeline(device, library, @"matmul_tiled_quant", q4_const);
     pipelines.gather = make_pipeline(device, library, @"gather_rows");
+    pipelines.gather_bf16 = make_pipeline(device, library, @"gather_rows_bf16");
+    pipelines.gather_q8 = make_pipeline(device, library, @"gather_rows_quant", q8_const);
+    pipelines.gather_q4 = make_pipeline(device, library, @"gather_rows_quant", q4_const);
     pipelines.norm = make_pipeline(device, library, @"norm_rows");
     pipelines.rope = make_pipeline(device, library, @"rope_inplace");
     pipelines.attention = make_pipeline(device, library, @"attention_causal");

@@ -80,7 +80,16 @@ class MetalAllocator final : public Allocator {
 struct Pipelines {
   id<MTLComputePipelineState> matmul_one_row;
   id<MTLComputePipelineState> matmul_tiled;
+  id<MTLComputePipelineState> matmul_one_row_bf16;
+  id<MTLComputePipelineState> matmul_tiled_bf16;
+  id<MTLComputePipelineState> matmul_one_row_q8;
+  id<MTLComputePipelineState> matmul_tiled_q8;
+  id<MTLComputePipelineState> matmul_one_row_q4;
+  id<MTLComputePipelineState> matmul_tiled_q4;
   id<MTLComputePipelineState> gather;
+  id<MTLComputePipelineState> gather_bf16;
+  id<MTLComputePipelineState> gather_q8;
+  id<MTLComputePipelineState> gather_q4;
   id<MTLComputePipelineState> norm;
   id<MTLComputePipelineState> rope;
   id<MTLComputePipelineState> attention;

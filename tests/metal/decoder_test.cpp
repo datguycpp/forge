@@ -10,9 +10,11 @@
 #include <filesystem>
 #include <forge/accelerators/metal_decoder.hpp>
 #include <forge/allocator.hpp>
+#include <forge/dtype.hpp>
 #include <forge/models/cached_decoder.hpp>
 #include <forge/models/kv_cache.hpp>
 #include <forge/models/loader.hpp>
+#include <forge/quant.hpp>
 #include <limits>
 #include <memory>
 #include <new>
@@ -804,6 +806,232 @@ TEST(MetalDecoderTest, OneCommandBufferPerChunk) {
   std::vector<float> all(static_cast<std::size_t>(10 * cfg.vocab));
   dec.append_all_logits(ids, all);  // 4 more command buffers
   EXPECT_EQ(dec.stats().gpu_command_buffers, 9u);
+}
+
+Tensor convert_matrix(const Tensor& src, DType dtype, Allocator* alloc) {
+  const Dim in = src.sizes()[0];
+  const Dim out = src.sizes()[1];
+  const std::size_t count = static_cast<std::size_t>(in) * out;
+  const auto* sp = static_cast<const float*>(src.data());
+  Tensor dst = alloc != nullptr ? Tensor::empty({in, out}, dtype, alloc)
+                                : Tensor::empty({in, out}, dtype);
+  if (dtype == DType::F32) {
+    std::memcpy(dst.data(), sp, count * sizeof(float));
+  } else if (dtype == DType::BF16) {
+    auto* dp = static_cast<std::uint16_t*>(dst.data());
+    for (std::size_t i = 0; i < count; ++i) dp[i] = quant::f32_to_bf16(sp[i]);
+  } else {
+    std::vector<float> rows(count);
+    for (Dim i = 0; i < in; ++i) {
+      for (Dim o = 0; o < out; ++o) {
+        rows[static_cast<std::size_t>(o) * in + i] =
+            sp[static_cast<std::size_t>(i) * out + o];
+      }
+    }
+    quant::quantize_outputs(dtype, rows, in, out, 0, out,
+                            static_cast<std::byte*>(dst.data()));
+  }
+  return dst;
+}
+
+Tensor dequantize_matrix(const Tensor& src, Allocator* alloc) {
+  const Dim in = src.sizes()[0];
+  const Dim out = src.sizes()[1];
+  Tensor dst = alloc != nullptr ? Tensor::empty({in, out}, DType::F32, alloc)
+                                : Tensor::empty({in, out}, DType::F32);
+  quant::dequantize(src.dtype(), src.data(), in, out,
+                    std::span<float>(static_cast<float*>(dst.data()),
+                                     static_cast<std::size_t>(in) * out));
+  return dst;
+}
+
+Tensor copy_f32_vector(const Tensor& src, Allocator* alloc) {
+  Tensor dst = alloc != nullptr
+                   ? Tensor::empty({src.sizes()[0]}, DType::F32, alloc)
+                   : Tensor::empty({src.sizes()[0]}, DType::F32);
+  std::memcpy(dst.data(), src.data(), src.byte_size());
+  return dst;
+}
+
+std::optional<Tensor> copy_opt_f32(const std::optional<Tensor>& src,
+                                   Allocator* alloc) {
+  return src ? std::optional<Tensor>(copy_f32_vector(*src, alloc))
+             : std::nullopt;
+}
+
+template <typename DtypeFn>
+models::DecoderWeights transform_weights(const models::DecoderWeights& src,
+                                         DtypeFn&& choose_dtype,
+                                         Allocator* alloc) {
+  std::vector<models::DecoderLayerWeights> layers;
+  layers.reserve(src.layers.size());
+  for (std::size_t l = 0; l < src.layers.size(); ++l) {
+    const auto& w = src.layers[l];
+    models::DecoderLayerWeights out{
+        convert_matrix(w.wq, choose_dtype(l, 0), alloc),
+        convert_matrix(w.wk, choose_dtype(l, 1), alloc),
+        convert_matrix(w.wv, choose_dtype(l, 2), alloc),
+        convert_matrix(w.wo, choose_dtype(l, 3), alloc),
+        convert_matrix(w.w_gate, choose_dtype(l, 4), alloc),
+        convert_matrix(w.w_up, choose_dtype(l, 5), alloc),
+        convert_matrix(w.w_down, choose_dtype(l, 6), alloc),
+        copy_f32_vector(w.g1, alloc),
+        copy_f32_vector(w.g2, alloc),
+        copy_opt_f32(w.bq, alloc),
+        copy_opt_f32(w.bk, alloc),
+        copy_opt_f32(w.bv, alloc),
+    };
+    layers.push_back(std::move(out));
+  }
+  models::DecoderWeights out{
+      convert_matrix(src.embedding, choose_dtype(0, 7), alloc),
+      std::move(layers),
+      copy_f32_vector(src.final_gain, alloc),
+  };
+  if (src.head) {
+    out.head = convert_matrix(*src.head, choose_dtype(0, 8), alloc);
+  }
+  return out;
+}
+
+models::DecoderWeights dequantize_weights(const models::DecoderWeights& src,
+                                          Allocator* alloc) {
+  std::vector<models::DecoderLayerWeights> layers;
+  layers.reserve(src.layers.size());
+  for (const auto& w : src.layers) {
+    models::DecoderLayerWeights out{
+        dequantize_matrix(w.wq, alloc),     dequantize_matrix(w.wk, alloc),
+        dequantize_matrix(w.wv, alloc),     dequantize_matrix(w.wo, alloc),
+        dequantize_matrix(w.w_gate, alloc), dequantize_matrix(w.w_up, alloc),
+        dequantize_matrix(w.w_down, alloc), copy_f32_vector(w.g1, alloc),
+        copy_f32_vector(w.g2, alloc),       copy_opt_f32(w.bq, alloc),
+        copy_opt_f32(w.bk, alloc),          copy_opt_f32(w.bv, alloc),
+    };
+    layers.push_back(std::move(out));
+  }
+  models::DecoderWeights out{dequantize_matrix(src.embedding, alloc),
+                             std::move(layers),
+                             copy_f32_vector(src.final_gain, alloc)};
+  if (src.head) {
+    out.head = dequantize_matrix(*src.head, alloc);
+  }
+  return out;
+}
+
+TEST(MetalDecoderTest, QuantizedWeightsMatchDequantizedDecoderAndStats) {
+  FORGE_METAL_CONTEXT(ctx);
+
+  struct Case {
+    const char* name;
+    models::DecoderConfig config;
+    BiasFlags bias;
+    std::uint64_t seed;
+  };
+  // Includes sizes that are no multiples of 32 or 64.
+  const std::vector<Case> cases = {
+      {"small_nonmult_tied",
+       {43, 18, 2, 3, 3, 6, 27, 32, 1e-6f, 10000.0, true},
+       {true, true, true},
+       2001},
+      {"panel_nonmult_untied",
+       {131, 70, 2, 7, 1, 10, 99, 32, 1e-5f, 10000.0, false},
+       {true, false, true},
+       2002},
+  };
+
+  struct Policy {
+    const char* name;
+    DType (*pick)(std::size_t layer, int matrix);
+  };
+  const std::vector<Policy> policies = {
+      {"all_bf16", [](std::size_t, int) { return DType::BF16; }},
+      {"all_q8", [](std::size_t, int) { return DType::Q8; }},
+      {"all_q4", [](std::size_t, int) { return DType::Q4; }},
+      {"mixed",
+       [](std::size_t layer, int matrix) {
+         if (matrix == 7 || matrix == 8 || matrix == 2 || matrix == 6) {
+           return DType::Q8;
+         }
+         return (layer + static_cast<std::size_t>(matrix)) % 3 == 0
+                    ? DType::BF16
+                    : DType::Q4;
+       }},
+  };
+
+  double worst_rel = 0.0;
+  for (const auto& tc : cases) {
+    BuiltModel base = make_random_model(tc.name, tc.config, tc.seed, tc.bias);
+    const auto prompt = make_ids(tc.config, 19, tc.seed + 17);
+    const models::RunnerOptions opts{32, 5};
+
+    for (const auto& pol : policies) {
+      const std::string tag = std::string(tc.name) + "/" + pol.name;
+      SCOPED_TRACE(tag);
+
+      models::DecoderWeights q_shared =
+          transform_weights(base.weights, pol.pick, &ctx->allocator());
+      models::DecoderWeights q_copied =
+          transform_weights(base.weights, pol.pick, nullptr);
+      models::DecoderWeights f32_deq =
+          dequantize_weights(q_copied, &ctx->allocator());
+
+      const std::size_t w_bytes = models::weight_bytes(q_shared);
+      ASSERT_EQ(w_bytes, models::weight_bytes(q_copied));
+
+      Decoder d_shared(ctx, tc.config, q_shared, opts);
+      Decoder d_copied(ctx, tc.config, q_copied, opts);
+      Decoder d_f32(ctx, tc.config, f32_deq, opts);
+
+      const models::RunnerStats ss = d_shared.stats();
+      const models::RunnerStats sc = d_copied.stats();
+      EXPECT_EQ(ss.weight_bytes_shared, w_bytes) << tag;
+      EXPECT_EQ(ss.weight_bytes_copied, 0u) << tag;
+      EXPECT_EQ(sc.weight_bytes_shared, 0u) << tag;
+      EXPECT_EQ(sc.weight_bytes_copied, w_bytes) << tag;
+
+      const std::span<const float> got_shared = d_shared.append(prompt);
+      const std::span<const float> got_copied = d_copied.append(prompt);
+      const std::span<const float> want_f32 = d_f32.append(prompt);
+      expect_same_bits(tag.c_str(), got_shared, got_copied);
+      if (HasFatalFailure()) return;
+
+      std::vector<double> want_d(want_f32.size());
+      for (std::size_t i = 0; i < want_f32.size(); ++i) {
+        want_d[i] = static_cast<double>(want_f32[i]);
+      }
+      check_logits_row(tag + " vs_f32_deq", got_shared, want_d,
+                       kMetalDecoderRow, worst_rel);
+
+      if (std::strcmp(pol.name, "all_bf16") == 0) {
+        expect_same_bits((tag + " bf16_exact_bits").c_str(), got_shared,
+                         want_f32);
+      }
+
+      // Single-token decode step (m == 1 one-row path).
+      const std::int32_t next_id = argmax_f32(got_shared);
+      const std::span<const float> dec_shared =
+          d_shared.append(std::span<const std::int32_t>(&next_id, 1));
+      const std::span<const float> dec_copied =
+          d_copied.append(std::span<const std::int32_t>(&next_id, 1));
+      const std::span<const float> dec_f32 =
+          d_f32.append(std::span<const std::int32_t>(&next_id, 1));
+      expect_same_bits((tag + " decode_shared_vs_copied").c_str(), dec_shared,
+                       dec_copied);
+      if (HasFatalFailure()) return;
+
+      std::vector<double> dec_want_d(dec_f32.size());
+      for (std::size_t i = 0; i < dec_f32.size(); ++i) {
+        dec_want_d[i] = static_cast<double>(dec_f32[i]);
+      }
+      check_logits_row(tag + " decode vs_f32_deq", dec_shared, dec_want_d,
+                       kMetalDecoderRow, worst_rel);
+      if (std::strcmp(pol.name, "all_bf16") == 0) {
+        expect_same_bits((tag + " decode bf16_exact_bits").c_str(), dec_shared,
+                         dec_f32);
+      }
+    }
+  }
+  std::printf("metal_decoder quant vs_f32_deq error %.3e\n", worst_rel);
 }
 
 }  // namespace

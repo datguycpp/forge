@@ -462,6 +462,7 @@ if(APPLE)
     accelerators/metal/kernels/matmul.metal
     accelerators/metal/kernels/elementwise.metal
     accelerators/metal/kernels/attention.metal
+    accelerators/metal/kernels/quant.metal
   )
   set(forge_metal_source "")
   foreach(file ${forge_metal_kernels})
@@ -506,6 +507,7 @@ if(FORGE_BUILD_TESTS)
   add_executable(forge_metal_tests
     tests/metal/context_test.cpp
     tests/metal/matmul_test.cpp
+    tests/metal/quant_matmul_test.cpp
     tests/metal/kernels_test.cpp
     tests/metal/attention_test.cpp
     tests/metal/decoder_test.cpp

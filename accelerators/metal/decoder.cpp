@@ -186,7 +186,8 @@ struct OwnedBuffer {
 };
 
 struct LayerRefs {
-  Ref wq, wk, wv, wo, w_gate, w_up, w_down, g1, g2;
+  Weight wq, wk, wv, wo, w_gate, w_up, w_down;
+  Ref g1, g2;
   Ref bq, bk, bv;
 };
 
@@ -222,12 +223,11 @@ struct Decoder::Impl {
   std::vector<OwnedBuffer> copied_weights;
   std::vector<LayerRefs> layers;
   Ref final_gain{};
-  Ref embedding{};
-  Ref head{};
+  Weight embedding{};
+  Weight head{};
 
-  Ref bind_weight(const Tensor& t) {
-    const std::size_t bytes =
-        checked_mul(static_cast<std::size_t>(t.numel()), sizeof(float));
+  Ref bind_ref(const Tensor& t) {
+    const std::size_t bytes = t.byte_size();
     if (const std::optional<Ref> found = find(*context, t.data(), bytes)) {
       weight_bytes_shared += bytes;
       return *found;
@@ -240,8 +240,10 @@ struct Decoder::Impl {
     return r;
   }
 
-  Ref bind_optional_weight(const std::optional<Tensor>& t) {
-    return t ? bind_weight(*t) : Ref{};
+  Weight bind_weight(const Tensor& t) { return Weight{bind_ref(t), t.dtype()}; }
+
+  Ref bind_optional_ref(const std::optional<Tensor>& t) {
+    return t ? bind_ref(*t) : Ref{};
   }
 
   void validate_ids(std::span<const std::int32_t> token_ids) const {
@@ -376,14 +378,14 @@ Decoder::Decoder(std::shared_ptr<Context> context,
     r.w_gate = s.bind_weight(w.w_gate);
     r.w_up = s.bind_weight(w.w_up);
     r.w_down = s.bind_weight(w.w_down);
-    r.g1 = s.bind_weight(w.g1);
-    r.g2 = s.bind_weight(w.g2);
-    r.bq = s.bind_optional_weight(w.bq);
-    r.bk = s.bind_optional_weight(w.bk);
-    r.bv = s.bind_optional_weight(w.bv);
+    r.g1 = s.bind_ref(w.g1);
+    r.g2 = s.bind_ref(w.g2);
+    r.bq = s.bind_optional_ref(w.bq);
+    r.bk = s.bind_optional_ref(w.bk);
+    r.bv = s.bind_optional_ref(w.bv);
     s.layers.push_back(r);
   }
-  s.final_gain = s.bind_weight(weights.final_gain);
+  s.final_gain = s.bind_ref(weights.final_gain);
   s.embedding = s.bind_weight(weights.embedding);
   s.head = config.tied_embeddings ? s.embedding : s.bind_weight(*weights.head);
 }

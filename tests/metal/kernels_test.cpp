@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 #include <forge/accelerators/metal.hpp>
+#include <forge/dtype.hpp>
+#include <forge/quant.hpp>
 #include <forge/shape.hpp>
 #include <limits>
 #include <numbers>
@@ -292,6 +294,97 @@ TEST(MetalKernelsTest, GatherExactBitsAndEdgeCases) {
   }
 
   std::printf("metal_gather error %.3e\n", worst_err);
+}
+
+TEST(MetalKernelsTest, GatherQuantDTypesExact) {
+  FORGE_METAL_CONTEXT(ctx);
+
+  struct Case {
+    Dim m;
+    Dim d;
+    Dim vocab;
+    std::vector<std::uint32_t> ids;
+  };
+  const std::vector<Case> cases = {
+      {1, 1, 1, {0}},
+      {4, 17, 1, {0, 0, 0, 0}},
+      {5, 33, 65, {0, 64, 0, 63, 64}},
+      {6, 71, 131, {0, 130, 63, 64, 130, 0}},
+      {7, 257, 129, {128, 0, 128, 1, 64, 65, 127}},
+  };
+
+  std::uint64_t seed = 0x202020ULL;
+  for (const auto& c : cases) {
+    const std::size_t t_n = static_cast<std::size_t>(c.d) * c.vocab;
+    std::vector<float> src(t_n);
+    fill_normal(src.data(), t_n, seed);
+    seed += 89;
+
+    const std::size_t id_n = static_cast<std::size_t>(c.m);
+    const std::size_t o_n = static_cast<std::size_t>(c.m) * c.d;
+    ScopedBuffer id_buf(ctx->allocator(), id_n + 2 * kGuardFloats);
+    ScopedBuffer o_buf(ctx->allocator(), o_n + 2 * kGuardFloats);
+    fill_nan_guards(id_buf.floats(), id_n);
+    std::uint32_t* id_ptr = id_buf.uints() + kGuardFloats;
+    std::copy(c.ids.begin(), c.ids.end(), id_ptr);
+    float* o_ptr = o_buf.floats() + kGuardFloats;
+
+    for (const DType dt : {DType::BF16, DType::Q8, DType::Q4}) {
+      const std::size_t t_bytes = quant::matrix_bytes(dt, c.d, c.vocab);
+      const std::size_t alloc_floats =
+          (t_bytes + sizeof(float) - 1) / sizeof(float);
+      ScopedBuffer t_buf(ctx->allocator(), alloc_floats);
+      auto* t_bytes_ptr = static_cast<std::byte*>(t_buf.ptr);
+
+      if (dt == DType::BF16) {
+        auto* dst16 = reinterpret_cast<std::uint16_t*>(t_bytes_ptr);
+        for (std::size_t i = 0; i < t_n; ++i) {
+          dst16[i] = quant::f32_to_bf16(src[i]);
+        }
+      } else {
+        std::vector<float> rows(t_n);
+        for (Dim j = 0; j < c.d; ++j) {
+          for (Dim o = 0; o < c.vocab; ++o) {
+            rows[static_cast<std::size_t>(o) * c.d + j] =
+                src[static_cast<std::size_t>(j) * c.vocab + o];
+          }
+        }
+        quant::quantize_outputs(dt, rows, c.d, c.vocab, 0, c.vocab,
+                                t_bytes_ptr);
+      }
+
+      std::vector<float> deq(t_n);
+      quant::dequantize(dt, t_bytes_ptr, c.d, c.vocab, deq);
+
+      fill_out_guards(o_buf.floats(), o_n);
+      GpuCounters counters;
+      Commands cmd(*ctx);
+      cmd.gather(Weight{*find(*ctx, t_bytes_ptr, t_bytes), dt},
+                 *find(*ctx, id_ptr, id_n * sizeof(std::uint32_t)),
+                 *find(*ctx, o_ptr, o_n * sizeof(float)), c.m, c.d, c.vocab);
+      cmd.run(counters);
+
+      const std::string shape =
+          std::string(dtype_name(dt)) + " m=" + std::to_string(c.m) +
+          " d=" + std::to_string(c.d) + " vocab=" + std::to_string(c.vocab);
+      ASSERT_TRUE(guard_intact(o_buf.floats(), o_n))
+          << "gather guard corrupted for " << shape;
+      for (Dim i = 0; i < c.m; ++i) {
+        const std::size_t id = static_cast<std::size_t>(c.ids[i]);
+        for (Dim j = 0; j < c.d; ++j) {
+          const std::size_t idx = static_cast<std::size_t>(i) * c.d + j;
+          const float g = o_ptr[idx];
+          const float w = deq[static_cast<std::size_t>(j) * c.vocab + id];
+          const bool both_zero = (g == 0.0f && w == 0.0f);
+          ASSERT_TRUE(both_zero || float_bits(g) == float_bits(w))
+              << "gather " << shape << " pos=(" << i << "," << j
+              << ") id=" << id << " got=" << g << " (0x" << std::hex
+              << float_bits(g) << ") want=" << w << " (0x" << float_bits(w)
+              << ")" << std::dec;
+        }
+      }
+    }
+  }
 }
 
 TEST(MetalKernelsTest, NormSweepAndValues) {

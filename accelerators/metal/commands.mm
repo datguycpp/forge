@@ -85,9 +85,6 @@ void Commands::matmul(Ref a, Weight w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
   if (!a || !w.ref || !out) {
     throw std::invalid_argument("Commands::matmul: invalid buffer reference");
   }
-  if (w.dtype != DType::F32) {
-    throw std::invalid_argument("Commands::matmul: F32 weights only");
-  }
   const std::uint32_t mu = check_dim(m, "Commands::matmul", "m");
   const std::uint32_t ku = check_dim(k, "Commands::matmul", "k");
   const std::uint32_t nu = check_dim(n, "Commands::matmul", "n");
@@ -100,11 +97,30 @@ void Commands::matmul(Ref a, Weight w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
   @autoreleasepool {
     id<MTLComputeCommandEncoder> enc = impl_->encoder;
     Context::Impl& ctx = impl_->context.impl();
-    if (mu == 1u) {
-      [enc setComputePipelineState:ctx.pipelines.matmul_one_row];
-    } else {
-      [enc setComputePipelineState:ctx.pipelines.matmul_tiled];
+    id<MTLComputePipelineState> pso = nil;
+    NSUInteger cols_per_group = 128u;
+    switch (w.dtype) {
+      case DType::F32:
+        pso = mu == 1u ? ctx.pipelines.matmul_one_row : ctx.pipelines.matmul_tiled;
+        cols_per_group = 128u;
+        break;
+      case DType::BF16:
+        pso = mu == 1u ? ctx.pipelines.matmul_one_row_bf16 : ctx.pipelines.matmul_tiled_bf16;
+        cols_per_group = 128u;
+        break;
+      case DType::Q8:
+        pso = mu == 1u ? ctx.pipelines.matmul_one_row_q8 : ctx.pipelines.matmul_tiled_q8;
+        cols_per_group = 64u;
+        break;
+      case DType::Q4:
+        pso = mu == 1u ? ctx.pipelines.matmul_one_row_q4 : ctx.pipelines.matmul_tiled_q4;
+        cols_per_group = 64u;
+        break;
     }
+    if (pso == nil) {
+      throw std::invalid_argument("Commands::matmul: unsupported weight dtype");
+    }
+    [enc setComputePipelineState:pso];
     [enc setBuffer:(__bridge id<MTLBuffer>)a.buffer offset:a.offset atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)w.ref.buffer offset:w.ref.offset atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:2];
@@ -112,7 +128,8 @@ void Commands::matmul(Ref a, Weight w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
     [enc setBytes:&params length:sizeof(params) atIndex:4];
 
     if (mu == 1u) {
-      const NSUInteger groups_x = (static_cast<NSUInteger>(nu) + 127u) / 128u;
+      const NSUInteger groups_x =
+          (static_cast<NSUInteger>(nu) + cols_per_group - 1u) / cols_per_group;
       impl_->begin_dispatch();
       [enc dispatchThreadgroups:MTLSizeMake(groups_x, 1, 1)
           threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
@@ -133,9 +150,6 @@ void Commands::gather(Weight table, Ref ids, Ref out, Dim m, Dim d, Dim vocab) {
   if (!table.ref || !ids || !out) {
     throw std::invalid_argument("Commands::gather: invalid buffer reference");
   }
-  if (table.dtype != DType::F32) {
-    throw std::invalid_argument("Commands::gather: F32 tables only");
-  }
   const std::uint32_t mu = check_dim(m, "Commands::gather", "m");
   const std::uint32_t du = check_dim(d, "Commands::gather", "d");
   const std::uint32_t vocabu = check_dim(vocab, "Commands::gather", "vocab");
@@ -144,7 +158,25 @@ void Commands::gather(Weight table, Ref ids, Ref out, Dim m, Dim d, Dim vocab) {
   @autoreleasepool {
     id<MTLComputeCommandEncoder> enc = impl_->encoder;
     Context::Impl& ctx = impl_->context.impl();
-    [enc setComputePipelineState:ctx.pipelines.gather];
+    id<MTLComputePipelineState> pso = nil;
+    switch (table.dtype) {
+      case DType::F32:
+        pso = ctx.pipelines.gather;
+        break;
+      case DType::BF16:
+        pso = ctx.pipelines.gather_bf16;
+        break;
+      case DType::Q8:
+        pso = ctx.pipelines.gather_q8;
+        break;
+      case DType::Q4:
+        pso = ctx.pipelines.gather_q4;
+        break;
+    }
+    if (pso == nil) {
+      throw std::invalid_argument("Commands::gather: unsupported table dtype");
+    }
+    [enc setComputePipelineState:pso];
     [enc setBuffer:(__bridge id<MTLBuffer>)table.ref.buffer offset:table.ref.offset atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)ids.buffer offset:ids.offset atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:2];

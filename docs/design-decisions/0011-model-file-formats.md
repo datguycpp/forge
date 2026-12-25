@@ -44,14 +44,24 @@ RFC 8259, read only, strict. Choices where the RFC leaves room:
 | number too small for a double | subnormal or zero |
 | `as_int` on `1.0` or `1e3` | throws: only integer spelling is an integer |
 
-Limits: 64 MiB and 64 levels by default. `max_depth` cannot be set above 256,
+Limits: 16 MiB and 64 levels by default (the target's `tokenizer.json` is
+7.0 MB). `max_depth` cannot be set above 256,
 which bounds the recursion of the parser, the destructor and the copy.
 Duplicate keys are found by sorting a key index (O(n log n)); the same index
 makes `find` a binary search. Numbers are converted in the "C" locale.
 
-Memory: a value costs tens of bytes and can be written in two input bytes, so
-a hostile file at the size limit can make the tree many times its own size.
-The size limit is the bound.
+Memory: a value costs tens of bytes and can be written in two input bytes.
+Peak use measured for hostile documents of 1 to 4 MiB (arm64, Apple libc++,
+growth in maximum resident size over the input size): up to 47 times for an
+array of one-digit numbers, 35 times for `{"":0}` repeated, 32 times for
+`{}`. Empty objects share one node; before that they reached 58 times. So a
+document at the default limit can take about 750 MiB, a 4 MiB Safetensors
+header about 190 MiB. The size limit is the bound.
+
+Text from a file never reaches a message raw: `printable()` escapes control
+bytes, invalid UTF-8 and bidirectional controls and cuts on a character
+boundary. It is public so that a front end can use it for `ignored_keys`,
+tensor names and paths, which the API returns as they are.
 
 ### 4. Safetensors
 
@@ -59,8 +69,11 @@ The published format (https://github.com/huggingface/safetensors), read
 strictly. The file is mapped read-only; tensor data is never copied. The
 header is copied before parsing.
 
-Rejected: a header length beyond the file or above 100,000,000 bytes (the
-reference implementation's limit); a header that does not start with `{` or
+Rejected: a header length beyond the file or above 4 MiB by default (the
+reference implementation allows 100,000,000 bytes, which by the ratio above
+could take gigabytes before the header is rejected; the target's header is
+32 KB for 290 tensors, and `SafetensorsLimits` can raise the limit); `-0` as
+a dim or offset, as the reference does; a header that does not start with `{` or
 is padded with anything but spaces; a `__metadata__` that is not a map of
 strings; a tensor entry with anything but `dtype`, `shape` and
 `data_offsets`; an unknown dtype; rank above 8; a negative or non-integer
@@ -125,10 +138,68 @@ new informational key does not make a model unloadable and the CLI can show
 what was not read. The cost: a future key that does change the math would be
 ignored with only that notice.
 
-Keys known not to affect inference: `attention_dropout`, `initializer_range`,
-`use_cache`, `torch_dtype`, `dtype`, `transformers_version`, `_name_or_path`,
-`pad_token_id`, and `sliding_window` and `max_window_layers` (inert while
-`use_sliding_window` is false).
+#### What `transformers` 5.27.1 reads
+
+Every config attribute found on the Qwen2 path: `configuration_qwen2.py`,
+`modeling_qwen2.py`, `masking_utils.py`, `modeling_rope_utils.py`,
+`configuration_utils.py`, the attention dispatch and weight loading in
+`modeling_utils.py`, and `generate()`. Found by searching those files for
+config reads; a newer `transformers` needs the search repeated.
+
+**Required** (missing is an error):
+
+| Key | Check |
+|---|---|
+| `architectures`, `model_type` | `Qwen2ForCausalLM`, `qwen2` |
+| `hidden_act` | `silu` |
+| `vocab_size`, `hidden_size`, `num_hidden_layers`, `num_attention_heads`, `num_key_value_heads`, `intermediate_size`, `max_position_embeddings` | bounds and divisibility above |
+| `rms_norm_eps` | in (0, 1], non-zero as a float |
+| `rope_theta`, at the top or in `rope_parameters` / `rope_scaling` | in (0, 1e12] |
+| `tie_word_embeddings` | boolean |
+
+**Checked** (optional; a value that changes the result is an error):
+
+| Key | Accepted | Why |
+|---|---|---|
+| `head_dim` | the quotient | sets every projection width and the rotary dim |
+| `rope_parameters`, `rope_scaling` | default type and theta only, not both | a non-empty `rope_scaling` replaces `rope_parameters` |
+| `use_sliding_window` | false | windowed mask |
+| `layer_types` | all `full_attention` | picks the mask per layer |
+| `is_causal` | true or absent | anything else, `null` included, builds a bidirectional mask (`masking_utils.py`) |
+| `is_encoder_decoder` | false | changes what `generate()` feeds the model |
+| `per_layer_config` | null | overrides any attribute per layer |
+| `text_config`, `decoder`, `generator` | null | `get_text_config()` would use them instead of this config |
+| `quantization_config` | null | changes how weights are read |
+| `transformers_weights` | null | loads a different weights file |
+| `bos_token_id`, `eos_token_id` | inside the vocabulary | stop condition |
+| `qkv_bias` | true | not read by the Qwen2 path; false claims a layout FORGE does not build |
+| `mlp_bias` | false | not read by the Qwen2 path; true claims a different layout |
+| `attention_bias` | null only | not read by the Qwen2 path; either value claims a different layout |
+
+**Harmless** (accepted, not listed in `ignored_keys`):
+
+| Key | Reason |
+|---|---|
+| `sliding_window`, `max_window_layers` | cleared or unused while `use_sliding_window` is false |
+| `attention_dropout` | applied in training only |
+| `initializer_range` | weight initialisation; weights come from the file |
+| `pad_token_id` | marks the embedding's padding row, which only affects training; FORGE does not pad |
+| `use_cache` | same values with and without a KV cache |
+| `torch_dtype`, `dtype` | compute precision in `transformers`; FORGE computes in F32 by design and the file states each tensor's type |
+| `attn_implementation`, `_attn_implementation`, `experts_implementation`, `_experts_implementation` | choice of kernel for the same operation |
+| `output_attentions`, `output_hidden_states`, `return_dict`, `tie_last_hidden_states` | what the Python API returns |
+| `chunk_size_feed_forward` | not read by Qwen2 |
+| `fusion_config`, `distributed_config`, `gradient_checkpointing` | kernel fusion, parallelism and training in the Python loader |
+| `mlp_layer_types` | validated only; Qwen2 does not compute with it |
+| `partial_rotary_factor` | the default rotary embedding of Qwen2 uses the whole head |
+| `id2label`, `label2id`, `num_labels`, `problem_type` | classification heads |
+| `name_or_path`, `_name_or_path`, `_commit_hash`, `transformers_version` | bookkeeping |
+
+Sampling parameters written into `config.json` (`temperature` and the like)
+are dropped by `transformers` when it builds the config; FORGE lists them in
+`ignored_keys`.
 
 `generation_config.json`: every field optional and range-checked. Sampling
-keys FORGE does not implement appear in `ignored_keys`.
+keys FORGE does not implement appear in `ignored_keys`; `_from_model_config`,
+`output_attentions`, `output_hidden_states` and `use_cache` are known to be
+harmless.

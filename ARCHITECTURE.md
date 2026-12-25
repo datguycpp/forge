@@ -63,6 +63,10 @@ through backend interfaces, never called directly by model logic.
   count, except for a NaN's payload and sign. Large matmuls share one process-wide thread pool, set with
   `ops::set_num_threads`. This is a choice inside the CPU backend, not the
   backend dispatch of ADR 0004.
+- `sampling::Sampler` (ADR 0013): turns one row of F32 logits into a token. F64
+  arithmetic with its own exp and generator, preallocated for one vocabulary
+  size. Callers choose the parameters and never compute on logits themselves
+  (ADR 0007 §7).
 - `ModelDefinition`: not built; lands with model loading (Phase 3).
 
 ### Models layer (`models/`, ADRs 0006 and 0008)
@@ -115,6 +119,7 @@ through backend interfaces, never called directly by model logic.
   (accepted; implemented in `models/`)
 - ADR 0009 — CPU kernels and threading (accepted; implemented in
   `core/src/cpu/`)
+- ADR 0013 — Sampling (accepted; implemented in `core/src/sampling.cpp`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
   (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`
   (language splits in other engines); benchmarks under `docs/benchmarks/`.

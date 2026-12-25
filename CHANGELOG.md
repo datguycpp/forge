@@ -22,6 +22,9 @@ inference-capable release.
 - CI: Rust tests, clippy and rustfmt on Linux, Rust tests on macOS, the C
   interface under ASan/UBSan, the C++ tests under ThreadSanitizer, and an
   automatic re-run when no macOS runner is available (I-6).
+- Sampling in the core, `forge::sampling::Sampler`: greedy, temperature, top-k,
+  top-p, repetition penalty and a seeded draw (F-20, ADR 0013). The same logits,
+  seed and history give the same token on every platform.
 - Lab program `forge_layout_copies` with a report on what the block's layout
   copies cost (I-5), and a research note on backend dispatch (P-2).
 

@@ -84,7 +84,13 @@ through backend interfaces, never called directly by model logic.
 - `models::decoder_forward` (ADR 0010): token ids to the logits of the last n
   positions. `DecoderWorkspace` holds every buffer in one allocation. The token
   matrix is kept once, as `[d_model, vocab]`, for both the embedding and a tied
-  output head. No KV cache yet.
+  output head. It recomputes the whole sequence and is the reference for the
+  cached decoder.
+- `models::KvCache` and `models::CachedDecoder` (ADR 0016): one sequence's keys
+  and values in one allocation, and a decoder that appends ids to it in chunks.
+  Logits have the bits `decoder_forward` gives, for any division into calls.
+  The decoder works on raw pointers (`core/src/raw_ops.hpp`, shared with the ops)
+  and allocates nothing after construction.
 - `models::load_model` (ADR 0014): a model directory to `DecoderWeights`. The set
   of tensors must be exactly the expected one. Every tensor is copied out as F32,
   matrices transposed, and the file is unmapped before it returns.
@@ -117,8 +123,10 @@ through backend interfaces, never called directly by model logic.
 
 - Prompt, `ChatTemplate`, `Tokenizer::encode`, generation loop over a
   `LogitsSource`, `Sampler`, `StreamDecoder`, standard output.
-- `DecoderSource` is the only `LogitsSource` in the program. It runs
-  `decoder_forward` over the whole sequence for every token. Phase 5 replaces it.
+- `DecoderSource` runs `CachedDecoder` and keeps the longest prefix the cache
+  already holds, so a chat turn computes only what is new.
+  `UncachedDecoderSource` (`--no-cache`) runs `decoder_forward` over the whole
+  sequence for every token, for comparison.
 
 ### C interface and Rust crate (`ffi/`, ADR 0007)
 
@@ -171,6 +179,7 @@ through backend interfaces, never called directly by model logic.
   `tools/`)
 - ADR 0015 — Chat template, generation loop and command-line program (accepted;
   implemented in `text/` and `cli/`)
+- ADR 0016 — KV cache and cached decoder (accepted; implemented in `models/`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
   (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`
   (language splits in other engines); benchmarks under `docs/benchmarks/`.

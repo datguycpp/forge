@@ -94,6 +94,9 @@ decoder).
   - *Why not now* (checked 2026-12-25): Blood is early pre-alpha (latest release
     0.0.22), promises no backward compatibility before 1.0, and its security
     policy says the ownership checker "still accepts some unsafe programs".
+  - *Checked again at the start of Phase 5* (2026-12-25): the README still says
+    early pre-alpha, the ownership checker still has known gaps, and the latest
+    release is 0.0.23. Phase 5 therefore uses Rust.
   - *What switching takes:* a new ADR that amends ADR 0007.
   - *Until then:* keep the C interface in `forge_ffi.h` language-neutral, so a
     change of caller does not touch the C++ side.
@@ -117,6 +120,16 @@ Goal: generate text from the pretrained model with FORGE alone.
 |----|------|-------|--------|---------|
 | F-20 | Sampling in the C++ core (ADR 0007 §7, ADR 0013): greedy, temperature, top-k, top-p, repetition penalty, own seeded generator | forge | done | — |
 | F-21 | Chat template, generation loop with stop and context limits, command-line app (ADR 0015) | forge | done | F-18, F-19, F-20 |
+
+## Milestone M5 — Runtime optimization (Phase 5)
+
+Goal: cached inference that is provably the same as uncached, driven from the
+runtime language, with measured improvements.
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| F-22 | KV cache and cached decoder: preallocated, separate prefill and decode, bit-identical to the uncached decoder, used by the CLI (ADR 0016) | forge | done | F-16, F-21 |
+| R-6 | The real C interface and Rust wrappers in place of the stub: load, sessions, prefill, decode, sampling, cancellation; measured overhead (ADR 0017) | forge | in-progress | F-22, R-5 |
 
 ## Completed
 

@@ -41,10 +41,16 @@ inference-capable release.
 - The `forge` command-line program: one-shot prompts and interactive chat with
   Qwen2.5-0.5B-Instruct, streamed, with sampling options and statistics (F-21,
   ADR 0015). `tools/compare_generation.py` compares it with transformers.
+- KV cache and `models::CachedDecoder` with separate `prefill` and `decode`
+  (F-22, ADR 0016). Their logits have the same bits as the uncached decoder's.
+  Nothing is allocated after construction, and a call can be cancelled between
+  layers.
 - Lab program `forge_layout_copies` with a report on what the block's layout
   copies cost (I-5), and a research note on backend dispatch (P-2).
 
 ### Changed
+- The `forge` program uses the KV cache, and a chat turn only computes what is new
+  in it (F-22). `--no-cache` recomputes everything, with the same output.
 - CI uses `actions/checkout` v7 (I-7), and runs the sanitized C++ tests four at a
   time (F-18).
 - F-15: `matmul` uses blocked kernels for SME2, NEON, AVX2+FMA, SSE2 or portable

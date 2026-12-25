@@ -78,13 +78,16 @@ greedy decoding its token ids equal those of transformers 5.27.1 for 26 prompts
 at two repetition penalties, up to 64 new tokens each (Apple M4). Every token
 still recomputes the whole sequence; the KV cache is Phase 5.
 
-## Phase 5: Runtime optimization — PLANNED
+## Phase 5: Runtime optimization — IN PROGRESS
 
 KV caching, prefill/decode separation, memory optimization, reusable buffers.
 
-Runtime language: Rust for now (ADR 0007). The user plans to move the runtime to
-Blood later; revisit that at the start of this phase. See "Runtime language" in
-[TASKS.md](TASKS.md).
+- [x] KV cache, prefill and decode, bit-identical to the uncached decoder (F-22,
+  ADR 0016)
+- [ ] C interface and Rust wrappers over it, and the measurements (R-6, ADR 0017)
+
+Runtime language: Rust (ADR 0007). Blood was checked again at the start of the
+phase and is not ready. See "Runtime language" in [TASKS.md](TASKS.md).
 
 **Exit criteria:** Correct cached inference with measured improvements.
 

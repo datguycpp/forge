@@ -9,8 +9,8 @@ computation and transformer execution engine — no third-party inference engine
 
 Phases 1 to 4 are complete: the tensor library, the transformer, loading a
 pretrained model, and generating text. FORGE runs Qwen2.5-0.5B-Instruct on the
-CPU. It has no KV cache yet (Phase 5), so long answers slow down, and no GPU
-backend (Phase 6).
+CPU, with a KV cache. The rest of the runtime work (Phase 5) is in progress, and
+there is no GPU backend yet (Phase 6).
 
 What works today:
 
@@ -23,7 +23,8 @@ What works today:
   reproducible from a seed (ADR 0013).
 - **`models/`**: a decoder from token ids to logits, with the structure Qwen2.5
   uses: grouped-query attention, q/k/v biases, norm gains, tied embeddings (ADR
-  0010), and a loader for the published model files (ADR 0014).
+  0010), the same decoder with a KV cache and identical output (ADR 0016), and a
+  loader for the published model files (ADR 0014).
 - **`formats/`**: readers for JSON, `config.json` and Safetensors files, with
   BF16 to F32 conversion (ADR 0011).
 - **`text/`**: the Qwen2.5 tokenizer, read from the model's `tokenizer.json`, with

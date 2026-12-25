@@ -18,3 +18,14 @@ Time is around the `load_model` call, as printed by `forge_model_dump "$FORGE_MO
 
 - Eight threads halve the cold load (presumably because the page faults of the mapping then run in parallel; not examined). Warm, more than one thread gains little and the differences among 2 to 10 are within the noise. The default is at most 8.
 - Peak resident set: 2.97 GB, the mapped file (0.99 GB) plus the F32 copy (1.98 GB). `time -l`'s "peak memory footprint", which leaves out the clean file pages, is 1.98 GB. The mapping is gone when `load_model` returns.
+
+## Reading instead of mapping (F-27)
+
+The loader now reads the weights in pieces with `pread()`. Same machine, file in the page cache, `forge --stats` with one generated token and `/usr/bin/time -l`, median of 3, load average about 5:
+
+| | load time | maximum resident set | peak memory footprint |
+|---|---|---|---|
+| mapped (`2bd5524`) | 0.557 s | 3.01 GB | 2.04 GB |
+| read (F-27) | 0.527 s | 2.04 GB | 2.04 GB |
+
+The load time includes the tokenizer. The numbers above this section are from the mapped version. A cold load was not measured again.

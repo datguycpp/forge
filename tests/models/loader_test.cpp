@@ -97,17 +97,22 @@ TEST(LoaderTiny, ContinuesGreedilyLikeTheReference) {
 
 // --- what is loaded ----------------------------------------------------------
 
-float stored(const formats::TensorInfo& t, Dim index) {
+float stored(const SafetensorsFile& file, const formats::TensorInfo& t,
+             Dim index) {
   if (t.dtype == formats::StoredDType::BF16) {
+    std::byte bytes[2];
+    file.read(t, static_cast<std::size_t>(index) * 2, bytes);
     std::uint16_t half = 0;
-    std::memcpy(&half, t.data.data() + index * 2, 2);
+    std::memcpy(&half, bytes, 2);
     const std::uint32_t bits = static_cast<std::uint32_t>(half) << 16;
     float value = 0;
     std::memcpy(&value, &bits, 4);
     return value;
   }
+  std::byte bytes[4];
+  file.read(t, static_cast<std::size_t>(index) * 4, bytes);
   float value = 0;
-  std::memcpy(&value, t.data.data() + index * 4, 4);
+  std::memcpy(&value, bytes, 4);
   return value;
 }
 
@@ -124,7 +129,7 @@ void expect_transpose(const Tensor& loaded, const SafetensorsFile& file,
   const auto* data = static_cast<const float*>(loaded.data());
   for (Dim i = 0; i < in; ++i) {
     for (Dim o = 0; o < out; ++o) {
-      const float want = stored(*t, o * in + i);
+      const float want = stored(file, *t, o * in + i);
       if (std::memcmp(&data[i * out + o], &want, 4) != 0) {
         FAIL() << "in " << i << " out " << o;
       }
@@ -141,7 +146,7 @@ void expect_copy(const Tensor& loaded, const SafetensorsFile& file,
   ASSERT_EQ(loaded.numel(), t->shape[0]);
   const auto* data = static_cast<const float*>(loaded.data());
   for (Dim i = 0; i < t->shape[0]; ++i) {
-    const float want = stored(*t, i);
+    const float want = stored(file, *t, i);
     ASSERT_EQ(std::memcmp(&data[i], &want, 4), 0) << i;
   }
 }
@@ -260,10 +265,10 @@ std::vector<Entry> read_entries(const fs::path& path) {
   const SafetensorsFile file = SafetensorsFile::open(path);
   std::vector<Entry> entries;
   for (const formats::TensorInfo& t : file.tensors()) {
-    entries.push_back(
-        Entry{t.name, formats::stored_dtype_name(t.dtype), t.shape,
-              std::string(reinterpret_cast<const char*>(t.data.data()),
-                          t.data.size())});
+    std::string bytes(t.byte_size(), '\0');
+    file.read(t, 0, {reinterpret_cast<std::byte*>(bytes.data()), bytes.size()});
+    entries.push_back(Entry{t.name, formats::stored_dtype_name(t.dtype),
+                            t.shape, std::move(bytes)});
   }
   return entries;
 }
@@ -655,6 +660,43 @@ TEST(LoaderRefuses, AnAllocationFailurePropagates) {
   } allocator;
   EXPECT_THROW(models::load_model(kTiny / "tied", {.allocator = &allocator}),
                std::bad_alloc);
+}
+
+TEST(LoaderRefuses, AModelTruncatedDuringLoad) {
+  Directory dir("tied");
+  class Truncating : public Allocator {
+   public:
+    explicit Truncating(fs::path weights) : weights_(std::move(weights)) {}
+    void* allocate(std::size_t bytes, std::size_t alignment) override {
+      if (!truncated_) {
+        fs::resize_file(weights_, fs::file_size(weights_) / 2);
+        truncated_ = true;
+      }
+      ++live_;
+      return default_cpu_allocator().allocate(bytes, alignment);
+    }
+    void deallocate(void* ptr, std::size_t bytes,
+                    std::size_t alignment) noexcept override {
+      --live_;
+      default_cpu_allocator().deallocate(ptr, bytes, alignment);
+    }
+    bool truncated() const { return truncated_; }
+    int live() const { return live_; }
+
+   private:
+    fs::path weights_;
+    bool truncated_ = false;
+    int live_ = 0;
+  } allocator(dir.path / "model.safetensors");
+  try {
+    models::load_model(dir.path, {.threads = 4, .allocator = &allocator});
+    FAIL() << "the truncated model loaded";
+  } catch (const ParseError& e) {
+    EXPECT_NE(std::string(e.what()).find("shorter"), std::string::npos)
+        << e.what();
+  }
+  EXPECT_TRUE(allocator.truncated());
+  EXPECT_EQ(allocator.live(), 0);
 }
 
 }  // namespace

@@ -14,6 +14,7 @@ namespace {
 using forge::Dim;
 using forge::formats::convert_to_f32;
 using forge::formats::StoredDType;
+using forge::formats::transpose_rows_to_f32;
 using forge::formats::transpose_to_f32;
 
 std::uint32_t bits(float f) { return std::bit_cast<std::uint32_t>(f); }
@@ -106,6 +107,17 @@ void check_transpose(StoredDType dtype, Dim rows, Dim cols,
                                    {rows / 2, rows}}) {
     std::vector<float> part(n, -1.0f);
     transpose_to_f32(dtype, src.bytes(), rows, cols, begin, end, part);
+    const std::size_t row_bytes = static_cast<std::size_t>(cols) * sizeof(T);
+    const std::size_t slice_off = static_cast<std::size_t>(begin) * row_bytes;
+    const std::size_t slice_len =
+        static_cast<std::size_t>(end - begin) * row_bytes;
+    const std::vector<std::byte> slice(
+        src.bytes().data() + slice_off,
+        src.bytes().data() + slice_off + slice_len);
+    std::vector<float> row_part(n, -1.0f);
+    transpose_rows_to_f32(dtype, slice, rows, cols, begin, end, row_part);
+    ASSERT_EQ(0, n == 0 ? 0 : std::memcmp(row_part.data(), part.data(), n * 4))
+        << rows << "x" << cols << " rows [" << begin << ", " << end << ")";
     for (std::size_t i = 0; i < n; ++i) {
       const Dim r = static_cast<Dim>(i) % rows;  // out is [cols, rows]
       const float want = r >= begin && r < end ? expected[i] : -1.0f;
@@ -141,6 +153,7 @@ TEST(Convert, AnEmptyRangeWritesNothing) {
   const std::vector<std::byte> src(12);
   std::vector<float> out(6, -1.0f);
   transpose_to_f32(StoredDType::BF16, src, 2, 3, 1, 1, out);
+  transpose_rows_to_f32(StoredDType::BF16, {}, 2, 3, 1, 1, out);
   EXPECT_EQ(out, std::vector<float>(6, -1.0f));
 }
 
@@ -171,6 +184,24 @@ TEST(Convert, RejectsBadArgumentsBeforeWriting) {
   EXPECT_THROW(transpose_to_f32(bf16, odd, 2, 3, 0, 2, out),
                std::invalid_argument);
   EXPECT_THROW(transpose_to_f32(StoredDType::I64, src, 2, 3, 0, 2, out),
+               std::invalid_argument);
+  EXPECT_THROW(transpose_rows_to_f32(bf16, src, 2, 3, 0, 3, out),
+               std::invalid_argument);
+  EXPECT_THROW(transpose_rows_to_f32(bf16, src, 2, 3, -1, 2, out),
+               std::invalid_argument);
+  EXPECT_THROW(transpose_rows_to_f32(bf16, src, 2, 3, 2, 1, out),
+               std::invalid_argument);
+  EXPECT_THROW(transpose_rows_to_f32(bf16, src, -2, -3, 0, 0, out),
+               std::invalid_argument);
+  EXPECT_THROW(transpose_rows_to_f32(bf16, src, Dim{1} << 62, 4, 0, 1, out),
+               std::invalid_argument);
+  EXPECT_THROW(transpose_rows_to_f32(bf16, src, 2, 3, 0, 2, small),
+               std::invalid_argument);
+  EXPECT_THROW(transpose_rows_to_f32(bf16, src, 2, 3, 0, 1, out),
+               std::invalid_argument);
+  EXPECT_THROW(transpose_rows_to_f32(bf16, odd, 2, 3, 0, 2, out),
+               std::invalid_argument);
+  EXPECT_THROW(transpose_rows_to_f32(StoredDType::I64, src, 2, 3, 0, 2, out),
                std::invalid_argument);
   EXPECT_EQ(out, std::vector<float>(6, -1.0f));
   EXPECT_EQ(small, std::vector<float>(5, -1.0f));

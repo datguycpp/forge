@@ -11,9 +11,9 @@ Status: accepted (F-19). Builds on ADR 0010 (decoder), ADR 0011 (formats) and AD
 - **Sharded files** are refused by name. The target model is one file.
 - **Non-finite weights** are refused, naming the tensor. The reference libraries load them; here a NaN in a weight means a damaged file, and it would otherwise surface as nonsense text.
 - **`generation_config.json`** may be absent. One that exists but cannot be examined or parsed is an error, because its stop tokens take precedence over those in `config.json`.
-- **Conversion.** Everything becomes F32 in memory the result owns. Matrices are transposed from the file's `[out, in]` to `[in, out]`, the embedding to `[d_model, vocab]`. The file is unmapped before `load_model` returns, so no view into it escapes and no SIGBUS from a later truncation (ADR 0011 §4) is possible after loading.
+- **Conversion.** Everything becomes F32 in memory the result owns. Matrices are transposed from the file's `[out, in]` to `[in, out]`, the embedding to `[d_model, vocab]`. Each task reads its rows with `pread()` into a reusable per-thread buffer and the file is closed before `load_model` returns, so no view into it escapes and shortening the file during or after loading gives `ParseError` rather than SIGBUS (ADR 0011 §4). The remaining risk is a file rewritten in place while it loads.
 - **Threads.** Plain `std::thread`s (Apple's libc++ has no `std::jthread`), at most 8 by default, sharing a task list of about 256k elements each. The result does not depend on the count.
-- **Memory.** A model whose F32 weights exceed physical memory is refused from the config alone, with a message. Free memory is not guessed at. The peak is the mapped file plus the F32 copy: 2.97 GB resident for the 0.5B model ([measurements](../benchmarks/2026-12-25-model-loading.md)).
+- **Memory.** A model whose F32 weights exceed physical memory is refused from the config alone, with a message. Free memory is not guessed at. The peak is the F32 weights plus a few MiB of conversion buffers (2.04 GB resident for the 0.5B model; [measurements](../benchmarks/2026-12-25-model-loading.md)).
 - **Nothing partial.** Errors are exceptions; no `LoadedModel` exists until every tensor is converted and `validate_decoder_weights` has passed.
 
 ## 2. The reference

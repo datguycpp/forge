@@ -9,6 +9,7 @@
 #include <forge/formats/safetensors.hpp>
 #include <forge/models/loader.hpp>
 #include <forge/tensor.hpp>
+#include <mutex>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -81,9 +82,25 @@ class Catalog {
     const TensorInfo* t = file_.find(name);
     if (t == nullptr) return;
     const TensorInfo& o = *original.info;
-    if (t->dtype != o.dtype || t->shape != o.shape ||
-        t->data.size() != o.data.size() ||
-        std::memcmp(t->data.data(), o.data.data(), o.data.size()) != 0) {
+    const std::size_t size = o.byte_size();
+    bool same =
+        t->dtype == o.dtype && t->shape == o.shape && t->byte_size() == size;
+    if (same) {
+      constexpr std::size_t kChunk = std::size_t{32} << 10;
+      std::vector<std::byte> a(std::min(kChunk, size));
+      std::vector<std::byte> b(std::min(kChunk, size));
+      for (std::size_t done = 0; done < size;) {
+        const std::size_t n = std::min(kChunk, size - done);
+        file_.read(*t, done, {a.data(), n});
+        file_.read(o, done, {b.data(), n});
+        if (std::memcmp(a.data(), b.data(), n) != 0) {
+          same = false;
+          break;
+        }
+        done += n;
+      }
+    }
+    if (!same) {
       fail("tensor '" + name + "' differs from '" + o.name +
            "' although tie_word_embeddings is true");
     }
@@ -191,22 +208,35 @@ void require_finite(const TensorInfo& info, std::span<const std::byte> bytes) {
   }
 }
 
-void run_task(const Task& t) {
+std::size_t task_buffer_bytes(const Task& t) {
   const Source& s = *t.source;
-  const std::span<float> out(t.out,
-                             static_cast<std::size_t>(forge::numel(s.shape)));
+  const std::size_t elem = formats::stored_dtype_size(s.info->dtype);
+  if (s.shape.size() == 1) return static_cast<std::size_t>(s.shape[0]) * elem;
+  return static_cast<std::size_t>(t.row_end - t.row_begin) *
+         static_cast<std::size_t>(s.shape[1]) * elem;
+}
+
+void run_task(const SafetensorsFile& file, const Task& t,
+              std::span<std::byte> buf) {
+  const Source& s = *t.source;
+  const auto total = static_cast<std::size_t>(forge::numel(s.shape));
+  const std::span<float> out(t.out, total);
+  const std::size_t elem = formats::stored_dtype_size(s.info->dtype);
   if (s.shape.size() == 1) {
-    require_finite(*s.info, s.info->data);
-    formats::convert_to_f32(s.info->dtype, s.info->data, out);
+    const std::span<std::byte> whole = buf.first(total * elem);
+    file.read(*s.info, 0, whole);
+    require_finite(*s.info, whole);
+    formats::convert_to_f32(s.info->dtype, whole, out);
   } else {
-    const std::size_t row_bytes = static_cast<std::size_t>(s.shape[1]) *
-                                  formats::stored_dtype_size(s.info->dtype);
+    const std::size_t row_bytes = static_cast<std::size_t>(s.shape[1]) * elem;
     const std::size_t begin = static_cast<std::size_t>(t.row_begin) * row_bytes;
     const std::size_t count =
         static_cast<std::size_t>(t.row_end - t.row_begin) * row_bytes;
-    require_finite(*s.info, s.info->data.subspan(begin, count));
-    formats::transpose_to_f32(s.info->dtype, s.info->data, s.shape[0],
-                              s.shape[1], t.row_begin, t.row_end, out);
+    const std::span<std::byte> slice = buf.first(count);
+    file.read(*s.info, begin, slice);
+    require_finite(*s.info, slice);
+    formats::transpose_rows_to_f32(s.info->dtype, slice, s.shape[0], s.shape[1],
+                                   t.row_begin, t.row_end, out);
   }
 }
 
@@ -231,9 +261,39 @@ Tensor convert_later(const Source& s, Allocator* allocator,
   return out;
 }
 
-void run_tasks(const std::vector<Task>& tasks, int threads) {
-  detail::run_parallel(tasks.size(), threads,
-                       [&](std::size_t i) { run_task(tasks[i]); });
+void run_tasks(const SafetensorsFile& file, const std::vector<Task>& tasks,
+               int threads) {
+  if (tasks.empty()) return;
+  std::size_t max_buf = 0;
+  for (const Task& t : tasks) {
+    max_buf = std::max(max_buf, task_buffer_bytes(t));
+  }
+  const std::size_t workers =
+      std::min<std::size_t>(static_cast<std::size_t>(threads), tasks.size());
+  // Pre-allocate before run_parallel so worker threads never allocate and the
+  // total allocation count stays independent of thread scheduling.
+  std::vector<std::vector<std::byte>> pool(workers);
+  for (std::vector<std::byte>& b : pool) b.resize(max_buf);
+  std::mutex pool_mutex;
+  struct Lease {
+    std::mutex& mutex;
+    std::vector<std::vector<std::byte>>& pool;
+    std::vector<std::byte> buf;
+    Lease(std::mutex& m, std::vector<std::vector<std::byte>>& p)
+        : mutex(m), pool(p) {
+      const std::lock_guard lock(mutex);
+      buf = std::move(pool.back());
+      pool.pop_back();
+    }
+    ~Lease() {
+      const std::lock_guard lock(mutex);
+      pool.push_back(std::move(buf));
+    }
+  };
+  detail::run_parallel(tasks.size(), threads, [&](std::size_t i) {
+    Lease lease(pool_mutex, pool);
+    run_task(file, tasks[i], lease.buf);
+  });
 }
 
 bool file_exists(const std::filesystem::path& path) {
@@ -252,7 +312,8 @@ int thread_count(int asked) {
   return static_cast<int>(std::clamp(hardware, 1u, 8u));
 }
 
-DecoderWeights convert_all(const Sources& s, const LoadOptions& options) {
+DecoderWeights convert_all(const SafetensorsFile& file, const Sources& s,
+                           const LoadOptions& options) {
   Allocator* a = options.allocator;
   std::vector<Task> tasks;
   const auto make = [&](const Source& source) {
@@ -270,7 +331,7 @@ DecoderWeights convert_all(const Sources& s, const LoadOptions& options) {
   DecoderWeights weights{std::move(embedding), std::move(layers),
                          make(s.final_gain)};
   if (s.head) weights.head = make(*s.head);
-  run_tasks(tasks, thread_count(options.threads));
+  run_tasks(file, tasks, thread_count(options.threads));
   return weights;
 }
 
@@ -312,12 +373,12 @@ LoadedModel load_model(const std::filesystem::path& dir,
   }
   require_memory(c);
 
-  // Every tensor is checked before the first one is allocated. The mapping
-  // lives only in this block.
+  // Every tensor is checked before the first one is allocated. The file stays
+  // open only in this block.
   DecoderWeights weights = [&] {
     const SafetensorsFile file = SafetensorsFile::open(weights_path);
     const Sources sources = map_tensors(file, c);
-    return convert_all(sources, options);
+    return convert_all(file, sources, options);
   }();
   validate_decoder_weights(config, weights);
 

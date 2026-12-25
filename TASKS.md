@@ -130,6 +130,7 @@ runtime language, with measured improvements.
 |----|------|-------|--------|---------|
 | F-22 | KV cache and cached decoder: preallocated, separate prefill and decode, bit-identical to the uncached decoder, used by the CLI (ADR 0016) | forge | done | F-16, F-21 |
 | R-6 | The real C interface and Rust wrappers in place of the stub: load, sessions, prefill, decode, sampling, cancellation; measured overhead (ADR 0017) | forge | done | F-22, R-5 |
+| F-27 | The loader reads weights instead of mapping the file: a file shortened during loading is an error, not a crash (ADR 0011, ADR 0014) | forge | done | F-19 |
 
 ## Completed
 

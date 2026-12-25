@@ -71,6 +71,10 @@ inference-capable release.
 - F-15: `forge_core` now links the platform's thread library.
 
 ### Fixed
+- A model file that another process shortens while it is loading gives an error
+  instead of killing the process: the loader reads the weights and no longer maps
+  the file (F-27). Peak memory while loading Qwen2.5-0.5B falls from 3.01 GB to
+  2.04 GB.
 - R-5: the Rust crate links on macOS. `build.rs` now picks the C++ runtime from
   the target platform instead of always using `stdc++`.
 - R-2: `forge_loan_take` now checks strided views against the buffer size. It

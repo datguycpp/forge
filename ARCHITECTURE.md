@@ -93,7 +93,7 @@ through backend interfaces, never called directly by model logic.
   and allocates nothing after construction.
 - `models::load_model` (ADR 0014): a model directory to `DecoderWeights`. The set
   of tensors must be exactly the expected one. Every tensor is copied out as F32,
-  matrices transposed, and the file is unmapped before it returns.
+  matrices transposed, and the file is read in pieces, never mapped.
 - The caller owns every buffer (`AttentionScratch`, `BlockScratch`, `out`), and
   all checks run before the first write.
 

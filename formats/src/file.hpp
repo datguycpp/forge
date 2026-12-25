@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <utility>
 
 namespace forge::formats::detail {
 
@@ -11,7 +12,7 @@ namespace forge::formats::detail {
 inline constexpr std::size_t kPathBytes = 512;
 
 // A descriptor of a regular file. The type and size are taken from the open
-// descriptor, so they describe the file that is then read or mapped.
+// descriptor, so they describe the file that is then read.
 class RegularFile {
  public:
   // Throws ParseError when the path cannot be opened or is not a regular
@@ -23,6 +24,7 @@ class RegularFile {
 
   int fd() const { return fd_; }
   std::size_t size() const { return size_; }  // at open time
+  int release() noexcept { return std::exchange(fd_, -1); }
 
  private:
   int fd_ = -1;

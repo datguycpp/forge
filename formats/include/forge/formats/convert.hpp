@@ -25,4 +25,12 @@ void transpose_to_f32(StoredDType dtype, std::span<const std::byte> src,
                       Dim rows, Dim cols, Dim row_begin, Dim row_end,
                       std::span<float> out);
 
+// Like transpose_to_f32, but `src_rows` holds only source rows
+// [row_begin, row_end) in row-major order ((row_end - row_begin) * cols
+// elements). out.size() is still rows * cols.
+void transpose_rows_to_f32(StoredDType dtype,
+                           std::span<const std::byte> src_rows, Dim rows,
+                           Dim cols, Dim row_begin, Dim row_end,
+                           std::span<float> out);
+
 }  // namespace forge::formats

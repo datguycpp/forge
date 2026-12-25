@@ -40,7 +40,9 @@ RegularFile::RegularFile(const std::filesystem::path& path) {
   size_ = static_cast<std::size_t>(st.st_size);
 }
 
-RegularFile::~RegularFile() { ::close(fd_); }
+RegularFile::~RegularFile() {
+  if (fd_ >= 0) ::close(fd_);
+}
 
 }  // namespace detail
 

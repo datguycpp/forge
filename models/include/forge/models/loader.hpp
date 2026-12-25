@@ -7,9 +7,10 @@
 // BF16 or F32 weights, is loaded. The files are untrusted (ADR 0011).
 //
 // Every tensor is converted to F32 into memory the result owns; matrices are
-// transposed from the file's [out, in] to [in, out]. The file is unmapped
-// before load_model returns, so the directory may change afterwards. While it
-// runs, the peak footprint is the mapped file pages plus the F32 copy.
+// transposed from the file's [out, in] to [in, out]. The file is read with
+// pread() and closed before load_model returns, so the directory may change
+// afterwards. While it runs, the peak footprint is the F32 copy plus a few MiB
+// of conversion buffers.
 
 #include <cstdint>
 #include <filesystem>

@@ -66,8 +66,9 @@ tensor names and paths, which the API returns as they are.
 ### 4. Safetensors
 
 The published format (https://github.com/huggingface/safetensors), read
-strictly. The file is mapped read-only; tensor data is never copied. The
-header is copied before parsing.
+strictly. `SafetensorsFile` reads only the header at open and reads tensor data
+on request with `pread()`, never mapping the file. `parse_safetensors` parses
+an in-memory buffer and copies the header before parsing.
 
 Rejected: a header length beyond the file or above 4 MiB by default (the
 reference implementation allows 100,000,000 bytes, which by the ratio above
@@ -89,15 +90,14 @@ rejects a file that uses one rather than guess its size.
 Payloads need not be aligned. The API hands out bytes, and conversion reads
 them with `memcpy`.
 
-**Truncation while mapped.** The size is checked at open. If the file is then
-truncated by another process, touching a page past the new end raises
-SIGBUS and the process dies. Rewriting in place changes the weights
-silently (`MAP_PRIVATE` does not promise a snapshot). This is accepted: the
-alternative is reading the whole file into anonymous memory, which doubles
-the footprint during load and does not protect against a change during the
-read. A model directory must not be modified while it is being used.
+**Concurrent modification.** The size is checked at open. If the file is
+then truncated by another process, reading past the new end throws `ParseError`
+rather than raising SIGBUS. Unlinking the file leaves reads working through the
+open descriptor. The remaining risk is a file rewritten in place while it
+loads, which changes the weights silently. A model directory must not be
+modified while it is being used.
 
-POSIX only (`open`, `fstat`, `mmap`); little-endian hosts only
+POSIX only (`open`, `fstat`, `pread`); little-endian hosts only
 (`static_assert`).
 
 ### 5. BF16 is converted at load

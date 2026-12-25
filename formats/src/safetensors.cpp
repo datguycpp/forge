@@ -1,4 +1,4 @@
-#include <sys/mman.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <bit>
@@ -9,6 +9,7 @@
 #include <forge/formats/safetensors.hpp>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <system_error>
 #include <utility>
 
@@ -114,38 +115,37 @@ Entry read_entry(const JsonValue& v, const SafetensorsLimits& limits,
   return e;
 }
 
-}  // namespace
-
-std::size_t stored_dtype_size(StoredDType dtype) {
-  return kDTypes[static_cast<std::size_t>(dtype)].size;
-}
-
-const char* stored_dtype_name(StoredDType dtype) {
-  return kDTypes[static_cast<std::size_t>(dtype)].name;
-}
-
-const TensorInfo* SafetensorsIndex::find(std::string_view name) const {
-  const auto it = std::lower_bound(by_name.begin(), by_name.end(), name,
-                                   [this](std::size_t i, std::string_view n) {
-                                     return tensors[i].name < n;
-                                   });
-  if (it == by_name.end() || tensors[*it].name != name) return nullptr;
-  return &tensors[*it];
-}
-
-SafetensorsIndex parse_safetensors(std::span<const std::byte> file,
-                                   const SafetensorsLimits& limits) {
-  if (file.size() < 8) fail("file is shorter than the 8-byte header length");
-  std::uint64_t header_size = 0;
-  std::memcpy(&header_size, file.data(), 8);  // little-endian host
+std::size_t check_header_length(std::uint64_t header_size,
+                                std::size_t file_size,
+                                const SafetensorsLimits& limits) {
   if (header_size > limits.max_header_bytes) {
     fail("header length " + std::to_string(header_size) + " exceeds the limit");
   }
-  if (header_size > file.size() - 8) fail("header length is beyond the file");
+  if (header_size > file_size - 8) fail("header length is beyond the file");
+  return static_cast<std::size_t>(header_size);
+}
 
-  // A private copy: the parser must not see a mapping that can change.
-  const std::string header(reinterpret_cast<const char*>(file.data() + 8),
-                           static_cast<std::size_t>(header_size));
+void pread_exact(int fd, std::size_t offset, std::span<std::byte> out,
+                 const std::string& what) {
+  // macOS rejects counts above INT_MAX; keep every call well below it.
+  constexpr std::size_t kChunk = std::size_t{1} << 30;
+  std::size_t done = 0;
+  while (done < out.size()) {
+    const std::size_t count = std::min(kChunk, out.size() - done);
+    const ssize_t got = ::pread(fd, out.data() + done, count,
+                                static_cast<off_t>(offset + done));
+    if (got < 0) {
+      if (errno == EINTR) continue;
+      const int error = errno;
+      fail(what + ": " + std::generic_category().message(error));
+    }
+    if (got == 0) fail(what + ": file is shorter than its header says");
+    done += static_cast<std::size_t>(got);
+  }
+}
+
+SafetensorsIndex parse_header(std::string_view header, std::size_t file_size,
+                              const SafetensorsLimits& limits) {
   const std::size_t last = header.find_last_not_of(' ');
   if (header.empty() || header.front() != '{') {
     fail("header does not start with '{'");
@@ -156,7 +156,8 @@ SafetensorsIndex parse_safetensors(std::span<const std::byte> file,
   json_limits.max_bytes = limits.max_header_bytes;
   const JsonValue root = parse_json(header, json_limits);
 
-  const auto data = file.subspan(8 + static_cast<std::size_t>(header_size));
+  const std::size_t data_offset = 8 + header.size();
+  const std::size_t data_size = file_size - data_offset;
   SafetensorsIndex index;
   std::vector<Entry> entries;
   for (const auto& [name, value] : root.as_object()) {
@@ -175,10 +176,9 @@ SafetensorsIndex parse_safetensors(std::span<const std::byte> file,
     }
     TensorInfo info;
     info.name = name;
-    Entry e = read_entry(value, limits, data.size(), info);
+    Entry e = read_entry(value, limits, data_size, info);
     e.tensor = index.tensors.size();
-    info.data = data.subspan(static_cast<std::size_t>(e.begin),
-                             static_cast<std::size_t>(e.end - e.begin));
+    info.offset = data_offset + static_cast<std::size_t>(e.begin);
     index.tensors.push_back(std::move(info));
     entries.push_back(e);
   }
@@ -199,7 +199,7 @@ SafetensorsIndex parse_safetensors(std::span<const std::byte> file,
     }
     covered = e.end;
   }
-  if (covered != data.size()) fail("trailing bytes after the last tensor");
+  if (covered != data_size) fail("trailing bytes after the last tensor");
 
   // Names are unique: the JSON parser rejects duplicate keys.
   index.by_name.resize(index.tensors.size());
@@ -211,48 +211,103 @@ SafetensorsIndex parse_safetensors(std::span<const std::byte> file,
   return index;
 }
 
+}  // namespace
+
+std::size_t stored_dtype_size(StoredDType dtype) {
+  return kDTypes[static_cast<std::size_t>(dtype)].size;
+}
+
+const char* stored_dtype_name(StoredDType dtype) {
+  return kDTypes[static_cast<std::size_t>(dtype)].name;
+}
+
+std::size_t TensorInfo::byte_size() const {
+  return static_cast<std::size_t>(forge::numel(shape)) *
+         stored_dtype_size(dtype);
+}
+
+const TensorInfo* SafetensorsIndex::find(std::string_view name) const {
+  const auto it = std::lower_bound(by_name.begin(), by_name.end(), name,
+                                   [this](std::size_t i, std::string_view n) {
+                                     return tensors[i].name < n;
+                                   });
+  if (it == by_name.end() || tensors[*it].name != name) return nullptr;
+  return &tensors[*it];
+}
+
+SafetensorsIndex parse_safetensors(std::span<const std::byte> file,
+                                   const SafetensorsLimits& limits) {
+  if (file.size() < 8) fail("file is shorter than the 8-byte header length");
+  std::uint64_t raw_header_size = 0;
+  std::memcpy(&raw_header_size, file.data(), 8);  // little-endian host
+  const std::size_t header_size =
+      check_header_length(raw_header_size, file.size(), limits);
+
+  // A private copy: the parser must not see memory that can change.
+  const std::string header(reinterpret_cast<const char*>(file.data() + 8),
+                           header_size);
+  SafetensorsIndex index = parse_header(header, file.size(), limits);
+  for (TensorInfo& t : index.tensors) {
+    t.data = file.subspan(t.offset, t.byte_size());
+  }
+  return index;
+}
+
 SafetensorsFile SafetensorsFile::open(const std::filesystem::path& path,
                                       const SafetensorsLimits& limits) {
-  const detail::RegularFile file(path);
+  detail::RegularFile file(path);
+  const std::string label =
+      "'" + printable(path.string(), detail::kPathBytes) + "'";
   if (file.size() < 8) {
-    fail("'" + printable(path.string(), detail::kPathBytes) +
-         "' is shorter than the 8-byte header length");
+    fail(label + " is shorter than the 8-byte header length");
   }
+  std::byte len_bytes[8];
+  pread_exact(file.fd(), 0, len_bytes, label);
+  std::uint64_t raw_header_size = 0;
+  std::memcpy(&raw_header_size, len_bytes, 8);  // little-endian host
+  const std::size_t header_size =
+      check_header_length(raw_header_size, file.size(), limits);
+
+  std::string header(header_size, '\0');
+  pread_exact(file.fd(), 8,
+              {reinterpret_cast<std::byte*>(header.data()), header.size()},
+              label);
   SafetensorsFile result;
-  void* map =
-      ::mmap(nullptr, file.size(), PROT_READ, MAP_PRIVATE, file.fd(), 0);
-  if (map == MAP_FAILED) {
-    const int error = errno;
-    fail("cannot map '" + printable(path.string(), detail::kPathBytes) +
-         "': " + std::generic_category().message(error));
-  }
-  result.map_ = map;  // from here on the destructor unmaps
-  result.map_size_ = file.size();
-  result.index_ = parse_safetensors(
-      {static_cast<const std::byte*>(map), file.size()}, limits);
+  result.index_ = parse_header(header, file.size(), limits);
+  result.fd_ = file.release();  // ownership moves only after parsing succeeds
   return result;
 }
 
+void SafetensorsFile::read(const TensorInfo& tensor, std::size_t first,
+                           std::span<std::byte> out) const {
+  const std::size_t size = tensor.byte_size();
+  if (first > size || out.size() > size - first) {
+    throw std::invalid_argument("safetensors: read range outside tensor '" +
+                                printable(tensor.name) + "'");
+  }
+  if (out.empty()) return;
+  pread_exact(fd_, tensor.offset + first, out,
+              "tensor '" + printable(tensor.name) + "'");
+}
+
 SafetensorsFile::SafetensorsFile(SafetensorsFile&& other) noexcept
-    : map_(std::exchange(other.map_, nullptr)),
-      map_size_(std::exchange(other.map_size_, 0)),
+    : fd_(std::exchange(other.fd_, -1)),
       index_(std::exchange(other.index_, {})) {}
 
 SafetensorsFile& SafetensorsFile::operator=(SafetensorsFile&& other) noexcept {
   if (this != &other) {
-    unmap();
-    map_ = std::exchange(other.map_, nullptr);
-    map_size_ = std::exchange(other.map_size_, 0);
+    close();
+    fd_ = std::exchange(other.fd_, -1);
     index_ = std::exchange(other.index_, {});
   }
   return *this;
 }
 
-SafetensorsFile::~SafetensorsFile() { unmap(); }
+SafetensorsFile::~SafetensorsFile() { close(); }
 
-void SafetensorsFile::unmap() noexcept {
-  if (map_ != nullptr) ::munmap(map_, map_size_);
-  map_ = nullptr;
+void SafetensorsFile::close() noexcept {
+  if (fd_ >= 0) ::close(fd_);
+  fd_ = -1;
 }
 
 }  // namespace forge::formats

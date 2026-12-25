@@ -121,11 +121,13 @@ TEST(RealModel, MatchesTheReferenceLoader) {
     const TensorInfo* t = file.find(e.name);
     ASSERT_NE(t, nullptr) << e.name;
     ASSERT_EQ(t->shape, e.shape) << e.name;
+    std::vector<std::byte> raw(t->byte_size());
+    file.read(*t, 0, raw);
     std::vector<float> out(static_cast<std::size_t>(forge::numel(e.shape)));
-    convert_to_f32(t->dtype, t->data, out);
+    convert_to_f32(t->dtype, raw, out);
     EXPECT_EQ(fnv1a64(out), e.linear) << e.name;
     if (e.shape.size() == 2) {
-      transpose_to_f32(t->dtype, t->data, e.shape[0], e.shape[1], 0, e.shape[0],
+      transpose_to_f32(t->dtype, raw, e.shape[0], e.shape[1], 0, e.shape[0],
                        out);
       EXPECT_EQ(fnv1a64(out), e.transposed) << e.name;
     }

@@ -1,8 +1,9 @@
+#include <fcntl.h>
 #include <gtest/gtest.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -10,7 +11,10 @@
 #include <filesystem>
 #include <forge/formats/safetensors.hpp>
 #include <fstream>
+#include <limits>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -80,16 +84,24 @@ TEST(Safetensors, ReadsAValidFile) {
   EXPECT_EQ(a->shape, std::vector<Dim>({3}));
   EXPECT_EQ(a->data.data(), data);
   EXPECT_EQ(a->data.size(), 6u);
+  EXPECT_EQ(a->offset, 8 + kGood.size());
+  EXPECT_EQ(a->byte_size(), 6u);
   const auto* b = index.find("b");
   ASSERT_NE(b, nullptr);
   EXPECT_EQ(b->dtype, StoredDType::F32);
   EXPECT_EQ(b->shape, std::vector<Dim>({2, 1}));
   EXPECT_EQ(b->data.data(), data + 7);
   EXPECT_EQ(b->data.size(), 8u);
+  EXPECT_EQ(b->offset, 8 + kGood.size() + 7);
+  EXPECT_EQ(b->byte_size(), 8u);
   EXPECT_TRUE(index.find("scalar")->shape.empty());
   EXPECT_EQ(index.find("scalar")->data.size(), 1u);
+  EXPECT_EQ(index.find("scalar")->offset, 8 + kGood.size() + 6);
+  EXPECT_EQ(index.find("scalar")->byte_size(), 1u);
   EXPECT_EQ(index.find("empty")->shape, std::vector<Dim>({0, 4}));
   EXPECT_EQ(index.find("empty")->data.size(), 0u);
+  EXPECT_EQ(index.find("empty")->offset, 8 + kGood.size() + 15);
+  EXPECT_EQ(index.find("empty")->byte_size(), 0u);
   EXPECT_EQ(index.find("c"), nullptr);
   EXPECT_EQ(index.find("__metadata__"), nullptr);
 }
@@ -264,54 +276,149 @@ class TempDir {
   const fs::path path;
 };
 
-TEST(SafetensorsFile, MapsAndMoves) {
+TEST(SafetensorsFile, ReadsAndMoves) {
   const TempDir dir;
   const fs::path path = dir.write("good", make_file(kGood, 15));
   SafetensorsFile file = SafetensorsFile::open(path);
   ASSERT_EQ(file.tensors().size(), 4u);
-  const std::byte* a = file.find("a")->data.data();
-  EXPECT_EQ(a[5], std::byte{5});
+  const auto* a = file.find("a");
+  ASSERT_NE(a, nullptr);
+  EXPECT_TRUE(a->data.empty());
+  Bytes buf(a->byte_size());
+  file.read(*a, 0, buf);
+  EXPECT_EQ(buf[5], std::byte{5});
 
   SafetensorsFile moved = std::move(file);
-  EXPECT_EQ(moved.find("a")->data.data(), a);
+  EXPECT_EQ(moved.find("a"), a);
   EXPECT_EQ(moved.metadata().size(), 1u);
   EXPECT_TRUE(file.tensors().empty());  // NOLINT: moved-from is empty
+  Bytes after_move(1);
+  EXPECT_THROW(file.read(*a, 0, after_move), ParseError);  // NOLINT: bad fd
 
   SafetensorsFile other = SafetensorsFile::open(
       dir.write("other", make_file(one("U8", "[1]", "[0,1]"), 1)));
   other = std::move(moved);
-  EXPECT_EQ(other.find("a")->data.data(), a);
-  EXPECT_EQ(other.find("a")->data[5], std::byte{5});
+  EXPECT_EQ(other.find("a"), a);
+  other.read(*other.find("a"), 0, buf);
+  EXPECT_EQ(buf[5], std::byte{5});
+
+  // Self-move assignment keeps the file readable.
+  SafetensorsFile& self = other;
+  other = std::move(self);
+  other.read(*other.find("a"), 0, buf);
+  EXPECT_EQ(buf[5], std::byte{5});
   static_assert(!std::is_copy_constructible_v<SafetensorsFile>);
   static_assert(!std::is_copy_assignable_v<SafetensorsFile>);
 }
 
-// msync fails with ENOMEM exactly when the page is not mapped.
-bool is_mapped(const std::byte* p) {
-  const auto page = static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
-  auto* start = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(p) /
-                                        page * page);
-  if (::msync(start, 1, MS_ASYNC) == 0) return true;
-  EXPECT_EQ(errno, ENOMEM);
-  return false;
-}
-
-TEST(SafetensorsFile, AssignmentAndDestructionUnmap) {
+TEST(SafetensorsFile, DoesNotLeakDescriptors) {
   const TempDir dir;
   const fs::path path = dir.write("good", make_file(kGood, 15));
-  const std::byte* replaced = nullptr;
-  const std::byte* kept = nullptr;
-  {
+  const int base = ::dup(0);
+  ASSERT_GE(base, 0);
+  ASSERT_EQ(::close(base), 0);
+  for (int i = 0; i < 2000; ++i) {
     SafetensorsFile target = SafetensorsFile::open(path);
     SafetensorsFile source = SafetensorsFile::open(path);
-    replaced = target.find("a")->data.data();
-    kept = source.find("a")->data.data();
-    ASSERT_TRUE(is_mapped(replaced));
     target = std::move(source);
-    EXPECT_FALSE(is_mapped(replaced));  // checked before anything can reuse it
-    EXPECT_TRUE(is_mapped(kept));
+    Bytes b(1);
+    target.read(*target.find("a"), 0, b);
+    EXPECT_EQ(b[0], std::byte{0});
   }
-  EXPECT_FALSE(is_mapped(kept));
+  const int after = ::dup(0);
+  ASSERT_GE(after, 0);
+  ASSERT_EQ(::close(after), 0);
+  EXPECT_EQ(after, base);
+}
+
+TEST(SafetensorsFile, ReadRangesAndThreads) {
+  const TempDir dir;
+  const fs::path path = dir.write("good", make_file(kGood, 15));
+  const SafetensorsFile file = SafetensorsFile::open(path);
+  const auto* b = file.find("b");  // unaligned offset: data[7..15)
+  const auto* empty = file.find("empty");
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(empty, nullptr);
+  ASSERT_EQ(b->offset % 4, (8 + kGood.size() + 7) % 4);
+
+  // Whole tensor from an unaligned offset.
+  Bytes whole(8);
+  file.read(*b, 0, whole);
+  for (std::size_t i = 0; i < whole.size(); ++i) {
+    EXPECT_EQ(whole[i], static_cast<std::byte>(7 + i));
+  }
+  // Middle range.
+  Bytes mid(3);
+  file.read(*b, 2, mid);
+  EXPECT_EQ(mid, (Bytes{std::byte{9}, std::byte{10}, std::byte{11}}));
+  // Zero bytes at start, middle, end, and on an empty tensor.
+  file.read(*b, 0, {});
+  file.read(*b, 4, {});
+  file.read(*b, 8, {});
+  file.read(*empty, 0, {});
+  // Last byte.
+  Bytes last(1);
+  file.read(*b, 7, last);
+  EXPECT_EQ(last[0], std::byte{14});
+
+  // Out-of-range and overflowing ranges.
+  EXPECT_THROW(file.read(*b, 8, last), std::invalid_argument);
+  EXPECT_THROW(file.read(*b, 9, {}), std::invalid_argument);
+  const std::size_t max_size = std::numeric_limits<std::size_t>::max();
+  EXPECT_THROW(file.read(*b, max_size, last), std::invalid_argument);
+  EXPECT_THROW(file.read(*b, 1, {last.data(), max_size}),
+               std::invalid_argument);
+
+  // Concurrent reads from 8 threads.
+  std::atomic<bool> ok{true};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 8; ++t) {
+    threads.emplace_back([&, t] {
+      Bytes out(8);
+      for (int i = 0; i < 200; ++i) {
+        const std::size_t off = static_cast<std::size_t>((t + i) % 8);
+        const std::size_t len = 8 - off;
+        file.read(*b, off, {out.data(), len});
+        for (std::size_t j = 0; j < len; ++j) {
+          if (out[j] != static_cast<std::byte>(7 + off + j)) ok = false;
+        }
+      }
+    });
+  }
+  for (std::thread& t : threads) t.join();
+  EXPECT_TRUE(ok);
+}
+
+TEST(SafetensorsFile, TruncatedAndUnlinkedAfterOpen) {
+  const TempDir dir;
+  const fs::path truncated = dir.write("trunc", make_file(kGood, 15));
+  const SafetensorsFile file = SafetensorsFile::open(truncated);
+  // Keep 'a' (bytes 0..6) and 'scalar' (6..7); cut inside 'b' (7..15).
+  ASSERT_EQ(
+      ::truncate(truncated.c_str(), static_cast<off_t>(8 + kGood.size() + 10)),
+      0);
+  Bytes a(6);
+  file.read(*file.find("a"), 0, a);
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    EXPECT_EQ(a[i], static_cast<std::byte>(i));
+  }
+  Bytes b(8);
+  try {
+    file.read(*file.find("b"), 0, b);
+    FAIL() << "read past truncated end succeeded";
+  } catch (const ParseError& e) {
+    const std::string what = e.what();
+    EXPECT_NE(what.find("b"), std::string::npos) << what;
+    EXPECT_NE(what.find("shorter"), std::string::npos) << what;
+  }
+
+  const fs::path unlinked = dir.write("unlinked", make_file(kGood, 15));
+  const SafetensorsFile kept = SafetensorsFile::open(unlinked);
+  ASSERT_TRUE(fs::remove(unlinked));
+  kept.read(*kept.find("b"), 0, b);
+  for (std::size_t i = 0; i < b.size(); ++i) {
+    EXPECT_EQ(b[i], static_cast<std::byte>(7 + i));
+  }
 }
 
 TEST(SafetensorsFile, RejectsWhatIsNotAGoodFile) {
@@ -322,6 +429,21 @@ TEST(SafetensorsFile, RejectsWhatIsNotAGoodFile) {
   EXPECT_THROW(SafetensorsFile::open(dir.write("short", Bytes(7))), ParseError);
   EXPECT_THROW(SafetensorsFile::open(dir.write("bad", make_file("{}", 3))),
                ParseError);
+  const auto expect_open_error = [](const fs::path& p, const char* msg) {
+    try {
+      SafetensorsFile::open(p);
+      ADD_FAILURE() << p << ": accepted";
+    } catch (const ParseError& e) {
+      EXPECT_NE(std::string(e.what()).find(msg), std::string::npos) << e.what();
+    }
+  };
+  constexpr std::uint64_t kDefault = 4u << 20;
+  expect_open_error(dir.write("len_beyond", make_file(100, "{}", 0)),
+                    "beyond the file");
+  expect_open_error(dir.write("len_max", make_file(~0ULL, "{}", 0)),
+                    "exceeds the limit");
+  expect_open_error(dir.write("len_over", make_file(kDefault + 1, "{}", 0)),
+                    "exceeds the limit");
   EXPECT_THROW(SafetensorsFile::open("/dev/null"), ParseError);
   const fs::path fifo = dir.path / "fifo";
   ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
@@ -337,6 +459,8 @@ void check_index(const SafetensorsIndex& index, const Bytes& file) {
     std::size_t bytes = stored_dtype_size(t.dtype);
     for (const Dim d : t.shape) bytes *= static_cast<std::size_t>(d);
     ASSERT_EQ(t.data.size(), bytes);
+    ASSERT_EQ(t.byte_size(), bytes);
+    ASSERT_EQ(file.data() + t.offset, t.data.data());
     ASSERT_EQ(index.find(t.name), &t);
     total += bytes;
     unsigned sum = 0;  // touch every byte under the sanitizers

@@ -62,8 +62,7 @@ give the same bits. Tests use a scripted source.
   are capped together at half of the physical memory (there is no option).
   With `--no-cache` the cap holds the uncached workspace, which grows with the
   square of the length. A prompt that needs more is refused; an answer that
-  would is cut short, and the reason says so. Mapped weights, the F32 copy and
-  the tokenizer are not part of the cap.
+  would is cut short, and the reason says so. The weights and the tokenizer are not part of the cap.
 
 Nothing is ever dropped to make a conversation fit. A turn that does not fit is
 refused, the conversation is kept as it was, and the message offers `/reset`.

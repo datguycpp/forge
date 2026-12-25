@@ -205,6 +205,34 @@ TEST(Decoder, OneAllocationOfBytesRequired) {
             DecoderWorkspace::bytes_required(kTied, 9));
 }
 
+TEST(Decoder, AMovedFromWorkspaceThrows) {
+  const Model m = make_model(kTied, 43, true);
+  const auto ids = make_ids(kTied, kS, 44);
+  DecoderWorkspace ws(kTied, kS);
+  DecoderWorkspace taken = std::move(ws);
+  const auto rejects = [](const auto& call) {
+    try {
+      call();
+      ADD_FAILURE() << "expected a throw";
+    } catch (const std::invalid_argument& e) {
+      EXPECT_STREQ(e.what(), "decoder: workspace is moved-from");
+    }
+  };
+  // NOLINTBEGIN(bugprone-use-after-move): that use is what is tested.
+  rejects([&] { (void)ws.config(); });
+  rejects([&] { (void)ws.capacity(); });
+  rejects([&] { (void)ws.rope_cos(); });
+  rejects([&] { (void)ws.rope_sin(); });
+  Tensor logits = new_f32({1, kTied.vocab});
+  f32(logits)[0] = 77.5f;
+  rejects([&] { models::decoder_forward(kTied, m.weights, ids, ws, logits); });
+  EXPECT_EQ(f32(logits)[0], 77.5f);
+  // NOLINTEND(bugprone-use-after-move)
+  // Assigning to it makes it usable again.
+  ws = std::move(taken);
+  EXPECT_TRUE(same_bits(run(m, ids, ws, kS), run_fresh(m, ids)));
+}
+
 TEST(Decoder, BytesRequiredRejectsSizesThatDoNotFit) {
   DecoderConfig huge = kTied;
   huge.max_positions = std::numeric_limits<Dim>::max();

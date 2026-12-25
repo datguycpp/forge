@@ -95,7 +95,9 @@ using DecoderObserver =
 // allocation of bytes_required() bytes, with the RoPE tables for positions
 // 0 .. capacity-1 (computed in F64, cast to F32: ADR 0005). `allocator` is
 // borrowed (nullptr: the default CPU allocator) and must outlive the
-// workspace. Move-only; one forward at a time.
+// workspace. Move-only; one forward at a time. A moved-from workspace can only
+// be destroyed or assigned to: decoder_forward and the accessors below throw
+// std::invalid_argument on it.
 class DecoderWorkspace {
  public:
   DecoderWorkspace(const DecoderConfig& config, Dim capacity,
@@ -120,6 +122,7 @@ class DecoderWorkspace {
 
  private:
   struct Impl;
+  Impl& impl() const;  // throws when moved-from
   friend void decoder_forward(const DecoderConfig&, const DecoderWeights&,
                               std::span<const std::int32_t>, DecoderWorkspace&,
                               Tensor&, const DecoderObserver&);

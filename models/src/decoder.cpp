@@ -391,6 +391,11 @@ DecoderWorkspace& DecoderWorkspace::operator=(DecoderWorkspace&&) noexcept =
     default;
 DecoderWorkspace::~DecoderWorkspace() = default;
 
+DecoderWorkspace::Impl& DecoderWorkspace::impl() const {
+  if (impl_ == nullptr) fail("workspace is moved-from");
+  return *impl_;
+}
+
 std::size_t DecoderWorkspace::bytes_required(const DecoderConfig& config,
                                              Dim capacity) {
   validate_decoder_config(config);
@@ -399,10 +404,10 @@ std::size_t DecoderWorkspace::bytes_required(const DecoderConfig& config,
          sizeof(float);
 }
 
-const DecoderConfig& DecoderWorkspace::config() const { return impl_->config; }
-Dim DecoderWorkspace::capacity() const { return impl_->capacity; }
-const Tensor& DecoderWorkspace::rope_cos() const { return impl_->cos; }
-const Tensor& DecoderWorkspace::rope_sin() const { return impl_->sin; }
+const DecoderConfig& DecoderWorkspace::config() const { return impl().config; }
+Dim DecoderWorkspace::capacity() const { return impl().capacity; }
+const Tensor& DecoderWorkspace::rope_cos() const { return impl().cos; }
+const Tensor& DecoderWorkspace::rope_sin() const { return impl().sin; }
 
 // --- forward ----------------------------------------------------------------
 
@@ -411,8 +416,8 @@ void decoder_forward(const DecoderConfig& config, const DecoderWeights& weights,
                      DecoderWorkspace& workspace, Tensor& logits,
                      const DecoderObserver& observer) {
   // --- checks, all before the first write -----------------------------------
+  DecoderWorkspace::Impl& ws = workspace.impl();
   validate_decoder_weights(config, weights);
-  DecoderWorkspace::Impl& ws = *workspace.impl_;
   if (!same_config(config, ws.config)) {
     fail("config differs from the workspace's config");
   }

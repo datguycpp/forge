@@ -54,6 +54,10 @@ struct QuantKernel {
 // last. Never empty.
 std::span<const QuantKernel> quant_kernels() noexcept;
 
+// Bytes of scratch quant_matmul_run and quant_matmul_dispatch need for up to
+// `m` rows and `in` inputs; monotonic in both, a multiple of 64.
+std::size_t quant_scratch_bytes(Dim m, Dim in) noexcept;
+
 // c[m, out] = a[m, in] @ w. dtype is Q8 or Q4; `scratch` as in raw_ops.hpp.
 // Handles m, in or out of 0. threads > 1 splits the panels unless the product
 // is small (m * in * out < min_parallel).

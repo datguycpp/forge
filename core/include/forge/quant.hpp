@@ -25,7 +25,7 @@
 // scale 0.
 //
 // The value of a code q with scale s is q * s, which is exact in F32: at most 8
-// significant bits times 8.
+// significant bits times 8, and weights beyond 2^127 are refused.
 //
 // Scales, for the weights w of one output in one block and m the one of largest
 // magnitude (the first such, by input index):
@@ -73,8 +73,8 @@ std::size_t matrix_bytes(DType dtype, Dim in, Dim out);
 // a multiple of 64, out_end one too or equal to `out`; ranges that do not
 // overlap may run on different threads. Writes every byte of its panels, the
 // padding included, and allocates nothing. Throws std::invalid_argument on bad
-// arguments, before writing, and on a NaN or an infinity in `rows`, after which
-// its panels are unspecified.
+// arguments, before writing, and on a NaN, an infinity or a magnitude above
+// 2^127 in `rows`, after which its panels are unspecified.
 void quantize_outputs(DType dtype, std::span<const float> rows, Dim in, Dim out,
                       Dim out_begin, Dim out_end, std::byte* dst);
 

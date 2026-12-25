@@ -42,6 +42,11 @@ add_library(forge_core STATIC
   core/src/cpu/matmul_portable.cpp
   core/src/cpu/matmul_sme2.cpp
   core/src/cpu/matmul_x86.cpp
+  core/src/cpu/quant_dispatch.cpp
+  core/src/cpu/quant_neon.cpp
+  core/src/cpu/quant_portable.cpp
+  core/src/cpu/quant_sme2.cpp
+  core/src/cpu/quant_x86.cpp
   core/src/cpu/thread_pool.cpp
   core/src/cpu/vecmath.cpp
 )
@@ -58,6 +63,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     core/src/cpu/matmul_neon.cpp
     core/src/cpu/matmul_portable.cpp
     core/src/cpu/matmul_x86.cpp
+    core/src/cpu/quant_dispatch.cpp
+    core/src/cpu/quant_neon.cpp
+    core/src/cpu/quant_portable.cpp
+    core/src/cpu/quant_sme2.cpp
+    core/src/cpu/quant_x86.cpp
     core/src/cpu/vecmath.cpp
     PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
@@ -73,7 +83,8 @@ else()
     #if defined(__aarch64__)
     #include <arm_sme.h>
     __attribute__((target(\"sme2\"))) __arm_locally_streaming
-    void probe(const float* p, float* q) __arm_inout(\"za\") {
+    void probe(const float* p, float* q, const int8_t* x, const uint8_t* u,
+               const uint32_t* lut) __arm_inout(\"za\") __arm_out(\"zt0\") {
       const svcount_t pn = svwhilelt_c32(int64_t{0}, int64_t{16}, 4);
       svzero_za();
       svld1_hor_za32(0, 0, svptrue_b32(), p);
@@ -81,10 +92,23 @@ else()
                         svld1_f32(svptrue_b32(), p));
       svmla_single_za32_f32_vg1x4(0, svld1_f32_x4(pn, p), svdup_n_f32(1.0f));
       svst1_f32_x4(pn, q, svread_za32_f32_vg1x4(0));
+      svldr_zt(0, lut);
+      const svint8x2_t lu = svluti4_lane_zt_s8_x2(0, svld1_u8(svptrue_b8(), u), 0);
+      svdot_lane_za32_s8_vg1x4(0, svld1_s8_x4(svptrue_c8(), x),
+                               svld1rq_s8(svptrue_b8(), x), 0);
+      svmopa_za32_s8_m(0, svptrue_b8(), svptrue_b8(),
+                       svld1_s8(svptrue_b8(), x), svget2(lu, 0));
     }
     int main() {
       float a[256] = {};
-      if (a[0] != 0) reinterpret_cast<void (*)(const float*, float*)>(&probe)(a, a);
+      int8_t x[256] = {};
+      uint8_t u[64] = {};
+      uint32_t lut[16] = {};
+      if (a[0] != 0) {
+        reinterpret_cast<void (*)(const float*, float*, const int8_t*,
+                                  const uint8_t*, const uint32_t*)>(&probe)(
+            a, a, x, u, lut);
+      }
     }
     #else
     int main() {}
@@ -176,6 +200,8 @@ if(FORGE_BUILD_TESTS)
     tests/core/ops_softmax_rmsnorm_test.cpp
     tests/core/ops_special_values_test.cpp
     tests/core/ops_vecmath_test.cpp
+    tests/core/quant_kernels_test.cpp
+    tests/core/quant_test.cpp
     tests/core/shape_test.cpp
     tests/core/tensor_test.cpp
     tests/core/vector_test.cpp
@@ -188,7 +214,10 @@ if(FORGE_BUILD_TESTS)
   # This file writes out the documented rmsnorm arithmetic as its reference, so
   # it needs the kernels' rule: GCC fuses across statements by default.
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set_source_files_properties(tests/core/ops_vecmath_test.cpp
+    set_source_files_properties(
+      tests/core/ops_vecmath_test.cpp
+      tests/core/quant_kernels_test.cpp
+      tests/core/quant_test.cpp
       PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
   endif()
   gtest_discover_tests(forge_core_tests)

@@ -1,24 +1,25 @@
-// forge_ffi.h — FORGE's C ABI boundary (ADR 0007 §3, R-2 proof).
+// forge_ffi.h: FORGE's C ABI boundary (ADR 0007, amended by ADR 0017).
 //
-// Contract summary (the load-bearing rules, enforced here):
-//   * Exceptions never unwind into the caller: every function returns a
-//     forge_status; on non-OK, forge_last_error() returns a thread-local
-//     UTF-8 message. Each entry point is one guard that maps bad_alloc to
-//     FORGE_OOM and other failures to FORGE_INVALID_ARG or FORGE_RUNTIME.
-//   * No C++ types cross. Numeric data crosses as borrowed views
-//     (ptr, shape, strides, dtype_code) validated with the same
-//     overflow-safe required_elements check the vector reader uses.
-//   * The allocating side frees: every handle returned here is freed only
-//     by the paired *_free function here; the caller stores the handle and
-//     never dereferences it.
-//   * Per-step loans (ADR 0007 §7b): at most one outstanding data loan per
-//     session; taking a new loan invalidates the previous one; consuming a
-//     stale loan returns FORGE_STALE_LOAN while its session is alive.
+// A caller loads a model, creates sessions on it and drives each session:
+// prefill the prompt, then sample a token and decode it, until done. Token ids
+// and logits cross; text does not.
 //
-// This is the R-2 *proof* surface: it exercises the machinery (handles,
-// error translation, view validation, loan generations) against a stub
-// backend. Phase 5 replaces the backend internals; the contract above is
-// what this header pins.
+// Rules for every function:
+//   * Exceptions never unwind into the caller. Each function (except
+//     forge_last_error) returns a forge_status; when it is not FORGE_OK,
+//     forge_last_error() holds a message.
+//   * A null pointer where one is not explicitly allowed gives
+//     FORGE_INVALID_ARG. Unless stated otherwise, a call that does not return
+//     FORGE_OK has changed nothing and has written nothing to its out
+//     parameters.
+//   * The allocating side frees: a handle returned here is freed only by the
+//     paired *_free function. Passing a freed handle is a use-after-free; it is
+//     not detected.
+//
+// Threads: a model may be used from any number of threads at once. A session
+// takes one call at a time, from any thread; different sessions may run at
+// once. forge_cancel_set may be called from any thread at any time while its
+// handle lives. forge_last_error() is per thread.
 #ifndef FORGE_FFI_H
 #define FORGE_FFI_H
 
@@ -34,16 +35,18 @@ typedef enum forge_status {
   FORGE_STALE_LOAN = 2,
   FORGE_RUNTIME = 3,
   FORGE_OOM = 4,
+  FORGE_CANCELLED = 5,  // the cancel flag stopped prefill or decode
+  FORGE_CAPACITY = 6,   // the ids do not fit in the session
+  FORGE_BAD_MODEL = 7,  // the model files are missing, malformed or unsupported
 } forge_status;
 
 typedef struct forge_model_t forge_model_t;
 typedef struct forge_session_t forge_session_t;
+typedef struct forge_cancel_t forge_cancel_t;
 
-// A borrowed numeric view. dtype_code is F32 = 1 (additive per ADR 0007 §3;
-// Phase 7 quantized dtypes extend this table). Lifetime: a view is valid
-// only for the call it is passed to, unless taken as a loan (below).
+// A borrowed numeric view. dtype_code is F32 = 1 (additive, ADR 0007 §3).
 typedef struct forge_view_t {
-  float* data;           // borrowed; never freed by the caller of _take
+  const float* data;     // borrowed; never freed by the caller
   const int64_t* shape;  // borrowed, rank entries, each >= 0
   // borrowed, rank entries in elements (not bytes), each >= 0
   const int64_t* strides;
@@ -52,29 +55,54 @@ typedef struct forge_view_t {
   uint64_t byte_len;    // allocation length of data, in bytes (unsigned)
 } forge_view_t;
 
-// An outstanding per-step loan. Opaque; validity is checked by the C++
-// generation counter, not by the handle itself.
-typedef struct forge_loan_t forge_loan_t;
+// Permission to use a session's current logits once (ADR 0007 §7b). A plain
+// value: nothing is allocated for it and nothing has to be freed. Validity is
+// decided by the session's own counters, so an old, copied or made-up value is
+// refused with FORGE_STALE_LOAN and never dereferenced. {0, 0} is never valid.
+typedef struct forge_loan_t {
+  uint64_t session_id;  // unique in the process, never reused
+  uint64_t generation;
+} forge_loan_t;
 
-// --- error access ----------------------------------------------------------
-// Returns a thread-local UTF-8 message for the most recent non-OK status on
-// this thread. Valid until the next forge_* call on this thread.
+// The parameters of the sampler (ADR 0013 defines them).
+typedef struct forge_sampling_t {
+  float temperature;         // finite, >= 0; 0 means greedy
+  int32_t top_k;             // >= 0; 0 is off
+  float top_p;               // in (0, 1]; 1 is off
+  float repetition_penalty;  // finite, > 0; 1 is off
+  uint32_t greedy;           // 0 or 1; 1 ignores the first three
+  uint32_t reserved;         // must be 0
+  uint64_t seed;
+} forge_sampling_t;
+
+typedef struct forge_model_info_t {
+  int64_t vocab_size;
+  int64_t max_positions;  // longest sequence the model has positions for
+  uint64_t weight_bytes;  // memory the weights take
+  // Ids that end a generation: those of generation_config.json and of
+  // config.json together, ascending. Borrowed: valid until the model is freed.
+  // Non-null even when the count is 0.
+  const int32_t* stop_ids;
+  uint64_t stop_id_count;
+  // The defaults of generation_config.json: greedy when it says do_sample is
+  // false, neutral values for absent keys. The seed is 0.
+  forge_sampling_t sampling;
+} forge_model_info_t;
+
+typedef struct forge_session_options_t {
+  int64_t capacity;   // longest sequence, 1 .. max_positions
+  int64_t max_chunk;  // prefill chunk, >= 1; 0 chooses the default
+  forge_sampling_t sampling;
+} forge_session_options_t;
+
+// --- errors ------------------------------------------------------------------
+// The message of the last call on this thread that did not return FORGE_OK, as
+// NUL-terminated UTF-8; "" after a call that did. Never null. Valid until the
+// next forge_* call on this thread.
 const char* forge_last_error(void);
 
-// --- model handle (stub backend in R-2) ------------------------------------
-forge_status forge_model_open(forge_model_t** out);
-forge_status forge_model_free(forge_model_t* model);
-
-// --- session handle --------------------------------------------------------
-forge_status forge_session_create(forge_model_t* model, forge_session_t** out);
-forge_status forge_session_free(forge_session_t* session);
-
-// --- per-step loan (ADR 0007 §7b) -------------------------------------------
-// Takes the session's logits loan over a validated view. On success, any
-// previously outstanding loan on this session is invalidated (the generation
-// increments). A rejected take changes nothing: it returns FORGE_INVALID_ARG
-// for a bad view, or FORGE_OOM if an allocation fails, and the previous loan
-// stays consumable. Rules checked, all before any state change:
+// --- views -------------------------------------------------------------------
+// Checks a view before its data is touched:
 //   * dtype_code == 1 (F32); 1 <= rank <= 8;
 //   * data, shape and strides are non-null, even when the shape holds a
 //     zero-size dimension;
@@ -89,19 +117,87 @@ forge_status forge_session_free(forge_session_t* session);
 //     without overflow. A zero-size view that passes the element-count check
 //     therefore fits any byte_len.
 // byte_len is unsigned and is never reinterpreted as signed.
-forge_status forge_loan_take(forge_session_t* session, const forge_view_t* view,
-                             forge_loan_t** out);
-// Consumes a loan. The first consume returns FORGE_OK and marks the loan
-// consumed. Any later consume returns FORGE_STALE_LOAN. For an already
-// consumed loan, last_error names that loan's generation. For a loan
-// invalidated by a newer loan or step, it names the loan's generation and the
-// session's current one. consume never frees the loan record: records live
-// until the session is freed, so a stale handle is safe to pass while its
-// session is alive. Using a handle after its session is freed is a
-// use-after-free; the caller must not do it.
-forge_status forge_loan_consume(forge_loan_t* loan);
-// Advances the step: invalidates the session's outstanding loan (if any).
-forge_status forge_session_step(forge_session_t* session);
+forge_status forge_view_check(const forge_view_t* view);
+
+// --- model -------------------------------------------------------------------
+// Loads the model directory `dir` (NUL-terminated path). FORGE_BAD_MODEL when
+// its files are at fault.
+forge_status forge_model_load(const char* dir, forge_model_t** out);
+forge_status forge_model_info(const forge_model_t* model,
+                              forge_model_info_t* out);
+// Releases the handle. Sessions keep the weights they use: the memory is
+// returned when the handle and every session on the model are freed.
+forge_status forge_model_free(forge_model_t* model);
+
+// --- session -----------------------------------------------------------------
+// The bytes a session with these options takes for its KV cache and its scratch
+// memory. Nothing is allocated for them.
+forge_status forge_session_bytes(const forge_model_t* model,
+                                 const forge_session_options_t* options,
+                                 uint64_t* out);
+// Allocates everything the session will ever need. Afterwards prefill, decode,
+// logits, sample, consume, truncate and length allocate nothing unless they
+// fail.
+forge_status forge_session_create(const forge_model_t* model,
+                                  const forge_session_options_t* options,
+                                  forge_session_t** out);
+forge_status forge_session_free(forge_session_t* session);
+// The number of ids the session holds.
+forge_status forge_session_length(const forge_session_t* session, int64_t* out);
+// Keeps the first `length` ids (0 .. the current length) and forgets the rest.
+// The logits are gone afterwards, also when `length` is the current length. The
+// sampler is not touched.
+forge_status forge_session_truncate(forge_session_t* session, int64_t length);
+// Replaces the sampling parameters and restarts the random numbers from
+// `sampling->seed`. The ids, the logits and an outstanding loan are kept.
+forge_status forge_session_set_sampling(forge_session_t* session,
+                                        const forge_sampling_t* sampling);
+
+// Appends `count` >= 1 ids and computes the logits of the last one.
+// `cancel` may be null.
+//
+// FORGE_INVALID_ARG (no ids, an id outside the vocabulary) and FORGE_CAPACITY
+// (length + count > capacity) change nothing: the previous logits and loan stay
+// valid. FORGE_CANCELLED may leave a prefix of `ids` appended, in whole chunks;
+// forge_session_length tells how many, and continuing with the rest gives the
+// same result as an uninterrupted call. After FORGE_CANCELLED and after any
+// other failure the session has no logits and earlier loans are stale.
+forge_status forge_session_prefill(forge_session_t* session, const int32_t* ids,
+                                   uint64_t count,
+                                   const forge_cancel_t* cancel);
+// forge_session_prefill with the one id: a generation's step.
+forge_status forge_session_decode(forge_session_t* session, int32_t id,
+                                  const forge_cancel_t* cancel);
+
+// --- logits, by loan (ADR 0007 §7b) ------------------------------------------
+// Lends the logits of the last prefill or decode: a view of shape {vocab_size}
+// and stride {1}, and the loan that lets forge_session_sample use them. At most
+// one loan per session is outstanding: a new one makes the previous one stale.
+// The view may be read until the next prefill, decode, truncate or free of the
+// session, whether or not the loan was consumed. FORGE_INVALID_ARG when the
+// session has no logits.
+forge_status forge_session_logits(forge_session_t* session, forge_loan_t* loan,
+                                  forge_view_t* view);
+// Gives a loan back unused. FORGE_STALE_LOAN when the loan was consumed
+// already, was replaced by a newer one, was ended by prefill, decode or
+// truncate, or is not from this session; the message names the generations.
+forge_status forge_loan_consume(forge_session_t* session, forge_loan_t loan);
+// Consumes the loan and draws the next token from its logits. The repetition
+// penalty sees every id the session holds. The token is not appended: pass it
+// to forge_session_decode. FORGE_STALE_LOAN as above. A failed call does not
+// consume the loan and does not advance the random numbers.
+forge_status forge_session_sample(forge_session_t* session, forge_loan_t loan,
+                                  int32_t* out_id);
+
+// --- cancellation ------------------------------------------------------------
+// A flag that prefill and decode look at while they run (before every layer). A
+// handle of its own, so that a thread that cancels never touches a session. It
+// starts clear and stays as set: a cancellation that arrives just before a call
+// stops that call. It must outlive the calls it is passed to and may serve
+// several sessions.
+forge_status forge_cancel_create(forge_cancel_t** out);
+forge_status forge_cancel_set(forge_cancel_t* cancel, uint32_t cancelled);
+forge_status forge_cancel_free(forge_cancel_t* cancel);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -109,6 +109,8 @@ add_library(forge::core ALIAS forge_core)
 add_library(forge_models STATIC
   models/src/attention.cpp
   models/src/block.cpp
+  # F-16: assembled decoder (ADR 0010).
+  models/src/decoder.cpp
 )
 target_include_directories(forge_models PUBLIC models/include)
 target_link_libraries(forge_models PUBLIC forge::core)

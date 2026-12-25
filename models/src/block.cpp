@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "norm_gain.hpp"
 #include "slice_view.hpp"
 
 namespace forge::models {
@@ -81,17 +82,6 @@ void add_bias_rows(float* m, Dim rows, Dim width, const float* bias) {
     float* row = m + i * width;
     for (Dim j = 0; j < width; ++j) {
       row[j] = row[j] + bias[j];
-    }
-  }
-}
-
-// Norm gain on a contiguous [rows, width] buffer, in place: one F32 multiply
-// per element (ADR 0010). A lone multiply, so nothing can be fused into it.
-void mul_gain_rows(float* m, Dim rows, Dim width, const float* gain) {
-  for (Dim i = 0; i < rows; ++i) {
-    float* row = m + i * width;
-    for (Dim j = 0; j < width; ++j) {
-      row[j] = row[j] * gain[j];
     }
   }
 }
@@ -306,8 +296,8 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
   // --- the layer -----------------------------------------------------------
   ops::rmsnorm(x_in, scratch.norm1, eps);
   if (weights.g1 != nullptr) {
-    mul_gain_rows(static_cast<float*>(scratch.norm1.data()), s, d_model,
-                  static_cast<const float*>(weights.g1->data()));
+    detail::mul_gain_rows(static_cast<float*>(scratch.norm1.data()), s, d_model,
+                          static_cast<const float*>(weights.g1->data()));
   }
 
   // proj is rewritten per projection; the matmul output is a contiguous
@@ -361,8 +351,8 @@ void block(const Tensor& x_in, const BlockWeights& weights, const Tensor& cos,
 
   ops::rmsnorm(scratch.x_resid, scratch.norm2, eps);
   if (weights.g2 != nullptr) {
-    mul_gain_rows(static_cast<float*>(scratch.norm2.data()), s, d_model,
-                  static_cast<const float*>(weights.g2->data()));
+    detail::mul_gain_rows(static_cast<float*>(scratch.norm2.data()), s, d_model,
+                          static_cast<const float*>(weights.g2->data()));
   }
   ops::matmul(scratch.norm2, weights.w_gate, scratch.mlp_gate);
   ops::matmul(scratch.norm2, weights.w_up, scratch.mlp_up);

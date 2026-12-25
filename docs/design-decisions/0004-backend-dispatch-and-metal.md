@@ -64,9 +64,16 @@ a fallback, why. Nothing falls back in the middle of a sequence.
 ## 4. Synchronization
 
 - One command buffer per chunk of positions; one token of a generation is one
-  command buffer. One serial compute encoder (`MTLDispatchTypeSerial`): a
-  dispatch sees everything the earlier ones wrote. A concurrent encoder with
-  barriers is an optimization for later, if a measurement asks for it.
+  command buffer, with one compute encoder.
+- The encoder is concurrent (`MTLDispatchTypeConcurrent`), and `Commands` puts
+  `memoryBarrierWithScope: MTLBarrierScopeBuffers` before every dispatch: "all
+  dispatches in the encoder have completed execution and their side effects are
+  visible to subsequent dispatches in that encoder" (API,
+  `MTLComputeCommandEncoder.h`). So a kernel sees everything the earlier ones
+  wrote, as in a serial encoder. `Commands::overlap()` leaves the barrier out for
+  one dispatch; the decoder uses it for the three projections, the two rotations
+  and gate/up, whose outputs are separate. That made a step 7 to 10 % faster than
+  a barrier everywhere. Forgetting a call costs speed, not correctness.
 - Resources keep Metal's default hazard tracking, so command buffers on the one
   queue are ordered as well (API, `MTLHazardTrackingMode`; buffers made from a
   device are tracked by default).
@@ -130,6 +137,26 @@ best of six; the CPU's memory bandwidth limit is 120 GB/s:
 So the shared layout costs little, if the one-row kernel divides the input
 dimension as well. The same tiles without SIMD-group matrices reach 720 to 950
 GFLOP/s.
+
+Attention exists twice. For one new position, a threadgroup per head divides the
+cached positions among up to 32 SIMD-groups. For a prompt that would read the
+whole cache again for every row: 3,151 ids took 9 s. `attention_rows` takes eight
+rows at once in 8 x 8 tiles, which brought it to about 2.1 s; positions that not
+all eight rows may see are done one by one, so no mask is needed and a row's bits
+never depend on later positions. It needs `d_head` divisible by 8; other shapes
+use the first kernel.
+
+Both read the cache once. The softmax keeps the largest score so far and scales
+down what it has summed when a larger one comes, so no `exp` of a score itself is
+taken and nothing overflows.
+
+Chunks of 256 positions were faster than 128 or 512 at every prompt length above
+226, and two SIMD-groups per block of eight rows faster than 1, 4 or 8 at 3,151.
+
+A GPU buffer is resident as a whole from its first use. The cache for Qwen2.5's
+full context is 768 MiB, so the command line reserves the next power of two of
+positions (4,096 at least) on the GPU, and the full context on the CPU, where
+untouched pages cost nothing.
 
 ## 8. CI
 

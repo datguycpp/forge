@@ -265,7 +265,7 @@ TEST(MetalAttentionTest, ShapeSweep) {
       {1, 1}, {4, 2}, {14, 2}, {3, 3}};
   const std::vector<Dim> d_heads = {2, 8, 64, 100, 256};
   const std::vector<Dim> pasts = {0, 1, 31, 32, 33, 500};
-  const std::vector<Dim> ms = {1, 2, 40};
+  const std::vector<Dim> ms = {1, 2, 7, 8, 9, 40};
 
   double worst_rel = 0.0;
   std::uint64_t seed = 0x515151ULL;
@@ -456,30 +456,82 @@ TEST(MetalAttentionTest, AscendingScores) {
 }
 
 // One score of 500 among zeros, at each position in turn: whichever SIMD-group
-// holds it, its value is the result, and exp(500) must not be computed.
+// holds it, its value is the result, and exp(500) must not be computed. Rows
+// that do not see that position give the mean of what they see.
 TEST(MetalAttentionTest, OneDominantScoreSelectsItsValue) {
   FORGE_METAL_CONTEXT(ctx);
   constexpr std::size_t kPositions = 70;
   constexpr std::size_t kWidth = 40;
-  ScopedBuffer q(ctx->allocator(), kWidth);
-  ScopedBuffer k(ctx->allocator(), kPositions * kWidth);
-  ScopedBuffer v(ctx->allocator(), kPositions * kWidth);
-  ScopedBuffer o(ctx->allocator(), kWidth);
-  std::fill_n(q.floats(), kWidth, 1.0f);
-  fill_normal(v.floats(), kPositions * kWidth, 0x5151ULL);
-  for (std::size_t p = 0; p < kPositions; ++p) {
-    std::fill_n(k.floats(), kPositions * kWidth, 0.0f);
-    k.floats()[p * kWidth + p % kWidth] = 500.0f;
+  for (const std::size_t rows : {std::size_t{1}, std::size_t{12}}) {
+    ScopedBuffer q(ctx->allocator(), rows * kWidth);
+    ScopedBuffer k(ctx->allocator(), kPositions * kWidth);
+    ScopedBuffer v(ctx->allocator(), kPositions * kWidth);
+    ScopedBuffer o(ctx->allocator(), rows * kWidth);
+    std::fill_n(q.floats(), rows * kWidth, 1.0f);
+    fill_normal(v.floats(), kPositions * kWidth, 0x5151ULL);
+    for (std::size_t p = 0; p < kPositions; ++p) {
+      std::fill_n(k.floats(), kPositions * kWidth, 0.0f);
+      k.floats()[p * kWidth + p % kWidth] = 500.0f;
+      GpuCounters counters;
+      Commands cmd(*ctx);
+      cmd.attention(*find(*ctx, q.ptr, q.bytes), *find(*ctx, k.ptr, k.bytes),
+                    *find(*ctx, v.ptr, v.bytes), *find(*ctx, o.ptr, o.bytes),
+                    static_cast<Dim>(rows), static_cast<Dim>(kPositions - rows),
+                    1, 1, kWidth);
+      cmd.run(counters);
+      for (std::size_t r = 0; r < rows; ++r) {
+        const std::size_t seen = kPositions - rows + r + 1;
+        for (std::size_t j = 0; j < kWidth; ++j) {
+          const float got = o.floats()[r * kWidth + j];
+          if (p < seen) {
+            ASSERT_EQ(got, v.floats()[p * kWidth + j])
+                << "row " << r << " position " << p << " component " << j;
+          } else {
+            double mean = 0;
+            for (std::size_t s = 0; s < seen; ++s) {
+              mean += static_cast<double>(v.floats()[s * kWidth + j]);
+            }
+            ASSERT_NEAR(got, mean / static_cast<double>(seen), 2e-6)
+                << "row " << r << " position " << p << " component " << j;
+          }
+        }
+      }
+    }
+  }
+}
+
+// Scores that rise with the position, so that the maximum is raised in nearly
+// every tile and what was summed is scaled down each time. Powers of two keep
+// the scores exact in F32: their rounding is not what is tested here.
+TEST(MetalAttentionTest, RisingScores) {
+  FORGE_METAL_CONTEXT(ctx);
+  constexpr Dim kRows = 19;
+  constexpr Dim kPast = 400;
+  constexpr Dim kWidth = 16;
+  for (const float slope : {0.0078125f, 0.25f, 4.0f}) {
+    ScopedBuffer q(ctx->allocator(), kRows * kWidth);
+    ScopedBuffer k(ctx->allocator(), (kPast + kRows) * kWidth);
+    ScopedBuffer v(ctx->allocator(), (kPast + kRows) * kWidth);
+    ScopedBuffer o(ctx->allocator(), kRows * kWidth);
+    std::fill_n(q.floats(), kRows * kWidth, 0.25f);
+    fill_normal(v.floats(), (kPast + kRows) * kWidth, 0x6161ULL);
+    for (Dim p = 0; p < kPast + kRows; ++p) {
+      std::fill_n(k.floats() + p * kWidth, kWidth,
+                  slope * static_cast<float>(p) / 4.0f);
+    }
+    std::vector<double> want(static_cast<std::size_t>(kRows * kWidth));
+    attention_ref_f64(q.floats(), k.floats(), v.floats(), want.data(), kRows,
+                      kPast, 1, 1, kWidth);
     GpuCounters counters;
     Commands cmd(*ctx);
     cmd.attention(*find(*ctx, q.ptr, q.bytes), *find(*ctx, k.ptr, k.bytes),
-                  *find(*ctx, v.ptr, v.bytes), *find(*ctx, o.ptr, o.bytes), 1,
-                  kPositions - 1, 1, 1, kWidth);
+                  *find(*ctx, v.ptr, v.bytes), *find(*ctx, o.ptr, o.bytes),
+                  kRows, kPast, 1, 1, kWidth);
     cmd.run(counters);
-    for (std::size_t j = 0; j < kWidth; ++j) {
-      ASSERT_EQ(o.floats()[j], v.floats()[p * kWidth + j])
-          << "position " << p << " component " << j;
-    }
+    const std::vector<double> got(o.floats(), o.floats() + kRows * kWidth);
+    const auto report =
+        forge::testing::evaluate_close("rising", got, want, kMetalAttentionRow);
+    ASSERT_TRUE(report.pass) << "slope " << slope << ": " << report.detail;
   }
 }
 

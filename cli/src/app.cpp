@@ -2,6 +2,9 @@
 
 #include <sys/resource.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
 
 #include <cerrno>
 #include <chrono>
@@ -105,6 +108,19 @@ std::size_t peak_memory_bytes() {
 #endif
 }
 
+// The most memory the process was charged for, GPU buffers included, which the
+// resident set leaves out. 0 where the system does not say.
+std::size_t peak_footprint_bytes() {
+#ifdef __APPLE__
+  rusage_info_v4 info{};
+  if (::proc_pid_rusage(::getpid(), RUSAGE_INFO_V4,
+                        reinterpret_cast<rusage_info_t*>(&info)) == 0) {
+    return static_cast<std::size_t>(info.ri_lifetime_max_phys_footprint);
+  }
+#endif
+  return 0;
+}
+
 std::string fixed(double value) {
   char buffer[32];
   std::snprintf(buffer, sizeof buffer, "%.3f", value);
@@ -206,6 +222,8 @@ struct Session {
               (same ? before->stats.gpu_dispatches : 0);
           const double gpu_secs = after->stats.gpu_seconds -
                                   (same ? before->stats.gpu_seconds : 0.0);
+          say(io, "stats: peak memory with GPU buffers " +
+                      std::to_string(peak_footprint_bytes() >> 20) + " MiB");
           say(io, "stats: weights shared with the GPU " +
                       std::to_string(after->stats.weight_bytes_shared >> 20) +
                       " MiB, copied " +

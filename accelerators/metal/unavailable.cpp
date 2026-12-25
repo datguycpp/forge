@@ -69,6 +69,8 @@ void Commands::swiglu(Ref, Ref, Ref, Dim) {
 
 void Commands::add(Ref, Ref, Dim) { throw Unavailable(kUnavailableReason); }
 
+void Commands::overlap() {}
+
 void Commands::run(GpuCounters&) { throw Unavailable(kUnavailableReason); }
 
 std::shared_ptr<Context> create_context_for_test(const TestHooks&) {

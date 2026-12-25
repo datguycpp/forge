@@ -21,6 +21,10 @@ bool is_set(const std::atomic<bool>* flag) {
 
 }  // namespace
 
+namespace {
+constexpr std::int64_t kLeastGpuCapacity = 4096;
+}  // namespace
+
 struct DecoderSource::Impl {
   const models::LoadedModel& model;
   // Declared before runner so the runner is destroyed before its engine.
@@ -57,9 +61,17 @@ std::size_t DecoderSource::bytes_required(std::int64_t positions) const {
 
 void DecoderSource::reserve(std::int64_t capacity, std::size_t memory_limit) {
   if (impl_->runner && impl_->runner->capacity() >= capacity) return;
-  if (bytes_required(max_positions()) <= memory_limit) {
-    capacity = max_positions();
+  // Take more than asked for, so that a conversation keeps its cache. The CPU's
+  // cache costs memory only as it fills: the whole context. The GPU holds all
+  // of a buffer from its first use (768 MiB for Qwen2.5-0.5B): the next power
+  // of two. Growing past it computes the conversation once more.
+  std::int64_t roomy = max_positions();
+  if (impl_->engine->backend() == accelerators::Backend::Metal) {
+    std::int64_t power = kLeastGpuCapacity;
+    while (power < capacity) power *= 2;
+    roomy = std::min(roomy, power);
   }
+  if (bytes_required(roomy) <= memory_limit) capacity = roomy;
   impl_->runner.reset();  // never two runners at once
   impl_->cached.clear();
   impl_->cached.reserve(static_cast<std::size_t>(capacity));

@@ -293,6 +293,7 @@ std::shared_ptr<Context> create_context_for_test(const TestHooks& hooks) {
     pipelines.norm = make_pipeline(device, library, @"norm_rows");
     pipelines.rope = make_pipeline(device, library, @"rope_inplace");
     pipelines.attention = make_pipeline(device, library, @"attention_causal");
+    pipelines.attention_rows = make_pipeline(device, library, @"attention_rows");
     pipelines.swiglu = make_pipeline(device, library, @"swiglu_elements");
     pipelines.add = make_pipeline(device, library, @"add_inplace");
 

@@ -464,4 +464,70 @@ TEST(Generate, DecoderSourceIdsFollowLengthAfterDeviceError) {
   EXPECT_EQ(engine->last->last_appended, (std::vector<std::int32_t>{10}));
 }
 
+// The GPU holds a whole cache from its first use, the CPU only what is filled.
+TEST(Generate, DecoderSourceReservesRoomByBackend) {
+  struct Runner final : models::SequenceRunner {
+    models::DecoderConfig cfg;
+    Dim cap;
+    Runner(const models::DecoderConfig& c, Dim capacity)
+        : cfg(c), cap(capacity) {}
+    const models::DecoderConfig& config() const override { return cfg; }
+    Dim capacity() const override { return cap; }
+    Dim max_chunk() const override { return 1; }
+    Dim length() const override { return 0; }
+    void truncate(Dim) override {}
+    std::span<const float> append(std::span<const std::int32_t>,
+                                  const std::atomic<bool>*) override {
+      return {};
+    }
+    models::RunnerStats stats() const override { return {}; }
+  };
+  struct Engine final : accelerators::Engine {
+    accelerators::Backend kind;
+    std::vector<Dim> made;
+    explicit Engine(accelerators::Backend k) : kind(k) {}
+    accelerators::Backend backend() const override { return kind; }
+    std::string device_name() const override { return ""; }
+    Allocator* weight_allocator() override { return nullptr; }
+    std::unique_ptr<models::SequenceRunner> make_runner(
+        const models::DecoderConfig& config, const models::DecoderWeights&,
+        const models::RunnerOptions& options) override {
+      made.push_back(options.capacity);
+      return std::make_unique<Runner>(config, options.capacity);
+    }
+    std::size_t runner_bytes(
+        const models::DecoderConfig&,
+        const models::RunnerOptions& options) const override {
+      return static_cast<std::size_t>(options.capacity);
+    }
+  };
+
+  forge::cli_test::TempDir dir;
+  forge::cli_test::compose_tiny_model(dir.path);
+  models::LoadedModel model = models::load_model(dir.path);
+  model.config.max_positions = 20000;
+  constexpr auto kNoLimit = static_cast<std::size_t>(-1);
+  {
+    auto engine = std::make_shared<Engine>(accelerators::Backend::Metal);
+    cli::DecoderSource source(model, engine);
+    source.reserve(16, kNoLimit);
+    source.reserve(4096, kNoLimit);  // fits
+    source.reserve(4097, kNoLimit);
+    source.reserve(17000, kNoLimit);
+    EXPECT_EQ(engine->made, (std::vector<Dim>{4096, 8192, 20000}));
+  }
+  {
+    auto engine = std::make_shared<Engine>(accelerators::Backend::Metal);
+    cli::DecoderSource source(model, engine);
+    source.reserve(16, 4095);  // no memory for more than asked
+    EXPECT_EQ(engine->made, (std::vector<Dim>{16}));
+  }
+  {
+    auto engine = std::make_shared<Engine>(accelerators::Backend::Cpu);
+    cli::DecoderSource source(model, engine);
+    source.reserve(16, kNoLimit);
+    EXPECT_EQ(engine->made, (std::vector<Dim>{20000}));
+  }
+}
+
 }  // namespace

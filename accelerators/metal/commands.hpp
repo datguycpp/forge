@@ -31,11 +31,12 @@ struct Ref {
 std::optional<Ref> find(const Context& context, const void* p,
                         std::size_t bytes);
 
-// One command buffer with one serial compute encoder: every kernel sees what
-// the ones before it wrote. Matrices are row-major and packed. Sizes are
-// checked (std::invalid_argument for a size below 1 or one that does not fit in
-// 32 bits); the caller guarantees that the Refs are large enough and that an
-// output overlaps no input unless said otherwise.
+// One command buffer with one compute encoder. Every kernel sees what the ones
+// before it wrote, unless overlap() says that it need not. Matrices are
+// row-major and packed. Sizes are checked (std::invalid_argument for a size
+// below 1 or one that does not fit in 32 bits); the caller guarantees that the
+// Refs are large enough and that an output overlaps no input unless said
+// otherwise.
 //
 // CPU writes must be finished before run(); outputs may be read by the CPU
 // after run() returned. No kernel reads or writes outside the given sizes.
@@ -78,6 +79,11 @@ class Commands {
 
   // a[i] += b[i]
   void add(Ref a, Ref b, Dim n);
+
+  // The next kernel may run at the same time as the one before it (and as those
+  // that one overlaps): it neither reads nor writes what they write, nor writes
+  // what they read.
+  void overlap();
 
   // Commits, waits until the GPU is done, and adds to `counters`. Throws
   // DeviceError when the command buffer did not complete; `counters` is then

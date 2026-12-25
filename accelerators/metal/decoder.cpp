@@ -279,10 +279,13 @@ struct Decoder::Impl {
 
       cmd.norm(x.ref, w.g1, norm.ref, m, d, config.rms_eps);
       cmd.matmul(norm.ref, w.wq, q.ref, m, d, d, w.bq);
+      cmd.overlap();
       cmd.matmul(norm.ref, w.wk, k_dst, m, d, kv_dim, w.bk);
+      cmd.overlap();
       cmd.matmul(norm.ref, w.wv, v_dst, m, d, kv_dim, w.bv);
       cmd.rope(q.ref, rope_cos.ref, rope_sin.ref, m, config.heads, half, past,
                q_scale);
+      cmd.overlap();
       cmd.rope(k_dst, rope_cos.ref, rope_sin.ref, m, config.kv_heads, half,
                past, 1.0f);
       cmd.attention(q.ref, keys[l].ref, values[l].ref, attn.ref, m, past,
@@ -292,6 +295,7 @@ struct Decoder::Impl {
 
       cmd.norm(x.ref, w.g2, norm.ref, m, d, config.rms_eps);
       cmd.matmul(norm.ref, w.w_gate, gate.ref, m, d, config.ffn);
+      cmd.overlap();
       cmd.matmul(norm.ref, w.w_up, up.ref, m, d, config.ffn);
       cmd.swiglu(gate.ref, up.ref, act.ref, m * config.ffn);
       cmd.matmul(act.ref, w.w_down, proj.ref, m, config.ffn, d);

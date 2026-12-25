@@ -24,6 +24,9 @@ std::uint32_t check_nonneg_dim(Dim d, const char* op, const char* name) {
   return static_cast<std::uint32_t>(d);
 }
 
+// SIMD-groups that share the positions of eight rows of attention.
+constexpr std::size_t kRowsSimdGroups = 2;  // measured, ADR 0004 §7
+
 }  // namespace
 
 struct Commands::Impl {
@@ -32,8 +35,19 @@ struct Commands::Impl {
   id<MTLComputeCommandEncoder> encoder = nil;
   std::uint64_t dispatches = 0;
   bool ran = false;
+  bool overlap_next = false;
 
   explicit Impl(Context& ctx) : context(ctx) {}
+
+  // Before every dispatch. The encoder is concurrent, so the order comes from
+  // these barriers alone.
+  void begin_dispatch() {
+    if (dispatches != 0 && !overlap_next) {
+      [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+    }
+    overlap_next = false;
+    dispatches += 1;
+  }
 };
 
 Commands::Commands(Context& context) : impl_(std::make_unique<Impl>(context)) {
@@ -46,7 +60,7 @@ Commands::Commands(Context& context) : impl_(std::make_unique<Impl>(context)) {
       throw std::bad_alloc();
     }
     id<MTLComputeCommandEncoder> enc =
-        [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
+        [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
     if (enc == nil) {
       throw std::bad_alloc();
     }
@@ -96,16 +110,17 @@ void Commands::matmul(Ref a, Ref w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
 
     if (mu == 1u) {
       const NSUInteger groups_x = (static_cast<NSUInteger>(nu) + 127u) / 128u;
+      impl_->begin_dispatch();
       [enc dispatchThreadgroups:MTLSizeMake(groups_x, 1, 1)
           threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     } else {
       const NSUInteger groups_x = (static_cast<NSUInteger>(nu) + 31u) / 32u;
       const NSUInteger groups_y = (static_cast<NSUInteger>(mu) + 15u) / 16u;
+      impl_->begin_dispatch();
       [enc dispatchThreadgroups:MTLSizeMake(groups_x, groups_y, 1)
           threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     }
   }
-  impl_->dispatches += 1;
 }
 
 void Commands::gather(Ref table, Ref ids, Ref out, Dim m, Dim d, Dim vocab) {
@@ -129,10 +144,10 @@ void Commands::gather(Ref table, Ref ids, Ref out, Dim m, Dim d, Dim vocab) {
     [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:2];
     [enc setBytes:&params length:sizeof(params) atIndex:3];
     const NSUInteger groups_x = (static_cast<NSUInteger>(du) + 255u) / 256u;
+    impl_->begin_dispatch();
     [enc dispatchThreadgroups:MTLSizeMake(groups_x, mu, 1)
         threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
   }
-  impl_->dispatches += 1;
 }
 
 void Commands::norm(Ref x, Ref gain, Ref out, Dim m, Dim d, float eps) {
@@ -154,9 +169,9 @@ void Commands::norm(Ref x, Ref gain, Ref out, Dim m, Dim d, float eps) {
     [enc setBuffer:(__bridge id<MTLBuffer>)gain.buffer offset:gain.offset atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:2];
     [enc setBytes:&params length:sizeof(params) atIndex:3];
+    impl_->begin_dispatch();
     [enc dispatchThreadgroups:MTLSizeMake(mu, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
   }
-  impl_->dispatches += 1;
 }
 
 void Commands::rope(Ref x, Ref cos, Ref sin, Dim m, Dim heads, Dim half, Dim first, float scale) {
@@ -185,10 +200,10 @@ void Commands::rope(Ref x, Ref cos, Ref sin, Dim m, Dim heads, Dim half, Dim fir
     [enc setBuffer:(__bridge id<MTLBuffer>)sin.buffer offset:sin.offset atIndex:2];
     [enc setBytes:&params length:sizeof(params) atIndex:3];
     const NSUInteger groups_x = (static_cast<NSUInteger>(halfu) + 31u) / 32u;
+    impl_->begin_dispatch();
     [enc dispatchThreadgroups:MTLSizeMake(groups_x, headsu, mu)
         threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
   }
-  impl_->dispatches += 1;
 }
 
 void Commands::attention(Ref q, Ref keys, Ref values, Ref out, Dim m, Dim past, Dim heads,
@@ -221,6 +236,29 @@ void Commands::attention(Ref q, Ref keys, Ref values, Ref out, Dim m, Dim past, 
     const std::size_t positions = static_cast<std::size_t>(pastu) + static_cast<std::size_t>(mu);
     const std::size_t tg_limit =
         std::min<std::size_t>(ctx.info.threadgroup_bytes, 32768u) & ~std::size_t{15u};
+    const bool by_rows = mu > 1u && d_headu % 8u == 0u;
+    if (by_rows) {
+      // Memory as laid out in the kernel: q rows, a slot per SIMD-group and one
+      // more, scratch.
+      const std::size_t slot = 16u + 8u * std::size_t{d_headu};
+      const std::size_t fixed = 8u * std::size_t{d_headu} + slot;
+      const std::size_t groups = std::clamp<std::size_t>(
+          (tg_limit / sizeof(float) - fixed) / (slot + 136u), 1u, kRowsSimdGroups);
+      const AttentionParams rows_params{mu,        pastu,   headsu,
+                                        kv_headsu, d_headu, static_cast<std::uint32_t>(groups)};
+      const std::size_t bytes = (fixed + groups * (slot + 136u)) * sizeof(float);
+      [enc setComputePipelineState:ctx.pipelines.attention_rows];
+      [enc setBuffer:(__bridge id<MTLBuffer>)q.buffer offset:q.offset atIndex:0];
+      [enc setBuffer:(__bridge id<MTLBuffer>)keys.buffer offset:keys.offset atIndex:1];
+      [enc setBuffer:(__bridge id<MTLBuffer>)values.buffer offset:values.offset atIndex:2];
+      [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:3];
+      [enc setBytes:&rows_params length:sizeof(rows_params) atIndex:4];
+      [enc setThreadgroupMemoryLength:(bytes + 15u) / 16u * 16u atIndex:0];
+      impl_->begin_dispatch();
+      [enc dispatchThreadgroups:MTLSizeMake(headsu, (std::size_t{mu} + 7u) / 8u, 1)
+          threadsPerThreadgroup:MTLSizeMake(groups * 32u, 1, 1)];
+      return;
+    }
     const std::size_t per_sg_bytes = (static_cast<std::size_t>(d_headu) + 2u) * sizeof(float);
     const std::size_t max_s_mem = tg_limit / per_sg_bytes;
     const std::size_t max_s_threads =
@@ -239,10 +277,10 @@ void Commands::attention(Ref q, Ref keys, Ref values, Ref out, Dim m, Dim past, 
     [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:3];
     [enc setBytes:&params length:sizeof(params) atIndex:4];
     [enc setThreadgroupMemoryLength:tg_bytes atIndex:0];
+    impl_->begin_dispatch();
     [enc dispatchThreadgroups:MTLSizeMake(headsu, mu, 1)
         threadsPerThreadgroup:MTLSizeMake(num_sg * 32u, 1, 1)];
   }
-  impl_->dispatches += 1;
 }
 
 void Commands::swiglu(Ref gate, Ref up, Ref out, Dim n) {
@@ -263,10 +301,10 @@ void Commands::swiglu(Ref gate, Ref up, Ref out, Dim n) {
     [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:2];
     [enc setBytes:&nu length:sizeof(nu) atIndex:3];
     const NSUInteger groups_x = (static_cast<NSUInteger>(nu) + 255u) / 256u;
+    impl_->begin_dispatch();
     [enc dispatchThreadgroups:MTLSizeMake(groups_x, 1, 1)
         threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
   }
-  impl_->dispatches += 1;
 }
 
 void Commands::add(Ref a, Ref b, Dim n) {
@@ -286,11 +324,13 @@ void Commands::add(Ref a, Ref b, Dim n) {
     [enc setBuffer:(__bridge id<MTLBuffer>)b.buffer offset:b.offset atIndex:1];
     [enc setBytes:&nu length:sizeof(nu) atIndex:2];
     const NSUInteger groups_x = (static_cast<NSUInteger>(nu) + 255u) / 256u;
+    impl_->begin_dispatch();
     [enc dispatchThreadgroups:MTLSizeMake(groups_x, 1, 1)
         threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
   }
-  impl_->dispatches += 1;
 }
+
+void Commands::overlap() { impl_->overlap_next = true; }
 
 void Commands::run(GpuCounters& counters) {
   if (impl_->ran) {

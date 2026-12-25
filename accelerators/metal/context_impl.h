@@ -84,6 +84,7 @@ struct Pipelines {
   id<MTLComputePipelineState> norm;
   id<MTLComputePipelineState> rope;
   id<MTLComputePipelineState> attention;
+  id<MTLComputePipelineState> attention_rows;
   id<MTLComputePipelineState> swiglu;
   id<MTLComputePipelineState> add;
 };

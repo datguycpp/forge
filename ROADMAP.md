@@ -64,12 +64,19 @@ layer and logits match an F64 reference within their rows over 9 prompts of 1 to
 reference agrees with transformers 5.27.1 in float64. Measured on an Apple M4;
 CI repeats the check on two tiny models, not on the real one.
 
-## Phase 4: Text generation — PLANNED
+## Phase 4: Text generation — DONE (2026-12-25)
 
 Autoregressive decoding, greedy/temperature/top-k/top-p sampling, EOS
 handling, chat templates, local CLI.
 
-**Exit criteria:** Generate text from a pretrained model using only FORGE.
+- [x] Sampling (F-20, ADR 0013)
+- [x] Chat template, generation loop and the `forge` program (F-21, ADR 0015)
+
+**Exit criteria:** ~~Generate text from a pretrained model using only FORGE.~~
+Met: `forge` answers prompts and holds a chat with Qwen2.5-0.5B-Instruct. With
+greedy decoding its token ids equal those of transformers 5.27.1 for 26 prompts
+at two repetition penalties, up to 64 new tokens each (Apple M4). Every token
+still recomputes the whole sequence; the KV cache is Phase 5.
 
 ## Phase 5: Runtime optimization — PLANNED
 

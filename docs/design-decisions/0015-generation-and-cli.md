@@ -1,6 +1,6 @@
 # ADR 0015: Chat template, generation loop and command-line program (F-21)
 
-Status: implemented in `text/` (`chat.hpp`) and `cli/` (executable `forge`).
+Status: accepted (F-21). Implemented in `text/` (`chat.hpp`) and `cli/` (executable `forge`).
 The CLI stays in C++ (ADR 0007).
 
 ## Chat template

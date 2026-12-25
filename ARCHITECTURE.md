@@ -21,6 +21,8 @@ made and recorded in ADRs.
 
 ```
 ┌────────────────────────────────────────────────────┐
+│  cli/      the forge program: chat, one-shot       │
+├────────────────────────────────────────────────────┤
 │  server/   OpenAI-compatible HTTP API, streaming   │
 ├────────────────────────────────────────────────────┤
 │  runtime/  scheduling, batching, KV cache,         │
@@ -108,6 +110,15 @@ through backend interfaces, never called directly by model logic.
 - A `tokenizer.json` that asks for anything not implemented is refused.
 - `encode(text, false)` never yields a special token, whatever the file says. This
   is the boundary that keeps user text from forging chat turns.
+- `text::ChatTemplate` (ADR 0015) renders the one chat template FORGE knows and
+  refuses a model directory with any other.
+
+### Command-line program (`cli/`, ADR 0015)
+
+- Prompt, `ChatTemplate`, `Tokenizer::encode`, generation loop over a
+  `LogitsSource`, `Sampler`, `StreamDecoder`, standard output.
+- `DecoderSource` is the only `LogitsSource` in the program. It runs
+  `decoder_forward` over the whole sequence for every token. Phase 5 replaces it.
 
 ### C interface and Rust crate (`ffi/`, ADR 0007)
 
@@ -158,6 +169,8 @@ through backend interfaces, never called directly by model logic.
 - ADR 0013 — Sampling (accepted; implemented in `core/src/sampling.cpp`)
 - ADR 0014 — Model loading and validation (accepted; implemented in `models/` and
   `tools/`)
+- ADR 0015 — Chat template, generation loop and command-line program (accepted;
+  implemented in `text/` and `cli/`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
   (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`
   (language splits in other engines); benchmarks under `docs/benchmarks/`.

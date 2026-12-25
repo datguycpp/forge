@@ -116,7 +116,7 @@ Goal: generate text from the pretrained model with FORGE alone.
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
 | F-20 | Sampling in the C++ core (ADR 0007 §7, ADR 0013): greedy, temperature, top-k, top-p, repetition penalty, own seeded generator | forge | done | — |
-| F-21 | Chat template, generation loop with stop and context limits, command-line app | forge | open | F-18, F-19, F-20 |
+| F-21 | Chat template, generation loop with stop and context limits, command-line app (ADR 0015) | forge | done | F-18, F-19, F-20 |
 
 ## Completed
 

@@ -7,9 +7,10 @@ computation and transformer execution engine — no third-party inference engine
 
 ## Status
 
-Phases 1 to 3 are complete: the tensor library, the transformer, and loading a
-pretrained model. FORGE loads Qwen2.5-0.5B-Instruct and computes its logits.
-Generating text (Phase 4) is in progress.
+Phases 1 to 4 are complete: the tensor library, the transformer, loading a
+pretrained model, and generating text. FORGE runs Qwen2.5-0.5B-Instruct on the
+CPU. It has no KV cache yet (Phase 5), so long answers slow down, and no GPU
+backend (Phase 6).
 
 What works today:
 
@@ -27,6 +28,7 @@ What works today:
   BF16 to F32 conversion (ADR 0011).
 - **`text/`**: the Qwen2.5 tokenizer, read from the model's `tokenizer.json`, with
   the same ids as the reference (ADR 0012).
+- **`cli/`**: the `forge` program, for single prompts and chat (ADR 0015).
 - **`ffi/`**: a C interface and a Rust crate that uses it. This is a proof of
   the boundary against a stub backend, not a runtime.
 - **Validation**: every op and every stage of the decoder is compared with F64
@@ -45,7 +47,8 @@ current task board.
 | `models/` | Attention and transformer blocks, model architecture definitions (Llama/Qwen/Mistral families, later MoE) |
 | `ffi/` | C interface and the Rust crate that uses it |
 | `formats/` | Weight loading: Safetensors first, then GGUF |
-| `text/` | Tokenizer |
+| `text/` | Tokenizer and chat template |
+| `cli/` | The `forge` command-line program |
 | `runtime/` | Inference lifecycle, KV cache, scheduling, continuous batching, sessions |
 | `accelerators/` | CPU (first), Metal, CUDA backends |
 | `server/` | HTTP API, OpenAI-compatible endpoints, streaming |
@@ -87,6 +90,21 @@ cmake --build build --parallel --target forge_ffi
 FORGE_CORE_LIB_DIR=$PWD/build cargo test --locked \
   --manifest-path ffi/rust/forge-ffi/Cargo.toml
 ```
+
+## Run
+
+`forge` needs the published files of Qwen2.5-0.5B-Instruct in one directory:
+`config.json`, `generation_config.json`, `tokenizer.json`,
+`tokenizer_config.json` and `model.safetensors`.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target forge_cli
+build/forge --model /path/to/qwen2.5-0.5b-instruct --prompt "What is the capital of France?"
+build/forge --model /path/to/qwen2.5-0.5b-instruct    # chat: /reset, /exit
+```
+
+`build/forge --help` lists the options.
 
 ## Development environment
 

@@ -38,6 +38,9 @@ inference-capable release.
   `DecoderWeights` (F-19, ADR 0014), with tools that make an F64 reference and
   compare it, two tiny models for CI, and the rows `model_hidden` and
   `model_logits`.
+- The `forge` command-line program: one-shot prompts and interactive chat with
+  Qwen2.5-0.5B-Instruct, streamed, with sampling options and statistics (F-21,
+  ADR 0015). `tools/compare_generation.py` compares it with transformers.
 - Lab program `forge_layout_copies` with a report on what the block's layout
   copies cost (I-5), and a research note on backend dispatch (P-2).
 

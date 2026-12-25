@@ -14,6 +14,8 @@
 #include <forge/models/loader.hpp>
 #include <forge/ops.hpp>
 #include <forge/text/chat.hpp>
+#include <new>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <system_error>

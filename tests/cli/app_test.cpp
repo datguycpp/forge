@@ -6,6 +6,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <deque>
@@ -48,6 +49,9 @@ struct Child {
       dup2(o[1], 1);
       dup2(e[1], 2);
       for (const int fd : {i[0], i[1], o[0], o[1], e[0], e[1]}) close(fd);
+      // An ignored signal stays ignored across exec; the program must do its
+      // own ignoring.
+      signal(SIGPIPE, SIG_DFL);
       execv(argv[0], argv.data());
       _exit(127);
     }

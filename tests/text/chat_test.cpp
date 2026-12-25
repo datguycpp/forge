@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <forge/formats/json.hpp>
 #include <forge/text/chat.hpp>
 

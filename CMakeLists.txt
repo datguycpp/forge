@@ -245,6 +245,10 @@ if(FORGE_BUILD_BENCHMARKS)
   target_link_libraries(forge_op_margin PRIVATE forge::core)
   target_include_directories(forge_op_margin PRIVATE core/src)
 
+  # I-5: time share of the explicit layout copies in models::block().
+  add_executable(forge_layout_copies lab/layout_copies.cpp)
+  target_link_libraries(forge_layout_copies PRIVATE forge::models)
+
   add_executable(forge_bench lab/ops_bench.cpp)
   target_link_libraries(forge_bench PRIVATE forge::models benchmark::benchmark)
   target_include_directories(forge_bench PRIVATE core/src)

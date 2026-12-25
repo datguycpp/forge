@@ -4,6 +4,7 @@
 #include <forge/cli/generate.hpp>
 #include <forge/cli/options.hpp>
 #include <map>
+#include <sstream>
 
 #include "cli_test_util.hpp"
 
@@ -51,10 +52,11 @@ struct Scripted : cli::LogitsSource {
   std::vector<float> logits;
   std::vector<std::size_t> lengths;  // of every sequence run
   std::int64_t reserved = 0;
-  int cancel_at = -1;  // return nothing at this step
+  int cancel_at = -1;      // return nothing at this step
+  std::int32_t extra = 0;  // model ids beyond the tokenizer's
 
   std::int32_t vocab_size() const override {
-    return static_cast<std::int32_t>(tokenizer().vocab_size());
+    return static_cast<std::int32_t>(tokenizer().vocab_size()) + extra;
   }
   std::int64_t max_positions() const override { return positions; }
   std::size_t bytes_required(std::int64_t n) const override {
@@ -68,7 +70,7 @@ struct Scripted : cli::LogitsSource {
     EXPECT_LE(static_cast<std::int64_t>(ids.size()), reserved);
     const std::size_t step = ids.size() - prompt;
     if (static_cast<int>(step) == cancel_at) return {};
-    logits.assign(tokenizer().vocab_size(), 0.0f);
+    logits.assign(static_cast<std::size_t>(vocab_size()), 0.0f);
     for (const auto& [id, value] : steps.at(std::min(step, steps.size() - 1))) {
       logits[static_cast<std::size_t>(id)] = value;
     }
@@ -181,6 +183,43 @@ TEST(Generate, SpecialTokensAreNotPrinted) {
   cli::GenerateOptions options;
   options.max_new_tokens = 3;
   EXPECT_EQ(play(source, {byte_token('x')}, options).text(), "ab");
+}
+
+// A model may have more rows than the tokenizer has ids.
+TEST(Generate, AnIdWithoutATokenPrintsNothing) {
+  const std::int32_t a = byte_token('a');
+  const auto unknown = static_cast<std::int32_t>(tokenizer().vocab_size()) + 3;
+  Scripted source = Scripted::sequence({a, unknown, a});
+  source.extra = 8;
+  cli::GenerateOptions options;
+  options.max_new_tokens = 3;
+  const Outcome r = play(source, {a}, options);
+  EXPECT_EQ(r.g.ids, (std::vector<std::int32_t>{a, unknown, a}));
+  EXPECT_EQ(r.text(), "aa");
+  EXPECT_EQ(tokenizer().decode(r.g.ids), "aa");
+}
+
+// F-19's tiny models come with the continuation its F64 reference gives.
+TEST(Generate, ContinuesTheTinyModelsLikeTheirReference) {
+  for (const char* name : {"tied", "untied"}) {
+    const auto dir = std::filesystem::path(FORGE_TINY_MODEL_DIR) / name;
+    std::istringstream file(forge::cli_test::read_file(dir / "greedy.txt"));
+    std::vector<std::int32_t> prompt, want, *into = &prompt;
+    for (std::string word; file >> word;) {
+      if (word == "prompt") continue;
+      if (word == "continuation") {
+        into = &want;
+        continue;
+      }
+      into->push_back(std::stoi(word));
+    }
+    ASSERT_FALSE(want.empty()) << name;
+    const models::LoadedModel model = models::load_model(dir);
+    cli::DecoderSource source(model);
+    cli::GenerateOptions options;  // no EOS: the reference has none
+    options.max_new_tokens = static_cast<std::int64_t>(want.size());
+    EXPECT_EQ(play(source, prompt, options).g.ids, want) << name;
+  }
 }
 
 TEST(Generate, ContextLimit) {

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <forge/cli/generate.hpp>
 #include <forge/formats/json.hpp>
+#include <forge/formats/printable.hpp>
 #include <forge/models/loader.hpp>
 #include <forge/ops.hpp>
 #include <forge/text/chat.hpp>
@@ -20,6 +21,8 @@
 
 namespace forge::cli {
 namespace {
+
+using formats::printable;
 
 constexpr std::size_t kMaxInputBytes = 16u << 20;
 constexpr std::size_t kMaxPathShown = 1024;
@@ -50,6 +53,15 @@ std::string shown(const std::filesystem::path& path) {
   return "'" + printable(path.string(), kMaxPathShown) + "'";
 }
 
+// An exception's message on one safe line. The readers escape what they quote
+// from a file, so escaping such a message again would only double its
+// backslashes; anything else in it that is unsafe is escaped here.
+std::string message_of(const std::exception& e) {
+  std::string plain = e.what();
+  std::erase(plain, '\\');
+  return printable(plain, 4096) == plain ? e.what() : printable(e.what(), 4096);
+}
+
 // Runs a loading step and turns whatever it throws into one line that names
 // what was being read.
 template <class F>
@@ -59,7 +71,7 @@ auto loading(Io& io, const std::string& what, F&& step) {
   } catch (const std::bad_alloc&) {
     die(io, "out of memory while loading " + what);
   } catch (const std::exception& e) {
-    die(io, "cannot load " + what + ": " + printable(e.what(), 2048));
+    die(io, "cannot load " + what + ": " + message_of(e));
   }
 }
 
@@ -294,8 +306,7 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
       chat = text::ChatTemplate::load(tokenizer, dir);
     } catch (const std::exception& e) {
       die(io, "cannot chat with the model in " + shown(dir) + ": " +
-                  printable(e.what(), 2048) +
-                  " (--raw with --prompt still works)");
+                  message_of(e) + " (--raw with --prompt still works)");
     }
   }
 
@@ -330,7 +341,7 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
   try {
     sampler.emplace(source.vocab_size(), sampling_params(options, model), seed);
   } catch (const std::invalid_argument& e) {
-    die(io, "unusable sampling parameters: " + printable(e.what(), 256));
+    die(io, "unusable sampling parameters: " + message_of(e));
   }
   if (options.stats) {
     const std::chrono::duration<double> took =
@@ -372,7 +383,7 @@ int run(const Options& options, Io& io, const Settings& settings) {
   } catch (const std::bad_alloc&) {
     say(io, "forge: error: out of memory");
   } catch (const std::exception& e) {
-    say(io, "forge: error: " + printable(e.what(), 2048));
+    say(io, "forge: error: " + message_of(e));
   }
   return 1;
 }

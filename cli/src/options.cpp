@@ -3,11 +3,14 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <forge/formats/printable.hpp>
 #include <limits>
 #include <set>
 
 namespace forge::cli {
 namespace {
+
+using formats::printable;
 
 // Length of the well-formed UTF-8 character at `i`, or 0.
 std::size_t utf8_length(std::string_view s, std::size_t i) {
@@ -87,27 +90,6 @@ bool is_valid_utf8(std::string_view bytes) {
     i += n;
   }
   return true;
-}
-
-std::string printable(std::string_view text, std::size_t max_bytes) {
-  std::string out;
-  for (std::size_t i = 0; i < text.size();) {
-    const std::size_t n = utf8_length(text, i);
-    const std::size_t step = n == 0 ? 1 : n;
-    if (i + step > max_bytes) return out + "...";
-    const auto lead = static_cast<unsigned char>(text[i]);
-    if (n == 0 || lead < 0x20 || lead == 0x7F) {
-      out += hex("\\x", lead, 2);
-    } else if (lead == 0xC2 && static_cast<unsigned char>(text[i + 1]) < 0xA0) {
-      out += hex("\\u", static_cast<unsigned char>(text[i + 1]), 4);
-    } else if (lead == '\\') {
-      out += "\\\\";
-    } else {
-      out += text.substr(i, n);
-    }
-    i += step;
-  }
-  return out;
 }
 
 std::string terminal_safe(std::string_view text) {

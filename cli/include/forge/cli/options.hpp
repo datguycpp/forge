@@ -1,4 +1,4 @@
-// Command-line arguments of `forge`, and the two text filters it needs.
+// Command-line arguments of `forge`, and the text checks it needs.
 #pragma once
 
 #include <cstddef>
@@ -37,11 +37,6 @@ std::optional<std::string> parse_options(std::span<const char* const> args,
 std::string_view usage_text();
 
 bool is_valid_utf8(std::string_view bytes);
-
-// Untrusted text (from a file, or a path) made safe for a one-line message:
-// control characters and backslashes escaped, cut after max_bytes. The input
-// is valid UTF-8 or has its stray bytes escaped.
-std::string printable(std::string_view text, std::size_t max_bytes = 64);
 
 // Model output made safe for a terminal: C0 controls except newline and tab,
 // DEL and C1 controls become visible escapes. `text` is valid UTF-8.

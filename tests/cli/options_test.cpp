@@ -122,12 +122,6 @@ TEST(Options, MessagesEscapeWhatTheyQuote) {
   EXPECT_NE(error->find("\\x1b"), std::string::npos);
 }
 
-TEST(Text, Printable) {
-  EXPECT_EQ(printable("a\nb\\\x7f\xc2\x9b\xff é"),
-            "a\\x0ab\\\\\\x7f\\u009b\\xff é");
-  EXPECT_EQ(printable("ab€", 3), "ab...");
-}
-
 TEST(Text, TerminalSafe) {
   EXPECT_EQ(terminal_safe(std::string("a\n\tb\x1b]0;\x07\r\0\x7f", 12)),
             "a\n\tb\\x1b]0;\\x07\\x0d\\x00\\x7f");

@@ -41,31 +41,21 @@ fn main() {
         )
     });
     let dir = PathBuf::from(lib_dir);
-    assert!(
-        dir.join("libforge_core.a").exists(),
-        "FORGE_CORE_LIB_DIR ({}) does not contain libforge_core.a",
-        dir.display()
-    );
-    assert!(
-        dir.join("libforge_ffi.a").exists(),
-        "FORGE_CORE_LIB_DIR ({}) does not contain libforge_ffi.a (build the CMake forge_ffi target)",
-        dir.display()
-    );
     println!("cargo:rustc-link-search=native={}", dir.display());
-    // Dependency order matters for static archives: the FFI layer first,
-    // then the core it calls.
-    println!("cargo:rustc-link-lib=static=forge_ffi");
-    println!("cargo:rustc-link-lib=static=forge_core");
+    // Dependency order matters for static archives: each one before those it
+    // calls.
+    for lib in ["forge_ffi", "forge_models", "forge_formats", "forge_core"] {
+        let archive = dir.join(format!("lib{lib}.a"));
+        assert!(
+            archive.exists(),
+            "FORGE_CORE_LIB_DIR ({}) does not contain lib{lib}.a (build the CMake forge_ffi target)",
+            dir.display()
+        );
+        println!("cargo:rustc-link-lib=static={lib}");
+        // Re-link when the C++ archives change, not just when the env var does
+        // (local incremental correctness; CI builds fresh).
+        println!("cargo:rerun-if-changed={}", archive.display());
+    }
     println!("cargo:rustc-link-lib={cxx_lib}");
-    // Re-link when the C++ archives change, not just when the env var does
-    // (local incremental correctness; CI builds fresh).
-    println!(
-        "cargo:rerun-if-changed={}",
-        dir.join("libforge_ffi.a").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        dir.join("libforge_core.a").display()
-    );
     println!("cargo:rerun-if-env-changed=FORGE_CORE_LIB_DIR");
 }

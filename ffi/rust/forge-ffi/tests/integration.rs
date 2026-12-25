@@ -1,156 +1,107 @@
-//! R-2 integration tests (ADR 0007 §7b testable consequences).
+//! FFI integration tests (ADR 0007 §7b, ADR 0017), on the tiny model.
 //!
-//! 1. Handle lifecycle: model/session create + Drop frees, no crash.
-//! 2. Error-code translation: an invalid view crossing the boundary
-//!    surfaces as FORGE_INVALID_ARG with a last_error naming the problem.
-//! 3. The stale-loan test: take a loan, step, consume → must return
-//!    FORGE_STALE_LOAN with a message naming the generation — the FFI
-//!    analogue of the out-contract class (assert-errors, never UB).
-//! 4. View validation happens before any state change: an invalid loan
-//!    take must leave the previous loan consumable.
+//! View cases go to `forge_view_check`; loan cases use the session's loans,
+//! through `sys` where the safe wrappers make the misuse impossible to write.
 //!
-//! Run standalone: `FORGE_CORE_LIB_DIR=<dir with libforge_core.a> cargo test`
-//! (the C++ side must be built with FFI sources; see CMake forge_ffi target).
+//! Run standalone: `FORGE_CORE_LIB_DIR=<the CMake build directory> cargo test`.
 
-use forge_ffi::{last_error, Loan, Model, Session, Status, ViewT};
-use std::panic;
+use forge_ffi::{last_error, sys, Model, Sampling, Session, SessionOptions};
+use std::path::Path;
 use std::ptr;
 
-fn view(data: &mut [f32], shape: &[i64], strides: &[i64]) -> ViewT {
-    ViewT {
-        data: data.as_mut_ptr(),
-        shape: shape.as_ptr(),
-        strides: strides.as_ptr(),
-        dtype_code: 1,
-        rank: shape.len() as u32,
-        byte_len: (data.len() * 4) as u64,
+fn model() -> Model {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/data/tiny_model/untied");
+    Model::load(&dir).expect("the tiny model loads")
+}
+
+fn options() -> SessionOptions {
+    SessionOptions {
+        capacity: 16,
+        max_chunk: 0,
+        sampling: Sampling::default(),
     }
 }
 
-#[test]
-fn handle_lifecycle_create_drop_no_crash() {
-    let model = Model::open();
-    {
-        let _session = Session::create(&model);
-    } // session Drop frees; model outlives it
-      // model Drop at end of scope
+/// A raw session with logits, for the loan calls the wrappers do not expose.
+struct Raw {
+    session: *mut sys::forge_session_t,
 }
 
-#[test]
-fn invalid_view_returns_invalid_arg_naming_the_problem() {
-    panic::catch_unwind(|| {
-        let model = Model::open();
-        let session = Session::create(&model);
-        // byte_len too small for the shape: required 6 elements, 4 bytes given
-        let mut data = [0f32; 1];
-        let bad = ViewT {
-            data: data.as_mut_ptr(),
-            shape: [2, 3].as_ptr(),
-            strides: [3, 1].as_ptr(),
-            dtype_code: 1,
-            rank: 2,
-            byte_len: 4,
-        };
-        let result = panic::catch_unwind(|| {
-            let _ = session.loan_take(&bad);
-        });
-        assert!(result.is_err(), "invalid view must panic (InvalidArg)");
-        let msg = last_error();
-        assert!(
-            msg.contains("byte_len") || msg.contains("elements"),
-            "last_error must name the validation failure, got: {msg}"
+impl Raw {
+    fn new() -> Self {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tests/data/tiny_model/untied\0"
         );
-    })
-    .expect("test must not abort");
+        let mut model = ptr::null_mut();
+        let mut session = ptr::null_mut();
+        let options = sys::forge_session_options_t {
+            capacity: 16,
+            max_chunk: 0,
+            sampling: sys::forge_sampling_t {
+                temperature: 1.0,
+                top_k: 0,
+                top_p: 1.0,
+                repetition_penalty: 1.0,
+                greedy: 1,
+                reserved: 0,
+                seed: 0,
+            },
+        };
+        // SAFETY: the path is NUL-terminated, the out pointers are locals, and
+        // the model handle is freed once, after the session was made.
+        unsafe {
+            assert_eq!(
+                sys::forge_model_load(dir.as_ptr().cast(), &mut model),
+                sys::FORGE_OK,
+                "{}",
+                last_error()
+            );
+            assert_eq!(
+                sys::forge_session_create(model, &options, &mut session),
+                sys::FORGE_OK
+            );
+            assert_eq!(sys::forge_model_free(model), sys::FORGE_OK);
+        }
+        let raw = Raw { session };
+        raw.decode(1);
+        raw
+    }
+
+    fn decode(&self, id: i32) {
+        // SAFETY: the session is live until drop.
+        let status = unsafe { sys::forge_session_decode(self.session, id, ptr::null()) };
+        assert_eq!(status, sys::FORGE_OK, "{}", last_error());
+    }
+
+    fn loan(&self) -> sys::forge_loan_t {
+        let mut loan = sys::forge_loan_t::default();
+        let mut view = std::mem::MaybeUninit::uninit();
+        // SAFETY: the session is live, both out pointers have room.
+        let status =
+            unsafe { sys::forge_session_logits(self.session, &mut loan, view.as_mut_ptr()) };
+        assert_eq!(status, sys::FORGE_OK, "{}", last_error());
+        loan
+    }
+
+    fn consume(&self, loan: sys::forge_loan_t) -> sys::forge_status {
+        // SAFETY: the session is live; a loan is a plain value.
+        unsafe { sys::forge_loan_consume(self.session, loan) }
+    }
 }
 
-#[test]
-fn stale_loan_after_step_is_status_not_ub() {
-    let model = Model::open();
-    let session = Session::create(&model);
-    let mut data = [0f32; 6];
-    let mut loan = session.loan_take(&view(&mut data, &[2, 3], &[3, 1]));
-    session.step(); // invalidates the outstanding loan
-    let err = loan
-        .consume()
-        .expect_err("loan invalidated by step must return stale-loan error");
-    assert_eq!(err.0, Status::StaleLoan);
-    assert!(
-        err.1.contains("stale loan"),
-        "error must name the stale-loan cause, got: {}",
-        err.1
-    );
-    // Session still alive and usable after the rejected consume:
-    session.step();
+impl Drop for Raw {
+    fn drop(&mut self) {
+        // SAFETY: the session is live and not used again.
+        unsafe { sys::forge_session_free(self.session) };
+    }
 }
-
-#[test]
-fn double_consume_is_stale_loan_not_ub() {
-    let model = Model::open();
-    let session = Session::create(&model);
-    let mut data = [1.0f32; 2];
-    let mut loan = session.loan_take(&view(&mut data, &[2], &[1]));
-    loan.consume().expect("first consume must succeed");
-    let err = loan
-        .consume()
-        .expect_err("second consume must be a stale-loan error");
-    assert_eq!(err.0, Status::StaleLoan);
-}
-
-#[test]
-fn invalid_loan_take_leaves_previous_loan_untouched() {
-    // The boundary analogue of throw-leaves-out-unchanged: a rejected loan
-    // take must not consume the previous loan's validity.
-    let model = Model::open();
-    let session = Session::create(&model);
-    let mut good = [0f32; 4];
-    let mut loan = session.loan_take(&view(&mut good, &[4], &[1]));
-    let mut bad = [0f32; 1];
-    let bad_view = ViewT {
-        data: bad.as_mut_ptr(),
-        shape: [2, 3].as_ptr(),
-        strides: [3, 1].as_ptr(),
-        dtype_code: 1,
-        rank: 2,
-        byte_len: 4, // too small for 6 required elements
-    };
-    let rejected = panic::catch_unwind(|| {
-        let _ = session.loan_take(&bad_view);
-    });
-    assert!(rejected.is_err(), "bad view must be rejected");
-    loan.consume()
-        .expect("previous loan must remain consumable");
-}
-
-#[test]
-fn dtype_code_is_checked_additively() {
-    let model = Model::open();
-    let session = Session::create(&model);
-    let mut data = [0f32; 2];
-    let mut bad_dtype = view(&mut data, &[2], &[1]);
-    bad_dtype.dtype_code = 7; // unknown
-    let rejected = panic::catch_unwind(|| {
-        let _ = session.loan_take(&bad_dtype);
-    });
-    assert!(rejected.is_err(), "unknown dtype must be rejected");
-    assert!(
-        last_error().contains("dtype"),
-        "error names dtype: {}",
-        last_error()
-    );
-}
-
-// --- R-2 bounds regressions (ADR 0007 §7b: required_elements <= byte_len / 4)
-//
-// Every shape and stride array is a named local that outlives the call, so no
-// pointer relies on constant promotion. A rejection test first takes a previous
-// loan and checks it is still consumable afterwards.
 
 /// A rank-N F32 view. `shape` and `strides` are borrowed: the caller keeps them
-/// alive for the duration of the call.
-fn raw_view(data: *mut f32, shape: &[i64], strides: &[i64], byte_len: u64) -> ViewT {
+/// alive while the view is used.
+fn raw_view(data: *const f32, shape: &[i64], strides: &[i64], byte_len: u64) -> sys::forge_view_t {
     assert_eq!(shape.len(), strides.len());
-    ViewT {
+    sys::forge_view_t {
         data,
         shape: shape.as_ptr(),
         strides: strides.as_ptr(),
@@ -160,24 +111,20 @@ fn raw_view(data: *mut f32, shape: &[i64], strides: &[i64], byte_len: u64) -> Vi
     }
 }
 
-/// The previous loan every rejection test starts from: a contiguous 2x2 view
-/// over 4 floats (16 bytes). The loan does not retain the view's pointers.
-fn previous_loan<'a>(session: &'a Session<'_>) -> Loan<'a> {
-    let mut data = [0f32; 4];
-    let shape = [2i64, 2];
-    let strides = [2i64, 1];
-    session.loan_take(&raw_view(data.as_mut_ptr(), &shape, &strides, 16))
+fn view_check(v: &sys::forge_view_t) -> sys::forge_status {
+    // SAFETY: every caller passes shape and stride arrays that are alive and
+    // hold `rank` entries; the data pointer is not read.
+    unsafe { sys::forge_view_check(v) }
 }
 
-/// Asserts that `v` is rejected as INVALID_ARG and that last_error names `reason`.
-fn assert_rejected(session: &Session<'_>, v: &ViewT, reason: &str) {
-    let rejected = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-        let _ = session.loan_take(v);
-    }));
-    assert!(
-        rejected.is_err(),
-        "view must be rejected, but loan_take succeeded"
-    );
+fn assert_accepted(v: &sys::forge_view_t) {
+    assert_eq!(view_check(v), sys::FORGE_OK, "{}", last_error());
+}
+
+/// Asserts that `v` is rejected as INVALID_ARG and that last_error names
+/// `reason`.
+fn assert_rejected(v: &sys::forge_view_t, reason: &str) {
+    assert_eq!(view_check(v), sys::FORGE_INVALID_ARG);
     let msg = last_error();
     assert!(
         msg.contains(reason),
@@ -186,101 +133,121 @@ fn assert_rejected(session: &Session<'_>, v: &ViewT, reason: &str) {
 }
 
 #[test]
+fn handle_lifecycle_create_drop_no_crash() {
+    let model = model();
+    {
+        let _session = Session::new(&model, &options()).unwrap();
+    } // session Drop frees; model outlives it
+      // model Drop at end of scope
+}
+
+#[test]
+fn invalid_view_returns_invalid_arg_naming_the_problem() {
+    let data = [0f32; 1];
+    let shape = [2i64, 3];
+    let strides = [3i64, 1];
+    assert_rejected(&raw_view(data.as_ptr(), &shape, &strides, 4), "byte_len");
+}
+
+#[test]
+fn stale_loan_after_step_is_status_not_ub() {
+    let raw = Raw::new();
+    let loan = raw.loan();
+    raw.decode(2); // ends the outstanding loan
+    assert_eq!(raw.consume(loan), sys::FORGE_STALE_LOAN);
+    assert!(last_error().contains("stale loan"), "{}", last_error());
+    // The session is still usable after the refused consume.
+    raw.decode(3);
+}
+
+#[test]
+fn double_consume_is_stale_loan_not_ub() {
+    let raw = Raw::new();
+    let loan = raw.loan();
+    assert_eq!(raw.consume(loan), sys::FORGE_OK);
+    assert_eq!(raw.consume(loan), sys::FORGE_STALE_LOAN);
+}
+
+#[test]
+fn invalid_loan_take_leaves_previous_loan_untouched() {
+    let raw = Raw::new();
+    let loan = raw.loan();
+    let bad = [0f32; 1];
+    let shape = [2i64, 3];
+    let strides = [3i64, 1];
+    assert_rejected(&raw_view(bad.as_ptr(), &shape, &strides, 4), "requires");
+    assert_eq!(raw.consume(loan), sys::FORGE_OK);
+}
+
+#[test]
+fn dtype_code_is_checked_additively() {
+    let data = [0f32; 2];
+    let shape = [2i64];
+    let strides = [1i64];
+    let mut bad = raw_view(data.as_ptr(), &shape, &strides, 8);
+    bad.dtype_code = 7;
+    assert_rejected(&bad, "dtype");
+}
+
+// --- bounds: required_elements <= byte_len / 4 (ADR 0007 §7b) ----------------
+
+#[test]
 fn strided_view_out_of_bounds_is_rejected_and_previous_loan_survives() {
-    let model = Model::open();
-    let session = Session::create(&model);
-    let mut good = previous_loan(&session);
-    let mut data = [0f32; 4];
+    let raw = Raw::new();
+    let loan = raw.loan();
+    let data = [0f32; 4];
     let shape = [2i64, 2];
     let strides = [100i64, 1]; // addresses element 101 of a 4-element buffer
-    assert_rejected(
-        &session,
-        &raw_view(data.as_mut_ptr(), &shape, &strides, 16),
-        "requires",
-    );
-    good.consume()
-        .expect("previous loan must remain consumable");
+    assert_rejected(&raw_view(data.as_ptr(), &shape, &strides, 16), "requires");
+    assert_eq!(raw.consume(loan), sys::FORGE_OK);
 }
 
 #[test]
 fn strided_view_exact_fit_is_accepted_one_short_is_rejected() {
-    let model = Model::open();
-    let session = Session::create(&model);
-    let mut good = previous_loan(&session);
     let shape = [2i64, 2];
     let strides = [3i64, 1]; // last element at offset 4: needs 5 elements
-    let mut four = [0f32; 4];
-    assert_rejected(
-        &session,
-        &raw_view(four.as_mut_ptr(), &shape, &strides, 16),
-        "requires",
-    );
-    let mut five = [0f32; 5];
+    let four = [0f32; 4];
+    assert_rejected(&raw_view(four.as_ptr(), &shape, &strides, 16), "requires");
+    let five = [0f32; 5];
     // One byte short: 19 bytes hold only floor(19 / 4) = 4 whole elements.
-    assert_rejected(
-        &session,
-        &raw_view(five.as_mut_ptr(), &shape, &strides, 19),
-        "requires",
-    );
-    good.consume()
-        .expect("previous loan must remain consumable");
-    let mut fit = session.loan_take(&raw_view(five.as_mut_ptr(), &shape, &strides, 20));
-    fit.consume().expect("exact fit must be accepted");
+    assert_rejected(&raw_view(five.as_ptr(), &shape, &strides, 19), "requires");
+    assert_accepted(&raw_view(five.as_ptr(), &shape, &strides, 20));
 }
 
 #[test]
 fn overflowing_element_count_and_strided_span_are_rejected() {
-    let model = Model::open();
-    let session = Session::create(&model);
-    let mut good = previous_loan(&session);
-    let mut one = [0f32; 1];
+    let one = [0f32; 1];
     // Element count 2^32 * 2^32 overflows int64.
     let count_shape = [1i64 << 32, 1i64 << 32];
     let unit = [1i64, 1];
-    assert_rejected(
-        &session,
-        &raw_view(one.as_mut_ptr(), &count_shape, &unit, 4),
-        "overflows",
-    );
+    assert_rejected(&raw_view(one.as_ptr(), &count_shape, &unit, 4), "overflows");
     // Element count 2^62 fits, but the strided span does not.
     let span_shape = [1i64 << 31, 1i64 << 31];
     let big_strides = [1i64 << 32, 1i64 << 32];
     assert_rejected(
-        &session,
-        &raw_view(one.as_mut_ptr(), &span_shape, &big_strides, 4),
+        &raw_view(one.as_ptr(), &span_shape, &big_strides, 4),
         "overflows",
     );
-    good.consume()
-        .expect("previous loan must remain consumable");
 }
 
 #[test]
 fn zero_size_view_with_null_data_is_rejected_and_previous_loan_survives() {
     // Documented rule (forge_ffi.h): data, shape and strides are non-null even
     // when the shape holds a zero dimension.
-    let model = Model::open();
-    let session = Session::create(&model);
-    let mut good = previous_loan(&session);
+    let raw = Raw::new();
+    let loan = raw.loan();
     let shape = [0i64, 5];
     let strides = [5i64, 1];
-    assert_rejected(
-        &session,
-        &raw_view(ptr::null_mut(), &shape, &strides, 0),
-        "non-null",
-    );
-    good.consume()
-        .expect("previous loan must remain consumable");
+    assert_rejected(&raw_view(ptr::null(), &shape, &strides, 0), "non-null");
+    assert_eq!(raw.consume(loan), sys::FORGE_OK);
 }
 
 #[test]
 fn zero_size_view_fits_any_byte_len() {
-    let model = Model::open();
-    let session = Session::create(&model);
-    let mut one = [0f32; 1];
+    let one = [0f32; 1];
     let shape = [0i64, 5];
     let strides = [5i64, 1];
-    let mut loan = session.loan_take(&raw_view(one.as_mut_ptr(), &shape, &strides, 0));
-    loan.consume().expect("zero-size view must be accepted");
+    assert_accepted(&raw_view(one.as_ptr(), &shape, &strides, 0));
 }
 
 // Guard, not a regression test: the original C++ already divided byte_len before
@@ -289,21 +256,13 @@ fn zero_size_view_fits_any_byte_len() {
 fn guard_byte_len_above_int64_max_stays_unsigned() {
     // byte_len = 2^63 + 3 holds floor((2^63 + 3) / 4) = 2^61 elements.
     const BYTE_LEN: u64 = (1u64 << 63) + 3;
-    let model = Model::open();
-    let session = Session::create(&model);
-    let mut good = previous_loan(&session);
-    let mut one = [0f32; 1];
+    let one = [0f32; 1];
     let strides = [1i64];
     let too_big = [(1i64 << 61) + 1];
     assert_rejected(
-        &session,
-        &raw_view(one.as_mut_ptr(), &too_big, &strides, BYTE_LEN),
+        &raw_view(one.as_ptr(), &too_big, &strides, BYTE_LEN),
         "requires",
     );
-    good.consume()
-        .expect("previous loan must remain consumable");
     let fits = [1i64 << 61];
-    let mut loan = session.loan_take(&raw_view(one.as_mut_ptr(), &fits, &strides, BYTE_LEN));
-    loan.consume()
-        .expect("view of exactly 2^61 elements must be accepted");
+    assert_accepted(&raw_view(one.as_ptr(), &fits, &strides, BYTE_LEN));
 }

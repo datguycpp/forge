@@ -1,181 +1,562 @@
-//! Safe Rust wrappers over FORGE's C ABI (ADR 0007 §3; R-2 proof).
+//! Safe Rust wrappers over FORGE's C ABI (ADR 0007 §3, ADR 0017).
 //!
-//! The three handle wrappers own the C++ side of every allocation and
-//! implement `Drop` calling the paired free function, so RAII survives the
-//! language crossing. Rust never dereferences a handle. The audited unsafe
-//! surface is exactly the three `extern` blocks plus the FFI calls below.
-//!
-//! Loan validity: a `Loan<'s>` borrows the session immutably, so the
-//! borrow checker makes cross-session stale loans hard to write; the C++
-//! generation check remains the belt to the type system's suspenders
-//! (ADR 0007 §7b).
+//! [`sys`] holds the raw declarations. The wrappers own the C++ side of every
+//! handle and free it in `Drop`; `&mut self` keeps a session to one call at a
+//! time, and [`Logits`] borrows its session, so a stale loan cannot be written.
 
-use std::ffi::CStr;
-use std::os::raw::{c_char, c_void};
-use std::ptr;
+use std::ffi::{CStr, CString};
+use std::fmt;
+use std::path::Path;
+use std::ptr::{self, NonNull};
+use std::sync::Arc;
 
-// --- raw C ABI (hand-written proof declarations; bindgen pin lands with
-// R-5's CI wiring where a libclang dependency is available) ---------------
-#[repr(u32)]
+/// The raw C ABI of `forge_ffi.h`, hand-written (ADR 0017).
+#[allow(non_camel_case_types)]
+pub mod sys {
+    use std::mem::{offset_of, size_of};
+    use std::os::raw::c_char;
+
+    pub type forge_status = u32;
+    pub const FORGE_OK: forge_status = 0;
+    pub const FORGE_INVALID_ARG: forge_status = 1;
+    pub const FORGE_STALE_LOAN: forge_status = 2;
+    pub const FORGE_RUNTIME: forge_status = 3;
+    pub const FORGE_OOM: forge_status = 4;
+    pub const FORGE_CANCELLED: forge_status = 5;
+    pub const FORGE_CAPACITY: forge_status = 6;
+    pub const FORGE_BAD_MODEL: forge_status = 7;
+
+    #[repr(C)]
+    pub struct forge_model_t {
+        _opaque: [u8; 0],
+    }
+    #[repr(C)]
+    pub struct forge_session_t {
+        _opaque: [u8; 0],
+    }
+    #[repr(C)]
+    pub struct forge_cancel_t {
+        _opaque: [u8; 0],
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct forge_view_t {
+        pub data: *const f32,
+        pub shape: *const i64,
+        pub strides: *const i64,
+        pub dtype_code: u32,
+        pub rank: u32,
+        pub byte_len: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct forge_loan_t {
+        pub session_id: u64,
+        pub generation: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct forge_sampling_t {
+        pub temperature: f32,
+        pub top_k: i32,
+        pub top_p: f32,
+        pub repetition_penalty: f32,
+        pub greedy: u32,
+        pub reserved: u32,
+        pub seed: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct forge_model_info_t {
+        pub vocab_size: i64,
+        pub max_positions: i64,
+        pub weight_bytes: u64,
+        pub stop_ids: *const i32,
+        pub stop_id_count: u64,
+        pub sampling: forge_sampling_t,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct forge_session_options_t {
+        pub capacity: i64,
+        pub max_chunk: i64,
+        pub sampling: forge_sampling_t,
+    }
+
+    // The same numbers as the static_asserts of ffi/forge_ffi.cpp.
+    const _: () = {
+        assert!(size_of::<forge_view_t>() == 40);
+        assert!(offset_of!(forge_view_t, data) == 0);
+        assert!(offset_of!(forge_view_t, shape) == 8);
+        assert!(offset_of!(forge_view_t, strides) == 16);
+        assert!(offset_of!(forge_view_t, dtype_code) == 24);
+        assert!(offset_of!(forge_view_t, rank) == 28);
+        assert!(offset_of!(forge_view_t, byte_len) == 32);
+        assert!(size_of::<forge_loan_t>() == 16);
+        assert!(offset_of!(forge_loan_t, session_id) == 0);
+        assert!(offset_of!(forge_loan_t, generation) == 8);
+        assert!(size_of::<forge_sampling_t>() == 32);
+        assert!(offset_of!(forge_sampling_t, temperature) == 0);
+        assert!(offset_of!(forge_sampling_t, top_k) == 4);
+        assert!(offset_of!(forge_sampling_t, top_p) == 8);
+        assert!(offset_of!(forge_sampling_t, repetition_penalty) == 12);
+        assert!(offset_of!(forge_sampling_t, greedy) == 16);
+        assert!(offset_of!(forge_sampling_t, reserved) == 20);
+        assert!(offset_of!(forge_sampling_t, seed) == 24);
+        assert!(size_of::<forge_model_info_t>() == 72);
+        assert!(offset_of!(forge_model_info_t, vocab_size) == 0);
+        assert!(offset_of!(forge_model_info_t, max_positions) == 8);
+        assert!(offset_of!(forge_model_info_t, weight_bytes) == 16);
+        assert!(offset_of!(forge_model_info_t, stop_ids) == 24);
+        assert!(offset_of!(forge_model_info_t, stop_id_count) == 32);
+        assert!(offset_of!(forge_model_info_t, sampling) == 40);
+        assert!(size_of::<forge_session_options_t>() == 48);
+        assert!(offset_of!(forge_session_options_t, capacity) == 0);
+        assert!(offset_of!(forge_session_options_t, max_chunk) == 8);
+        assert!(offset_of!(forge_session_options_t, sampling) == 16);
+    };
+
+    extern "C" {
+        pub fn forge_last_error() -> *const c_char;
+        pub fn forge_view_check(view: *const forge_view_t) -> forge_status;
+        pub fn forge_model_load(dir: *const c_char, out: *mut *mut forge_model_t) -> forge_status;
+        pub fn forge_model_info(
+            model: *const forge_model_t,
+            out: *mut forge_model_info_t,
+        ) -> forge_status;
+        pub fn forge_model_free(model: *mut forge_model_t) -> forge_status;
+        pub fn forge_session_bytes(
+            model: *const forge_model_t,
+            options: *const forge_session_options_t,
+            out: *mut u64,
+        ) -> forge_status;
+        pub fn forge_session_create(
+            model: *const forge_model_t,
+            options: *const forge_session_options_t,
+            out: *mut *mut forge_session_t,
+        ) -> forge_status;
+        pub fn forge_session_free(session: *mut forge_session_t) -> forge_status;
+        pub fn forge_session_length(session: *const forge_session_t, out: *mut i64)
+            -> forge_status;
+        pub fn forge_session_truncate(session: *mut forge_session_t, length: i64) -> forge_status;
+        pub fn forge_session_set_sampling(
+            session: *mut forge_session_t,
+            sampling: *const forge_sampling_t,
+        ) -> forge_status;
+        pub fn forge_session_prefill(
+            session: *mut forge_session_t,
+            ids: *const i32,
+            count: u64,
+            cancel: *const forge_cancel_t,
+        ) -> forge_status;
+        pub fn forge_session_decode(
+            session: *mut forge_session_t,
+            id: i32,
+            cancel: *const forge_cancel_t,
+        ) -> forge_status;
+        pub fn forge_session_logits(
+            session: *mut forge_session_t,
+            loan: *mut forge_loan_t,
+            view: *mut forge_view_t,
+        ) -> forge_status;
+        pub fn forge_loan_consume(
+            session: *mut forge_session_t,
+            loan: forge_loan_t,
+        ) -> forge_status;
+        pub fn forge_session_sample(
+            session: *mut forge_session_t,
+            loan: forge_loan_t,
+            out_id: *mut i32,
+        ) -> forge_status;
+        pub fn forge_cancel_create(out: *mut *mut forge_cancel_t) -> forge_status;
+        pub fn forge_cancel_set(cancel: *mut forge_cancel_t, cancelled: u32) -> forge_status;
+        pub fn forge_cancel_free(cancel: *mut forge_cancel_t) -> forge_status;
+    }
+}
+
+/// Why a call failed: the status of `forge_ffi.h` without `FORGE_OK`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    Ok = 0,
-    InvalidArg = 1,
-    StaleLoan = 2,
-    Runtime = 3,
-    Oom = 4,
+    InvalidArg,
+    StaleLoan,
+    Runtime,
+    Oom,
+    Cancelled,
+    Capacity,
+    BadModel,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct ViewT {
-    pub data: *mut f32,
-    pub shape: *const i64,
-    pub strides: *const i64,
-    pub dtype_code: u32,
-    pub rank: u32,
-    pub byte_len: u64,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub status: Status,
+    pub message: String,
 }
 
-extern "C" {
-    fn forge_last_error() -> *const c_char;
-    fn forge_model_open(out: *mut *mut c_void) -> u32;
-    fn forge_model_free(model: *mut c_void) -> u32;
-    fn forge_session_create(model: *mut c_void, out: *mut *mut c_void) -> u32;
-    fn forge_session_free(session: *mut c_void) -> u32;
-    fn forge_loan_take(session: *mut c_void, view: *const ViewT, out: *mut *mut c_void) -> u32;
-    fn forge_loan_consume(loan: *mut c_void) -> u32;
-    fn forge_session_step(session: *mut c_void) -> u32;
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {}", self.status, self.message)
+    }
 }
 
-/// Returns the thread-local last-error message ("" when none).
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// The message of the last failed call on this thread ("" when none).
 pub fn last_error() -> String {
-    unsafe {
-        let p = forge_last_error();
-        if p.is_null() {
-            String::new()
-        } else {
-            CStr::from_ptr(p).to_string_lossy().into_owned()
+    // SAFETY: forge_last_error never returns null; the string is NUL-terminated
+    // and is copied before any other call on this thread.
+    unsafe { CStr::from_ptr(sys::forge_last_error()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Turns the status of the call just made on this thread into a `Result`.
+fn check(code: sys::forge_status) -> Result<()> {
+    let status = match code {
+        sys::FORGE_OK => return Ok(()),
+        sys::FORGE_INVALID_ARG => Status::InvalidArg,
+        sys::FORGE_STALE_LOAN => Status::StaleLoan,
+        sys::FORGE_OOM => Status::Oom,
+        sys::FORGE_CANCELLED => Status::Cancelled,
+        sys::FORGE_CAPACITY => Status::Capacity,
+        sys::FORGE_BAD_MODEL => Status::BadModel,
+        _ => Status::Runtime,
+    };
+    Err(Error {
+        status,
+        message: last_error(),
+    })
+}
+
+/// For `Drop`: freeing a live handle cannot fail; if it does, say so, but never
+/// while already unwinding.
+fn freed(code: sys::forge_status) {
+    if let Err(e) = check(code) {
+        if !std::thread::panicking() {
+            panic!("freeing a forge handle failed: {e}");
         }
     }
 }
 
-fn check(code: u32, what: &str) -> Status {
-    let status = match code {
-        0 => Status::Ok,
-        1 => Status::InvalidArg,
-        2 => Status::StaleLoan,
-        3 => Status::Runtime,
-        4 => Status::Oom,
-        _ => Status::Runtime,
-    };
-    if status != Status::Ok {
-        panic!(
-            "forge FFI call '{}' failed: {:?}: {}",
-            what,
-            status,
-            last_error()
-        );
-    }
-    status
+fn non_null<T>(p: *mut T) -> Result<NonNull<T>> {
+    NonNull::new(p).ok_or_else(|| Error {
+        status: Status::Runtime,
+        message: "the library returned a null handle".into(),
+    })
 }
 
-/// Owned model handle. Freeing happens in `Drop` via `forge_model_free`.
-pub struct Model(ptr::NonNull<c_void>);
+/// The sampler's parameters (ADR 0013).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sampling {
+    pub temperature: f32,
+    pub top_k: i32,
+    pub top_p: f32,
+    pub repetition_penalty: f32,
+    pub greedy: bool,
+    pub seed: u64,
+}
+
+impl Default for Sampling {
+    fn default() -> Self {
+        Sampling {
+            temperature: 1.0,
+            top_k: 0,
+            top_p: 1.0,
+            repetition_penalty: 1.0,
+            greedy: false,
+            seed: 0,
+        }
+    }
+}
+
+impl Sampling {
+    fn raw(&self) -> sys::forge_sampling_t {
+        sys::forge_sampling_t {
+            temperature: self.temperature,
+            top_k: self.top_k,
+            top_p: self.top_p,
+            repetition_penalty: self.repetition_penalty,
+            greedy: u32::from(self.greedy),
+            reserved: 0,
+            seed: self.seed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SessionOptions {
+    /// Longest sequence, 1 ..= the model's `max_positions`.
+    pub capacity: i64,
+    /// Prefill chunk; 0 chooses the default.
+    pub max_chunk: i64,
+    pub sampling: Sampling,
+}
+
+impl SessionOptions {
+    fn raw(&self) -> sys::forge_session_options_t {
+        sys::forge_session_options_t {
+            capacity: self.capacity,
+            max_chunk: self.max_chunk,
+            sampling: self.sampling.raw(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelInfo {
+    pub vocab_size: i64,
+    pub max_positions: i64,
+    pub weight_bytes: u64,
+    /// The ids that end a generation, ascending.
+    pub stop_ids: Vec<i32>,
+    pub sampling: Sampling,
+}
+
+/// A loaded model.
+pub struct Model(NonNull<sys::forge_model_t>);
+
+// SAFETY: forge_ffi.h lets any number of threads use a model at once, and it is
+// immutable after loading.
+unsafe impl Send for Model {}
+// SAFETY: as above.
+unsafe impl Sync for Model {}
 
 impl Model {
-    pub fn open() -> Self {
-        let mut out: *mut c_void = ptr::null_mut();
-        check(unsafe { forge_model_open(&mut out) }, "forge_model_open");
-        Model(ptr::NonNull::new(out).expect("forge_model_open returned null"))
+    pub fn load(dir: &Path) -> Result<Self> {
+        #[cfg(unix)]
+        let bytes = std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str()).to_vec();
+        #[cfg(not(unix))]
+        let bytes = dir
+            .to_str()
+            .ok_or_else(|| Error {
+                status: Status::InvalidArg,
+                message: "the model path is not Unicode".into(),
+            })?
+            .as_bytes()
+            .to_vec();
+        let dir = CString::new(bytes).map_err(|_| Error {
+            status: Status::InvalidArg,
+            message: "the model path holds a NUL byte".into(),
+        })?;
+        let mut out = ptr::null_mut();
+        // SAFETY: `dir` is NUL-terminated and lives through the call; `out` is a
+        // valid place for a handle.
+        check(unsafe { sys::forge_model_load(dir.as_ptr(), &mut out) })?;
+        non_null(out).map(Model)
+    }
+
+    pub fn info(&self) -> Result<ModelInfo> {
+        let mut out = std::mem::MaybeUninit::<sys::forge_model_info_t>::uninit();
+        // SAFETY: the handle is live; `out` has room for the struct.
+        check(unsafe { sys::forge_model_info(self.0.as_ptr(), out.as_mut_ptr()) })?;
+        // SAFETY: a call that returned FORGE_OK wrote the whole struct.
+        let info = unsafe { out.assume_init() };
+        // SAFETY: stop_ids is non-null and holds stop_id_count ids while the
+        // model lives; they are copied here.
+        let stop_ids =
+            unsafe { std::slice::from_raw_parts(info.stop_ids, info.stop_id_count as usize) };
+        let s = info.sampling;
+        Ok(ModelInfo {
+            vocab_size: info.vocab_size,
+            max_positions: info.max_positions,
+            weight_bytes: info.weight_bytes,
+            stop_ids: stop_ids.to_vec(),
+            sampling: Sampling {
+                temperature: s.temperature,
+                top_k: s.top_k,
+                top_p: s.top_p,
+                repetition_penalty: s.repetition_penalty,
+                greedy: s.greedy != 0,
+                seed: s.seed,
+            },
+        })
     }
 }
 
 impl Drop for Model {
     fn drop(&mut self) {
-        check(
-            unsafe { forge_model_free(self.0.as_ptr()) },
-            "forge_model_free",
-        );
+        // SAFETY: the handle is live and is not used again.
+        freed(unsafe { sys::forge_model_free(self.0.as_ptr()) });
     }
 }
 
-/// Owned session handle. Holds an immutable borrow of its model for its
-/// whole life (the model must outlive every session: the C++ side of the
-/// borrowed-allocator rule, expressed in Rust's type system).
-pub struct Session<'m> {
-    raw: ptr::NonNull<c_void>,
-    _model: &'m Model,
-}
+struct CancelHandle(NonNull<sys::forge_cancel_t>);
 
-impl<'m> Session<'m> {
-    pub fn create(model: &'m Model) -> Self {
-        let mut out: *mut c_void = ptr::null_mut();
-        check(
-            unsafe { forge_session_create(model.0.as_ptr(), &mut out) },
-            "forge_session_create",
-        );
-        Session {
-            raw: ptr::NonNull::new(out).expect("forge_session_create returned null"),
-            _model: model,
-        }
-    }
+// SAFETY: forge_cancel_set may be called from any thread while the handle
+// lives, and the sessions only read the flag (an atomic).
+unsafe impl Send for CancelHandle {}
+// SAFETY: as above.
+unsafe impl Sync for CancelHandle {}
 
-    /// Takes the per-step logits loan over `view`. Invalidates any previous
-    /// loan on this session. Panics on invalid views (FORGE_INVALID_ARG) —
-    /// the proof contract: misuse is loud, never UB.
-    pub fn loan_take(&self, view: &ViewT) -> Loan<'_> {
-        let mut out: *mut c_void = ptr::null_mut();
-        check(
-            unsafe { forge_loan_take(self.raw.as_ptr(), view, &mut out) },
-            "forge_loan_take",
-        );
-        Loan {
-            raw: ptr::NonNull::new(out).expect("forge_loan_take returned null"),
-            _session: self,
-        }
-    }
-
-    /// Advances the step; invalidates any outstanding loan.
-    pub fn step(&self) {
-        check(
-            unsafe { forge_session_step(self.raw.as_ptr()) },
-            "forge_session_step",
-        );
-    }
-}
-
-impl<'m> Drop for Session<'m> {
+impl Drop for CancelHandle {
     fn drop(&mut self) {
-        check(
-            unsafe { forge_session_free(self.raw.as_ptr()) },
-            "forge_session_free",
-        );
+        // SAFETY: the last owner is gone, so no call can be using the handle.
+        freed(unsafe { sys::forge_cancel_free(self.0.as_ptr()) });
     }
 }
 
-/// An outstanding per-step loan, tied to its session's borrow. The C++
-/// generation counter is the actual validity mechanism; this wrapper makes
-/// the common misuse (loan outliving its session) unrepresentable.
-pub struct Loan<'s> {
-    raw: ptr::NonNull<c_void>,
-    _session: &'s Session<'s>,
+/// A flag that stops `prefill` and `decode`. Clones share it. It stays set
+/// until [`CancelToken::clear`].
+#[derive(Clone)]
+pub struct CancelToken(Arc<CancelHandle>);
+
+impl CancelToken {
+    pub fn new() -> Result<Self> {
+        let mut out = ptr::null_mut();
+        // SAFETY: `out` is a valid place for a handle.
+        check(unsafe { sys::forge_cancel_create(&mut out) })?;
+        non_null(out).map(|raw| CancelToken(Arc::new(CancelHandle(raw))))
+    }
+
+    pub fn cancel(&self) -> Result<()> {
+        self.set(1)
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        self.set(0)
+    }
+
+    fn set(&self, cancelled: u32) -> Result<()> {
+        // SAFETY: the Arc keeps the handle alive.
+        check(unsafe { sys::forge_cancel_set((self.0).0.as_ptr(), cancelled) })
+    }
+
+    fn raw(token: Option<&CancelToken>) -> *const sys::forge_cancel_t {
+        token.map_or(ptr::null(), |t| (t.0).0.as_ptr())
+    }
 }
 
-impl<'s> Loan<'s> {
-    /// Consumes the loan. Returns `Err(Status::StaleLoan)` if the loan was
-    /// already consumed or invalidated by a newer loan/step — misuse is a
-    /// status code + last_error, never UB (ADR 0007 §7b).
-    pub fn consume(&mut self) -> Result<(), (Status, String)> {
-        let code = unsafe { forge_loan_consume(self.raw.as_ptr()) };
-        if code == 0 {
-            return Ok(());
+/// One sequence on a model: its KV cache, sampler and ids. It keeps the model's
+/// weights alive by itself, so it borrows nothing.
+pub struct Session(NonNull<sys::forge_session_t>);
+
+// SAFETY: a session may be used from any thread, one call at a time. It is not
+// Sync (NonNull), and every call that changes it takes `&mut self`.
+unsafe impl Send for Session {}
+
+impl Session {
+    /// What a session with these options takes for its cache and scratch.
+    pub fn bytes_required(model: &Model, options: &SessionOptions) -> Result<u64> {
+        let mut out = 0;
+        // SAFETY: the model is live, the other two point to local values.
+        check(unsafe { sys::forge_session_bytes(model.0.as_ptr(), &options.raw(), &mut out) })?;
+        Ok(out)
+    }
+
+    pub fn new(model: &Model, options: &SessionOptions) -> Result<Self> {
+        let mut out = ptr::null_mut();
+        // SAFETY: the model is live; `options` lives through the call.
+        check(unsafe { sys::forge_session_create(model.0.as_ptr(), &options.raw(), &mut out) })?;
+        non_null(out).map(Session)
+    }
+
+    /// The number of ids held.
+    pub fn len(&self) -> Result<usize> {
+        let mut out = 0;
+        // SAFETY: the handle is live; the session is not Sync, so no other
+        // thread is in a call on it.
+        check(unsafe { sys::forge_session_length(self.0.as_ptr(), &mut out) })?;
+        Ok(out as usize)
+    }
+
+    pub fn is_empty(&self) -> Result<bool> {
+        self.len().map(|n| n == 0)
+    }
+
+    /// Keeps the first `length` ids. The logits are gone.
+    pub fn truncate(&mut self, length: usize) -> Result<()> {
+        // A length that does not fit i64 is refused by the library as well.
+        let length = i64::try_from(length).unwrap_or(i64::MAX);
+        // SAFETY: the handle is live and exclusively borrowed.
+        check(unsafe { sys::forge_session_truncate(self.0.as_ptr(), length) })
+    }
+
+    /// New parameters; the random numbers restart from the seed.
+    pub fn set_sampling(&mut self, sampling: &Sampling) -> Result<()> {
+        // SAFETY: the handle is live and exclusively borrowed.
+        check(unsafe { sys::forge_session_set_sampling(self.0.as_ptr(), &sampling.raw()) })
+    }
+
+    pub fn prefill(&mut self, ids: &[i32], cancel: Option<&CancelToken>) -> Result<()> {
+        // SAFETY: the handle is live and exclusively borrowed; `ids` holds the
+        // count passed; the token outlives the call.
+        check(unsafe {
+            sys::forge_session_prefill(
+                self.0.as_ptr(),
+                ids.as_ptr(),
+                ids.len() as u64,
+                CancelToken::raw(cancel),
+            )
+        })
+    }
+
+    pub fn decode(&mut self, id: i32, cancel: Option<&CancelToken>) -> Result<()> {
+        // SAFETY: as in prefill.
+        check(unsafe { sys::forge_session_decode(self.0.as_ptr(), id, CancelToken::raw(cancel)) })
+    }
+
+    /// Borrows the logits of the last prefill or decode.
+    pub fn logits(&mut self) -> Result<Logits<'_>> {
+        let mut loan = sys::forge_loan_t::default();
+        let mut view = std::mem::MaybeUninit::<sys::forge_view_t>::uninit();
+        // SAFETY: the handle is live and exclusively borrowed; both out
+        // pointers have room.
+        check(unsafe { sys::forge_session_logits(self.0.as_ptr(), &mut loan, view.as_mut_ptr()) })?;
+        // SAFETY: a call that returned FORGE_OK wrote the view.
+        let view = unsafe { view.assume_init() };
+        Ok(Logits {
+            session: self,
+            loan,
+            view,
+        })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // SAFETY: the handle is live and is not used again.
+        freed(unsafe { sys::forge_session_free(self.0.as_ptr()) });
+    }
+}
+
+/// The logits of a session's last step, and the loan to sample from them. It
+/// holds the session mutably, so nothing can change under the slice.
+pub struct Logits<'a> {
+    session: &'a mut Session,
+    loan: sys::forge_loan_t,
+    view: sys::forge_view_t,
+}
+
+impl Logits<'_> {
+    /// The vocabulary's logits.
+    pub fn as_slice(&self) -> Result<&[f32]> {
+        // SAFETY: the view and its shape and stride arrays belong to the
+        // session, which is borrowed for as long as `self`.
+        check(unsafe { sys::forge_view_check(&self.view) })?;
+        // SAFETY: the check passed, so rank >= 1 and both arrays have entries.
+        let (len, stride) = unsafe { (*self.view.shape, *self.view.strides) };
+        if self.view.rank != 1 || stride != 1 {
+            return Err(Error {
+                status: Status::Runtime,
+                message: "the logits view is not contiguous".into(),
+            });
         }
-        let status = match code {
-            2 => Status::StaleLoan,
-            1 => Status::InvalidArg,
-            _ => Status::Runtime,
-        };
-        Err((status, last_error()))
+        // SAFETY: the check showed data to hold `len` F32 values, and nothing
+        // writes them while the session is borrowed.
+        Ok(unsafe { std::slice::from_raw_parts(self.view.data, len as usize) })
+    }
+
+    /// Consumes the loan and draws the next token. It is not appended.
+    pub fn sample(self) -> Result<i32> {
+        let mut id = 0;
+        // SAFETY: the handle is live and exclusively borrowed.
+        check(unsafe { sys::forge_session_sample(self.session.0.as_ptr(), self.loan, &mut id) })?;
+        Ok(id)
     }
 }

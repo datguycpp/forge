@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <random>
 #include <string>
 #include <vector>
@@ -61,8 +62,12 @@ inline std::string mutate(const std::vector<std::string>& seeds,
         break;
       case 5: {
         const std::string& other = seeds[below(seeds.size())];
+        // One draw per statement: argument evaluation order is unspecified,
+        // and the sequence should not depend on the compiler.
         const std::size_t from = below(other.size() + 1);
-        s.replace(at, below(32), other.substr(from, below(64)));
+        const std::size_t take = below(64);
+        const std::size_t drop = below(32);
+        s.replace(at, drop, other.substr(from, take));
         break;
       }
       case 6: {  // replace the next run of digits
@@ -73,9 +78,12 @@ inline std::string mutate(const std::vector<std::string>& seeds,
                   kNumbers[below(std::size(kNumbers))]);
         break;
       }
-      default:  // duplicate a slice
-        s.insert(at, s.substr(below(s.size() + 1), below(32)));
+      default: {  // duplicate a slice
+        const std::size_t from = below(s.size() + 1);
+        const std::size_t take = below(32);
+        s.insert(at, s.substr(from, take));
         break;
+      }
     }
   }
   return s;

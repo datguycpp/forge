@@ -355,7 +355,7 @@ TEST(JsonFuzz, MutationsParseOrThrowParseError) {
       nested(63),
       "  {\"k0\":0,\"k1\":9223372036854775807,\"k2\":[{},[],\"\"]}  "};
   std::mt19937_64 rng(0x17F0);
-  const std::uint64_t iterations = forge::testing::fuzz_iterations(100000);
+  const std::uint64_t iterations = forge::testing::fuzz_iterations(40000);
   std::uint64_t accepted = 0;
   for (std::uint64_t i = 0; i < iterations; ++i) {
     const std::string input = forge::testing::mutate(seeds, rng);

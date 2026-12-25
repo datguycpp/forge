@@ -234,15 +234,23 @@ endif()
 # --- Formats (F-17, ADR 0011) ------------------------------------------------
 # Readers for untrusted model files.
 add_library(forge_formats STATIC
+  formats/src/convert.cpp
   formats/src/file.cpp
   formats/src/json.cpp
+  formats/src/model_config.cpp
+  formats/src/safetensors.cpp
 )
 target_include_directories(forge_formats PUBLIC formats/include)
+# Shape and Dim only (forge/shape.hpp).
+target_link_libraries(forge_formats PUBLIC forge::core)
 add_library(forge::formats ALIAS forge_formats)
 
 if(FORGE_BUILD_TESTS)
   add_executable(forge_formats_tests
+    tests/formats/convert_test.cpp
     tests/formats/json_test.cpp
+    tests/formats/model_config_test.cpp
+    tests/formats/safetensors_test.cpp
   )
   target_link_libraries(forge_formats_tests
     PRIVATE forge::formats GTest::gtest_main)

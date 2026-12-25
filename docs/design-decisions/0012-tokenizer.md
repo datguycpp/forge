@@ -104,13 +104,21 @@ references:
 
 | Suite | Cases |
 |---|---|
-| Mixed corpus, `parse_special` true and false | 238,437 each |
+| Mixed corpus, `parse_special` true and false | 239,937 each |
 | Every code point alone and in three contexts | 4,448,256 |
 | Strings of characters NFC acts on | 880,000 |
 | All strings of 2 to 5 pattern character classes | 402,220 |
-| Decode and stream decode, `skip_special` true and false | 240,100 each |
+| Decode and stream decode, `skip_special` true and false | 241,602 each |
 
 `AutoTokenizer` was compared on the first two rows and on decoding.
+
+Two parts of the pattern hardly show in ids with this vocabulary, so the
+splitter is tested on its pieces as well, not only through ids:
+
+- Grouping digits in threes changes the ids of 2 of 49,397 pairs of numbers
+  (fullwidth "10" and "20").
+- Dropping the long-s fold changed no id in 418,290 probes of `'ſ` followed by
+  letters.
 
 CI has no model. It checks a cut-down `tokenizer.json` with the same structure
 against reference ids (`tests/data/tokenizer/`, written by

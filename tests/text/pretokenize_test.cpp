@@ -32,8 +32,10 @@ TEST(Split, NumbersAreSingle) {
 TEST(Split, Contractions) {
   EXPECT_EQ(split("I'm you'RE it'S"),
             (V{"I", "'m", " you", "'RE", " it", "'S"}));
-  EXPECT_EQ(split("can'\xC5\xBF"),
-            (V{"can", "'\xC5\xBF"}));  // long s folds to s
+  // Long s folds to s. Only a following letter shows it: without the fold the
+  // letter alternative takes the whole of it.
+  EXPECT_EQ(split("can'\xC5\xBF"), (V{"can", "'\xC5\xBF"}));
+  EXPECT_EQ(split("can'\xC5\xBFx"), (V{"can", "'\xC5\xBF", "x"}));
   EXPECT_EQ(split("'r"), (V{"'r"}));
   EXPECT_EQ(split("'st"), (V{"'s", "t"}));
 }
@@ -67,8 +69,8 @@ TEST(Split, AllCodePointsMatchTheReference) {
     if (c >= 0xD800 && c <= 0xDFFF) continue;
     std::string ch;
     forge::text::detail::append_utf8(ch, c);
-    for (const std::string& s : {ch, "a" + ch + "b", " " + ch + " ", "'" + ch,
-                                 "1" + ch + "!", "  " + ch}) {
+    for (const std::string& s : {ch, "a" + ch + "b", " " + ch + " ",
+                                 "'" + ch + "a", "1" + ch + "!", "  " + ch}) {
       lengths.clear();
       for (std::size_t pos = 0; pos < s.size();) {
         const std::size_t end = split_piece_end(s, pos);

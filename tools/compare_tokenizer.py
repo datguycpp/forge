@@ -149,6 +149,12 @@ def corpus(count, seed=18):
             for c in classes:
                 yield (a + b + c).encode("utf-8")
                 yield ("'" + a + b + c).encode("utf-8")
+    # Every pair of digits of one script. The vocabulary has merges across some
+    # of them (fullwidth "10"), which a splitter that groups digits would use.
+    for zero in range(0, len(DIGITS) - 9, 10):
+        for a in DIGITS[zero : zero + 10]:
+            for b in DIGITS[zero : zero + 10]:
+                yield (a + b).encode("utf-8")
     # Long inputs without a break.
     for unit in ("a", "\u4e00", " ", "\n", "1", "!", "ab", " \n", "\u0301", "'s", "e\u0301", "\uac00", "<", "<|im_start|>"):
         for n in (100, 1000, 20000):

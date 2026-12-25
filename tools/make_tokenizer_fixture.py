@@ -25,6 +25,11 @@ import compare_tokenizer as ct  # noqa: E402
 
 BASE_MERGES = 1500
 CASE_BUDGET = 1500
+# The model's Split pattern.
+SPLIT_PATTERN = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*"
+    r"|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
 
 # Text the small tokenizer should still build long tokens for.
 SEED_TEXT = [
@@ -37,6 +42,9 @@ SEED_TEXT = [
     "你好，世界！我们今天学习中文。こんにちは世界、カタカナ。",
     "naïve café über straße 2024-12-25 3.14159 \U0001F600\U0001F44D",
     "<tool_call>\n{\"name\": \"f\"}\n</tool_call> <|object_ref_start|> <|<| |>|>",
+    # Fullwidth "10" and "20" are single tokens, but digits are split one by
+    # one: these show a splitter that groups them.
+    "\uff11\uff10 \uff12\uff10",
 ]
 
 
@@ -59,6 +67,11 @@ def cut(model_dir):
     for text in SEED_TEXT:
         for token in reference.encode(text, add_special_tokens=False).tokens:
             need(token)
+    # Tokens the reference never produces for these characters, kept so that
+    # wrong splitting would.
+    alphabet = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+    for word in ("\uff11\uff10", "\uff12\uff10"):
+        need(alphabet.pre_tokenize_str(word)[0][0])
 
     tokens = set(pre_tokenizers.ByteLevel.alphabet())
     tokens.update(rules[i][0] + rules[i][1] for i in keep)
@@ -134,7 +147,7 @@ def fnv1a(chunks):
 def unicode_digests():
     """The contexts must match tests/text/unicode_test.cpp and pretokenize_test.cpp."""
     nfc = normalizers.NFC().normalize_str
-    split = pre_tokenizers.Split(Regex(ct_pattern()), behavior="isolated").pre_tokenize_str
+    split = pre_tokenizers.Split(Regex(SPLIT_PATTERN), behavior="isolated").pre_tokenize_str
 
     def normalized():
         for c in ct.SCALARS:
@@ -145,17 +158,10 @@ def unicode_digests():
     def pieces():
         for c in ct.SCALARS:
             ch = chr(c)
-            for s in (ch, "a" + ch + "b", " " + ch + " ", "'" + ch, "1" + ch + "!", "  " + ch):
+            for s in (ch, "a" + ch + "b", " " + ch + " ", "'" + ch + "a", "1" + ch + "!", "  " + ch):
                 yield bytes(len(p.encode("utf-8")) for p, _ in split(s)) + b"\0"
 
     return {"nfc": fnv1a(normalized()), "split": fnv1a(pieces())}
-
-
-def ct_pattern():
-    return (
-        r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*"
-        r"|\s*[\r\n]+|\s+(?!\S)|\s+"
-    )
 
 
 def main():

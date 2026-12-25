@@ -245,7 +245,41 @@ kernel void matmul_tiled_bf16(const device float* a [[buffer(0)]],
   const bool full_m = row0 + 16u <= m;
   const bool full_n = col0 + 32u <= n;
 
-  for (uint i = 0u; i < k; i += 8u) {
+  const device bfloat* wp = w + ulong(col0);
+  const device float* a0 = a + ulong(row0) * k_ul;
+  const device float* a1 = a0 + 8u * k_ul;
+  // Interior tiles and whole steps: no guards.
+  const uint k_fast = full_m && full_n ? k & ~7u : 0u;
+  for (uint i = 0u; i < k_fast; i += 8u) {
+    simdgroup_float8x8 ma0, ma1, mw0, mw1, mw2, mw3;
+    simdgroup_load(ma0, a0 + i, k_ul);
+    simdgroup_load(ma1, a1 + i, k_ul);
+    const device bfloat* p = wp + lane;
+    w_tile[0][lane] = float(p[0]);
+    w_tile[1][lane] = float(p[n]);
+    w_tile[2][lane] = float(p[n_ul * 2u]);
+    w_tile[3][lane] = float(p[n_ul * 3u]);
+    w_tile[4][lane] = float(p[n_ul * 4u]);
+    w_tile[5][lane] = float(p[n_ul * 5u]);
+    w_tile[6][lane] = float(p[n_ul * 6u]);
+    w_tile[7][lane] = float(p[n_ul * 7u]);
+    wp += 8u * n_ul;
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_load(mw0, &w_tile[0][0], 32);
+    simdgroup_load(mw1, &w_tile[0][8], 32);
+    simdgroup_load(mw2, &w_tile[0][16], 32);
+    simdgroup_load(mw3, &w_tile[0][24], 32);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_multiply_accumulate(c00, ma0, mw0, c00);
+    simdgroup_multiply_accumulate(c01, ma0, mw1, c01);
+    simdgroup_multiply_accumulate(c02, ma0, mw2, c02);
+    simdgroup_multiply_accumulate(c03, ma0, mw3, c03);
+    simdgroup_multiply_accumulate(c10, ma1, mw0, c10);
+    simdgroup_multiply_accumulate(c11, ma1, mw1, c11);
+    simdgroup_multiply_accumulate(c12, ma1, mw2, c12);
+    simdgroup_multiply_accumulate(c13, ma1, mw3, c13);
+  }
+  for (uint i = k_fast; i < k; i += 8u) {
     const bool full_k = i + 8u <= k;
     simdgroup_float8x8 ma0, ma1;
     if (full_k && row0 + 8u <= m) {
@@ -259,23 +293,26 @@ kernel void matmul_tiled_bf16(const device float* a [[buffer(0)]],
       load_partial_8x8(ma1, a, row0 + 8u, i, m, k, lane, scratch);
     }
 
-    if (col < n && full_k) {
-      for (uint r = 0u; r < 8u; ++r) {
-        w_tile[r][lane] = float(w[ulong(i + r) * n_ul + ulong(col)]);
-      }
-    } else if (col < n) {
-      const uint rem = k - i;
+    if (full_n && full_k) {
+      const device bfloat* p = wp + lane;
+      w_tile[0][lane] = float(p[0]);
+      w_tile[1][lane] = float(p[n]);
+      w_tile[2][lane] = float(p[n_ul * 2u]);
+      w_tile[3][lane] = float(p[n_ul * 3u]);
+      w_tile[4][lane] = float(p[n_ul * 4u]);
+      w_tile[5][lane] = float(p[n_ul * 5u]);
+      w_tile[6][lane] = float(p[n_ul * 6u]);
+      w_tile[7][lane] = float(p[n_ul * 7u]);
+    } else {
+      const uint rem = col < n ? min(k - i, 8u) : 0u;
       for (uint r = 0u; r < rem; ++r) {
-        w_tile[r][lane] = float(w[ulong(i + r) * n_ul + ulong(col)]);
+        w_tile[r][lane] = float(wp[ulong(r) * n_ul + ulong(lane)]);
       }
       for (uint r = rem; r < 8u; ++r) {
         w_tile[r][lane] = 0.0f;
       }
-    } else {
-      for (uint r = 0u; r < 8u; ++r) {
-        w_tile[r][lane] = 0.0f;
-      }
     }
+    wp += 8u * n_ul;
     simdgroup_barrier(mem_flags::mem_threadgroup);
 
     simdgroup_float8x8 mw0, mw1, mw2, mw3;
@@ -366,7 +403,51 @@ kernel void matmul_tiled_quant(const device float* a [[buffer(0)]],
   const bool full_m = row0 + 16u <= m;
   const bool full_n = col0 + 32u <= n;
 
-  for (uint i = 0u; i < k; i += 8u) {
+  const device float* a0 = a + ulong(row0) * k_ul;
+  const device float* a1 = a0 + 8u * k_ul;
+  // Interior tiles and whole steps: no guards.
+  const uint k_fast = full_m && full_n ? k & ~7u : 0u;
+  for (uint i = 0u; i < k_fast; i += 8u) {
+    simdgroup_float8x8 ma0, ma1, mw0, mw1, mw2, mw3;
+    simdgroup_load(ma0, a0 + i, k_ul);
+    simdgroup_load(ma1, a1 + i, k_ul);
+    const device uchar* block = panel_base + ulong(i >> 5) * block_bytes;
+    const float scale = float(((const device bfloat*)block)[o_local]);
+    const uint g = ((i & 31u) >> 2) * 64u + o_local;
+    float4 w0, w1;
+    if (kIsQ4) {
+      const device ushort* u = (const device ushort*)(block + 128u);
+      w0 = un4(u[g]) * scale;
+      w1 = un4(u[g + 64u]) * scale;
+    } else {
+      const device char4* u = (const device char4*)(block + 128u);
+      w0 = float4(u[g]) * scale;
+      w1 = float4(u[g + 64u]) * scale;
+    }
+    w_tile[0][lane] = w0.x;
+    w_tile[1][lane] = w0.y;
+    w_tile[2][lane] = w0.z;
+    w_tile[3][lane] = w0.w;
+    w_tile[4][lane] = w1.x;
+    w_tile[5][lane] = w1.y;
+    w_tile[6][lane] = w1.z;
+    w_tile[7][lane] = w1.w;
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_load(mw0, &w_tile[0][0], 32);
+    simdgroup_load(mw1, &w_tile[0][8], 32);
+    simdgroup_load(mw2, &w_tile[0][16], 32);
+    simdgroup_load(mw3, &w_tile[0][24], 32);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_multiply_accumulate(c00, ma0, mw0, c00);
+    simdgroup_multiply_accumulate(c01, ma0, mw1, c01);
+    simdgroup_multiply_accumulate(c02, ma0, mw2, c02);
+    simdgroup_multiply_accumulate(c03, ma0, mw3, c03);
+    simdgroup_multiply_accumulate(c10, ma1, mw0, c10);
+    simdgroup_multiply_accumulate(c11, ma1, mw1, c11);
+    simdgroup_multiply_accumulate(c12, ma1, mw2, c12);
+    simdgroup_multiply_accumulate(c13, ma1, mw3, c13);
+  }
+  for (uint i = k_fast; i < k; i += 8u) {
     const bool full_k = i + 8u <= k;
     simdgroup_float8x8 ma0, ma1;
     if (full_k && row0 + 8u <= m) {

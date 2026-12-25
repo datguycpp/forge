@@ -289,12 +289,9 @@ void quant_matmul_dispatch(DType dtype, const float* a, Dim lda,
                            Dim out, int threads, std::byte* scratch) noexcept {
   const QuantKernelList& list = kernel_list();
   const QuantKernel* kernel = &list.items[list.size - 1];
-  // Avoid SME2 streaming entry cost on tiny products; on multi-row with >= 4
-  // threads NEON beats SME2 on Apple M4.
-  if (kernel->streaming &&
-      (work(m, in, out) < kSmeMinWork || (m > 1 && threads >= 4))) {
-    --kernel;
-  }
+  // SME2 has an entry cost that tiny products do not earn back. Beyond it, it
+  // is at least as fast as NEON on an Apple M4, at any thread count.
+  if (kernel->streaming && work(m, in, out) < kSmeMinWork) --kernel;
   quant_matmul_run(*kernel, dtype, a, lda, w, c, ldc, m, in, out, threads,
                    scratch, kMinParallelWork);
 }

@@ -29,12 +29,12 @@ class KvCacheOverflow : public std::length_error {
 // decoder of the same config and other weights is not detected and gives
 // meaningless logits; reset() first.
 //
-// All memory is one allocation of bytes_required() bytes, taken from
-// `allocator` at construction (nullptr: the default CPU allocator; borrowed,
-// it must outlive the cache) and returned by the destructor. The buffer is not
-// cleared, so pages of positions never written need not become resident (that
-// is up to the allocator and the OS). No member function allocates, except to
-// throw.
+// Storage is one allocation of bytes_required() bytes, taken from `allocator`
+// at construction (nullptr: the default CPU allocator; borrowed, it must
+// outlive the cache) and returned by the destructor, plus small bookkeeping
+// from the heap. The buffer is not cleared, so pages of positions never
+// written need not become resident (that is up to the allocator and the OS).
+// No member function allocates, except to throw.
 //
 // Move-only. A moved-from cache can only be destroyed or assigned to: every
 // member function, and a CachedDecoder given it, throws std::invalid_argument.

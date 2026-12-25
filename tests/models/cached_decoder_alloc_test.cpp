@@ -11,8 +11,10 @@
 #include <cstdlib>
 #include <forge/models/cached_decoder.hpp>
 #include <forge/ops.hpp>
+#include <limits>
 #include <new>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "decoder_reference.hpp"
@@ -89,6 +91,7 @@ namespace {
 
 using models::CachedDecoder;
 using models::CachedDecoderOptions;
+using models::DecoderConfig;
 using models::KvCache;
 
 // Wide enough that the matmuls of a prefill and of the logits are split over
@@ -150,6 +153,96 @@ TEST(CachedDecoderAlloc, NoAllocationAfterConstruction) {
   EXPECT_EQ(stored.live, 0);
   EXPECT_EQ(scratch.bytes, 0u);
   ops::set_num_threads(0);
+}
+
+class ThrowingAllocator final : public Allocator {
+ public:
+  int alloc_calls = 0;
+  int dealloc_calls = 0;
+  void* allocate(std::size_t, std::size_t) override {
+    ++alloc_calls;
+    throw std::bad_alloc();
+  }
+  void deallocate(void*, std::size_t, std::size_t) noexcept override {
+    ++dealloc_calls;
+  }
+};
+
+// Size-overflow checks run before any allocation; max_chunk above capacity is
+// limited to capacity and accepted.
+TEST(CachedDecoderAlloc, SizeOverflowRefusesWithoutAllocating) {
+  const Model m = make_model(kConfig, 3, true);
+  Counting alloc;
+
+  DecoderConfig huge_cap = kConfig;
+  huge_cap.max_positions = std::numeric_limits<Dim>::max();
+  EXPECT_THROW(KvCache::bytes_required(huge_cap, huge_cap.max_positions),
+               std::invalid_argument);
+  EXPECT_THROW(KvCache(huge_cap, huge_cap.max_positions, &alloc),
+               std::invalid_argument);
+
+  CachedDecoderOptions o;
+  o.capacity = huge_cap.max_positions;
+  o.max_chunk = huge_cap.max_positions;
+  o.allocator = &alloc;
+  EXPECT_THROW(CachedDecoder::bytes_required(huge_cap, o),
+               std::invalid_argument);
+  EXPECT_THROW(CachedDecoder(huge_cap, m.weights, o), std::invalid_argument);
+
+  o.max_chunk = 1;
+  EXPECT_THROW(CachedDecoder::bytes_required(huge_cap, o),
+               std::invalid_argument);
+  EXPECT_THROW(CachedDecoder(huge_cap, m.weights, o), std::invalid_argument);
+  EXPECT_EQ(alloc.calls, 0);
+
+  CachedDecoderOptions ok;
+  ok.capacity = 8;
+  ok.max_chunk = std::numeric_limits<Dim>::max();
+  ok.allocator = &alloc;
+  CachedDecoderOptions capped = ok;
+  capped.max_chunk = 8;
+  EXPECT_EQ(CachedDecoder::bytes_required(kConfig, ok),
+            CachedDecoder::bytes_required(kConfig, capped));
+  {
+    CachedDecoder d(kConfig, m.weights, ok);
+    EXPECT_EQ(d.max_chunk(), 8);
+    EXPECT_EQ(alloc.calls, 1);
+    EXPECT_EQ(alloc.bytes, CachedDecoder::bytes_required(kConfig, ok));
+  }
+  EXPECT_EQ(alloc.live, 0);
+
+  DecoderConfig huge_kv = kConfig;
+  huge_kv.layers = std::numeric_limits<Dim>::max() / 2;
+  EXPECT_THROW(KvCache::bytes_required(huge_kv, 4), std::invalid_argument);
+  EXPECT_THROW(KvCache(huge_kv, 4, &alloc), std::invalid_argument);
+
+  DecoderConfig huge_ffn = kConfig;
+  huge_ffn.ffn = std::numeric_limits<Dim>::max() / 2;
+  CachedDecoderOptions o_ffn;
+  o_ffn.capacity = 4;
+  o_ffn.max_chunk = 4;
+  o_ffn.allocator = &alloc;
+  EXPECT_THROW(CachedDecoder::bytes_required(huge_ffn, o_ffn),
+               std::invalid_argument);
+  EXPECT_THROW(CachedDecoder(huge_ffn, m.weights, o_ffn),
+               std::invalid_argument);
+  EXPECT_EQ(alloc.calls, 1);
+}
+
+TEST(CachedDecoderAlloc, ThrowingAllocatorDoesNotDeallocateOrLeak) {
+  const Model m = make_model(kConfig, 4, true);
+  ThrowingAllocator throwing;
+  EXPECT_THROW(KvCache(kConfig, 8, &throwing), std::bad_alloc);
+  EXPECT_EQ(throwing.alloc_calls, 1);
+  EXPECT_EQ(throwing.dealloc_calls, 0);
+
+  CachedDecoderOptions o;
+  o.capacity = 8;
+  o.max_chunk = 4;
+  o.allocator = &throwing;
+  EXPECT_THROW(CachedDecoder(kConfig, m.weights, o), std::bad_alloc);
+  EXPECT_EQ(throwing.alloc_calls, 2);
+  EXPECT_EQ(throwing.dealloc_calls, 0);
 }
 
 // The counter does count.

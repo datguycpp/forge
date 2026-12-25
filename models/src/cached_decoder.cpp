@@ -59,6 +59,7 @@ Layout plan(const DecoderConfig& c, Dim capacity, Dim m) {
   constexpr Dim kAlign = static_cast<Dim>(kTensorAlignment / sizeof(float));
   constexpr Dim kMax =
       std::numeric_limits<std::ptrdiff_t>::max() / sizeof(float);
+  if (m >= kMax) fail("scratch size does not fit");
   const Dim half = c.d_head / 2;
   const std::pair<Dim, Dim> shapes[kBufferCount] = {
       {m, c.d_model},   {m, c.d_model},
@@ -300,13 +301,14 @@ CachedDecoder::CachedDecoder(const DecoderConfig& config,
                              const DecoderWeights& weights,
                              const CachedDecoderOptions& options) {
   const Dim m = chunk_of(config, options);
+  const Layout layout = plan(config, options.capacity, m);
   validate_decoder_weights(config, weights);
   impl_ = std::make_unique<Impl>();
   Impl& s = *impl_;
   s.config = config;
   s.options = options;
   s.options.max_chunk = m;
-  s.layout = plan(config, options.capacity, m);
+  s.layout = layout;
   s.layers.reserve(weights.layers.size());
   for (const DecoderLayerWeights& w : weights.layers) {
     s.layers.push_back(Layer{floats(w.wq), floats(w.wk), floats(w.wv),

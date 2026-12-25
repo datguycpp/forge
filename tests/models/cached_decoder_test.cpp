@@ -13,6 +13,7 @@
 #include <span>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -298,6 +299,13 @@ TEST(CachedDecoder, BadArgumentsChangeNothing) {
                std::invalid_argument);
   EXPECT_THROW(cache.read_value(0, 0, 0, std::span(one).first(3)),
                std::invalid_argument);
+  Floats sentinel(static_cast<std::size_t>(kTied.d_head), 123.5f);
+  for (const auto& [l, h, p] :
+       {std::tuple<Dim, Dim, Dim>{-1, 0, 0}, {0, -1, 0}, {0, 0, -1}}) {
+    EXPECT_THROW(cache.read_key(l, h, p, sentinel), std::invalid_argument);
+    EXPECT_THROW(cache.read_value(l, h, p, sentinel), std::invalid_argument);
+  }
+  for (const float v : sentinel) EXPECT_EQ(v, 123.5f);
 
   CachedDecoderOptions o;
   EXPECT_THROW(CachedDecoder(kTied, m.weights, o), std::invalid_argument);
@@ -410,6 +418,27 @@ TEST(CachedDecoder, CancelOrExceptionAtEveryLayerKeepsFinishedChunks) {
   EXPECT_EQ(hook.calls, 0);
   const std::atomic<bool> unset{false};
   EXPECT_TRUE(same(d.prefill(cache, ids, &unset), want.back()));
+}
+
+TEST(CachedDecoder, DifferentCapacitiesAcrossBlockBoundary) {
+  const Model m = make_model(kTied, 45, true);
+  const Ids ids = make_ids(kTied, 300, 46);
+  const std::vector<Floats> want = uncached(m, ids);
+  for (const auto& [cache_cap, dec_cap] :
+       {std::pair<Dim, Dim>{300, 550}, {550, 300}}) {
+    for (const Dim max_chunk : {Dim{64}, Dim{300}}) {
+      SCOPED_TRACE("cache " + std::to_string(cache_cap) + " dec " +
+                   std::to_string(dec_cap) + " chunk " +
+                   std::to_string(max_chunk));
+      CachedDecoder d = decoder(m, dec_cap, max_chunk);
+      KvCache cache(kTied, cache_cap);
+      const std::size_t pieces[] = {200, 70, 29, 1};
+      std::size_t i = 0;
+      feed(d, cache, ids, want, [&] { return pieces[i++]; });
+      EXPECT_EQ(cache.length(), 300);
+      EXPECT_THROW(d.decode(cache, ids[0]), KvCacheOverflow);
+    }
+  }
 }
 
 TEST(CachedDecoder, MovedFromObjectsThrow) {

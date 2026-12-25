@@ -11,7 +11,9 @@ option(FORGE_ENABLE_SANITIZERS "Build with ASan/UBSan in Debug" OFF)
 option(FORGE_ENABLE_TSAN "Build with ThreadSanitizer (not with ASan)" OFF)
 
 if(FORGE_ENABLE_SANITIZERS)
-  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  # Without no-sanitize-recover, UBSan prints a report and the test still passes.
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all
+    -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)
 endif()
 if(FORGE_ENABLE_TSAN)

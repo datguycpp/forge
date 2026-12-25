@@ -306,6 +306,29 @@ TEST(Loader, RefusesWhatItDoesNotImplement) {
   EXPECT_THROW(Tokenizer::from_json("[]"), ParseError);
   EXPECT_THROW(Tokenizer::from_json("{}"), ParseError);
   EXPECT_THROW(Tokenizer::from_file("no/such/tokenizer.json"), ParseError);
+  EXPECT_THROW(
+      Tokenizer::from_json(file + std::string(std::size_t{16} << 20, ' ')),
+      ParseError);
+}
+
+// File text reaches the user's terminal through these messages.
+TEST(Loader, EscapesFileTextInMessages) {
+  const std::string file = data_file("tokenizer.json");
+  const std::pair<const char*, const char*> changes[] = {
+      {R"("version":"1.0")", R"("version":"1.0","\u001b[2J":1)"},
+      {R"("type":"NFC")", R"("type":"\u001b[2J")"},
+      {R"("vocab":{"!":0)", R"("vocab":{"\u001b[2J":0)"},
+  };
+  for (const auto& [from, to] : changes) {
+    try {
+      Tokenizer::from_json(replaced(file, from, to));
+      ADD_FAILURE() << to;
+    } catch (const ParseError& e) {
+      const std::string what = e.what();
+      EXPECT_EQ(what.find('\x1b'), std::string::npos) << to;
+      EXPECT_NE(what.find("\\x1b[2J"), std::string::npos) << what;
+    }
+  }
 }
 
 // The fixture with its added tokens replaced by n tokens of the given length.

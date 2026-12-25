@@ -1,6 +1,6 @@
 # ADR 0012: Tokenizer (F-18)
 
-Status: implemented in `text/` (target `forge::text`).
+Status: accepted (F-18). Implemented in `text/` (target `forge::text`).
 
 ## Decision
 
@@ -102,11 +102,11 @@ in the byte-level alphabet, all 256 single bytes exist, every merge and its
 result are in the vocabulary, no merge repeats, and each added token has the id
 the reference would give it.
 
-Limits: the file 64 MiB; at most 16,384 added tokens, 256 bytes each and 1 MiB
-together (Qwen2.5 has 22). These limits do not bound memory to the file's size:
-the JSON parser (ADR 0011) holds a node per value, and a 64 MiB array of tiny
-values peaked at 2.1 GB on macOS arm64 before the file was refused. The model's
-file peaks at about 50 MB.
+Limits: the file 16 MiB (Qwen2.5's is 7 MB); at most 16,384 added tokens, 256
+bytes each and 1 MiB together (Qwen2.5 has 22). These limits do not bound memory
+to the file's size: the JSON parser holds a node per value and can take 47 times
+the text (ADR 0011). The model's file peaks at about 50 MB. File text in an error
+message goes through `formats::printable`.
 
 The `add_prefix_space`, `trim_offsets` and `use_regex` flags of the ByteLevel
 decoder and post-processor are accepted with either boolean value: they concern offsets and

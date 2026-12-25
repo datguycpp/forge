@@ -9,6 +9,7 @@
 
 #include "bpe.hpp"
 #include "forge/formats/json.hpp"
+#include "forge/formats/printable.hpp"
 #include "pretokenize.hpp"
 #include "unicode.hpp"
 
@@ -16,15 +17,15 @@ namespace forge::text {
 
 using formats::JsonValue;
 using formats::ParseError;
+using formats::printable;
 
 namespace {
 
 // Qwen2.5's file is 7 MB with 22 added tokens; some models have a few thousand.
-// Loading costs far more memory than the file's size: the parsed JSON holds a
-// node per value, and a 64 MiB file made of tiny values peaked at 2.1 GB before
-// any check here could see it. The added tokens are limited separately because
-// each of their bytes can cost a trie state.
-constexpr std::size_t kMaxFileBytes = 64u << 20;
+// Loading costs far more memory than the file's size: the parsed JSON can take
+// 47 times the text (ADR 0011) before any check here sees it. The added tokens
+// are limited separately because each of their bytes can cost a trie state.
+constexpr std::size_t kMaxFileBytes = 16u << 20;
 constexpr std::size_t kMaxAddedTokens = 1u << 14;
 constexpr std::size_t kMaxAddedTokenBytes = 256;
 constexpr std::size_t kMaxAddedTotalBytes = 1u << 20;
@@ -44,7 +45,7 @@ const JsonValue& object_of(const JsonValue& v,
   if (v.kind() != JsonValue::Kind::Object) fail(name + " is not an object");
   for (const auto& [key, value] : v.as_object()) {
     if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
-      unsupported("key \"" + key + "\" in " + name);
+      unsupported("key \"" + printable(key) + "\" in " + name);
     }
   }
   return v;
@@ -65,7 +66,8 @@ void require_type(const JsonValue& v, const std::string& type,
                   const std::string& name) {
   const std::string& found = member(v, "type", name).as_string();
   if (found != type)
-    unsupported(name + " type \"" + found + "\" (expected " + type + ")");
+    unsupported(name + " type \"" + printable(found) + "\" (expected " + type +
+                ")");
 }
 
 // The byte-level alphabet: printable Latin-1 bytes stand for themselves, the
@@ -78,9 +80,9 @@ struct ByteAlphabet {
     to_byte.fill(-1);
     char32_t next = 0x100;
     for (int b = 0; b < 256; ++b) {
-      const bool printable =
+      const bool visible =
           (b >= '!' && b <= '~') || (b >= 0xA1 && b <= 0xAC) || b >= 0xAE;
-      to_char[b] = printable ? static_cast<char32_t>(b) : next++;
+      to_char[b] = visible ? static_cast<char32_t>(b) : next++;
       to_byte[to_char[b]] = b;
     }
   }
@@ -220,7 +222,8 @@ void Tokenizer::Impl::load_vocab(const JsonValue& model) {
     }
     std::optional<std::string> b = alphabet.bytes_of(token);
     if (!b || b->empty())
-      fail("vocabulary entry outside the byte-level alphabet: " + token);
+      fail("vocabulary entry outside the byte-level alphabet: " +
+           printable(token));
     if (!bytes[id].empty()) fail("duplicate vocabulary id");
     bytes[id] = *b;
     vocab.emplace_back(std::move(*b), static_cast<TokenId>(id));

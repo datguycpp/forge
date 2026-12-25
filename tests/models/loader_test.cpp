@@ -502,6 +502,14 @@ TEST(LoaderTiny, SplitsLargeMatrixConversionAcrossTasks) {
                      "model.embed_tokens.weight");
     expect_transpose(*model.weights.head, file, "lm_head.weight");
   }
+
+  // A bad value that only the last task sees.
+  dir.edit_tensors([](std::vector<Entry>& t) {
+    std::string& bytes = entry(t, "lm_head.weight").bytes;
+    const std::uint32_t nan = 0x7FC00000u;
+    std::memcpy(bytes.data() + bytes.size() - 4, &nan, 4);
+  });
+  expect_refused(dir, {"lm_head.weight", "non-finite"});
 }
 
 TEST(LoaderOptional, GenerationConfigMayBeAbsent) {

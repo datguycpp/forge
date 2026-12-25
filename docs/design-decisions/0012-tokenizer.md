@@ -16,7 +16,8 @@ In order:
 1. **Input.** Bytes. Ill-formed UTF-8 is replaced with U+FFFD, one per maximal
    subpart (Python's `bytes.decode("utf-8", "replace")`).
 2. **Added tokens**, matched on the text before normalization, leftmost then
-   longest. The text between them is processed segment by segment.
+   longest. The text between them is processed segment by segment. A special
+   token that is not parsed is not searched for shorter tokens inside it.
 3. **Normalizer:** NFC.
 4. **Split** with the pattern
    `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`,

@@ -4,6 +4,7 @@
   tokenizer.json       the model's file with a cut vocabulary and merge list
   cases.json           what the reference answers with that small tokenizer
   qwen_cases.json      what it answers with the full one (opt-in test)
+  rules_*.json         overlapping added tokens, and the reference's ids
   unicode_digests.json NFC and splitting of every code point, from the reference
 
 The model's tokenizer files are Apache-2.0 (Qwen2.5-0.5B-Instruct).
@@ -136,6 +137,34 @@ def answers(tokenizer, decode_count):
     return {"encode": encodes, "decode": decodes}
 
 
+def added_token_rules(full):
+    """A byte-only tokenizer whose added tokens overlap: the longest match wins,
+    and a special token that is skipped is not searched for other tokens."""
+    alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
+    tokens = [("<a", False), ("<a>", False), ("<b", False), ("<b>", True), ("<|inner|>", True), ("inner", False)]
+    small = dict(full)
+    small["model"] = dict(full["model"], vocab={t: i for i, t in enumerate(alphabet)}, merges=[])
+    small["added_tokens"] = [
+        {"id": len(alphabet) + i, "content": content, "single_word": False, "lstrip": False,
+         "rstrip": False, "normalized": False, "special": special}
+        for i, (content, special) in enumerate(tokens)
+    ]
+    reference = Tokenizer.from_str(json.dumps(small))
+    texts = [
+        "<a>", "<a", "x<a>y", "x<ay", "<a><a<a>>", "<b>", "<b", "x<b>y<b", "<b><b",
+        "<|inner|>", "inner", "<|inner|>inner", "a<|inner|>z", "<|inner|", "<<|inner|>>",
+    ]
+    cases = []
+    for text in texts:
+        case = {"text": text}
+        reference.encode_special_tokens = False
+        case["ids"] = reference.encode(text, add_special_tokens=False).ids
+        reference.encode_special_tokens = True
+        case["ids_plain"] = reference.encode(text, add_special_tokens=False).ids
+        cases.append(case)
+    return small, cases
+
+
 def fnv1a(chunks):
     h = 0xCBF29CE484222325
     for chunk in chunks:
@@ -179,6 +208,9 @@ def main():
     write("tokenizer.json", cut(args.model))
     write("cases.json", answers(Tokenizer.from_file(str(out / "tokenizer.json")), 500))
     write("qwen_cases.json", answers(Tokenizer.from_file(str(args.model / "tokenizer.json")), 500))
+    rules, rule_cases = added_token_rules(json.loads((args.model / "tokenizer.json").read_text(encoding="utf-8")))
+    write("rules_tokenizer.json", rules)
+    write("rules_cases.json", rule_cases)
     write("unicode_digests.json", unicode_digests())
 
 

@@ -92,6 +92,20 @@ TEST(Tokenizer, RealModelMatchesTheReference) {
   EXPECT_EQ(t.decode(gap, false), "");
 }
 
+// Overlapping added tokens: the longest match wins, and nothing is looked for
+// inside a special token that is not parsed. Ids from the reference.
+TEST(Tokenizer, AddedTokenRulesMatchTheReference) {
+  const Tokenizer t =
+      Tokenizer::from_file(std::string(FORGE_TOKENIZER_DATA_DIR) + "/rules_tokenizer.json");
+  const JsonValue cases = data_json("rules_cases.json");
+  ASSERT_GE(cases.as_array().size(), 15u);
+  for (const JsonValue& c : cases.as_array()) {
+    const std::string& text = c.find("text")->as_string();
+    EXPECT_EQ(t.encode(text), ids_of(*c.find("ids"))) << text;
+    EXPECT_EQ(t.encode(text, false), ids_of(*c.find("ids_plain"))) << text;
+  }
+}
+
 TEST(Tokenizer, SpecialTextIsOnlySpecialWhenAsked) {
   const Tokenizer& t = small();
   const TokenId start = *t.token_to_id("<|im_start|>");

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <exception>
 #include <forge/formats/convert.hpp>
+#include <forge/formats/printable.hpp>
 #include <forge/formats/safetensors.hpp>
 #include <forge/models/loader.hpp>
 #include <forge/tensor.hpp>
@@ -69,7 +70,9 @@ class Catalog {
 
   void require_all_taken() const {
     for (const TensorInfo& t : file_.tensors()) {
-      if (!taken_.contains(&t)) fail("unexpected tensor '" + t.name + "'");
+      if (!taken_.contains(&t)) {
+        fail("unexpected tensor '" + formats::printable(t.name) + "'");
+      }
     }
   }
 

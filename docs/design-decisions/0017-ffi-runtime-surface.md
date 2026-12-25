@@ -17,7 +17,7 @@ penalty needs them; keeping them in Rust would send the whole history across at
 every step. The cache and the ids always have the same length, also after a
 cancelled prefill.
 
-19 functions, under the limit of about 20 after which ADR 0007 §3 wants code
+20 functions (19 until F-24), at the limit of about 20 after which ADR 0007 §3 wants code
 generation reconsidered. The Rust declarations stay hand-written: `bindgen`
 would add libclang to every build. Instead both sides assert the size and field
 offsets of every struct at compile time.
@@ -74,3 +74,17 @@ Several sequences in one session, sharing a prefix between sessions, and
 batching belong to the later runtime phases. Two calls on one session at the
 same time are the caller's error and are not detected; the Rust wrapper makes
 them impossible with `&mut self`.
+
+## Amendment (F-24): backends
+
+`forge_model_load` takes a backend: auto, CPU or Metal (ADR 0004 §2). The choice
+belongs to the model because the weights are allocated where the backend reads
+them. An explicit Metal that cannot be had is `FORGE_UNAVAILABLE`; after auto,
+`forge_model_info` says which backend was chosen and, if it fell back, why.
+`forge_session_stats` reports sequence memory, shared and copied weight bytes,
+and completed command buffers, dispatches and GPU seconds.
+
+A session is now one `SequenceRunner`, a sampler and the ids. On the GPU a cancel
+flag is seen between chunks, not between layers, and logits are not bit-identical
+to the CPU's. In Rust, `Model::load` stays on the CPU and `Model::load_on` takes
+the backend.

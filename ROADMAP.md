@@ -97,7 +97,7 @@ decoding after a 901-token prompt went from 1.1 to 37 tokens per second
 ([report](docs/benchmarks/2026-12-25-kv-cache.md)). Prefill is as fast as before.
 Scheduling, batching and serving are later phases.
 
-## Phase 6: Hardware acceleration — PLANNED
+## Phase 6: Hardware acceleration — DONE (2026-12-25)
 
 CPU optimization (SIMD, Accelerate), Metal compute kernels, GPU memory
 management, backend dispatch.
@@ -106,7 +106,19 @@ The CPU part was brought forward at the user's request (F-15, ADR 0009,
 2026-12-25): SME2, NEON, AVX2 and SSE2 kernels with a thread pool. Accelerate
 was measured and is not used, because its summation order is undocumented.
 
-**Exit criteria:** Correct inference using the Apple GPU.
+- [x] Metal device layer and first kernels (F-23, ADR 0004)
+- [x] The decoder with its KV cache on the GPU, choice of backend (F-24)
+- [x] CPU and GPU compared, default chosen (F-25,
+  [report](docs/benchmarks/2026-12-25-metal.md))
+
+**Exit criteria:** ~~Correct inference using the Apple GPU.~~ Met on an Apple M4
+with Qwen2.5-0.5B-Instruct: at 3317 positions, each computed in a prompt and as a
+single step, the GPU's logits are within their row of the F64 reference and the
+most likely token is the same. Greedy ids equal those of transformers 5.27.1 in
+68 runs (16 of up to 320 new tokens, prompts up to 3519 tokens, two repetition
+penalties). The first token of a 901-token prompt comes after 0.44 s instead of
+0.79 s; decoding is limited by memory bandwidth and about as fast as on the CPU.
+CI runs the kernels and small models on a virtual GPU, not the real model.
 
 ## Phase 7: Quantization — PLANNED
 

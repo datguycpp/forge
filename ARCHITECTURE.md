@@ -39,16 +39,16 @@ made and recorded in ADRs.
 ├────────────────────────────────────────────────────┤
 │  formats/  safetensors (first), GGUF               │
 ├────────────────────────────────────────────────────┤
-│  accelerators/  CPU → Metal → CUDA, behind a       │
-│                 dispatch interface                  │
+│  accelerators/  choice of backend; Metal decoder   │
+│                 (CUDA later)                        │
 └────────────────────────────────────────────────────┘
         lab/ — benchmarks, profiling, comparison tools (cross-cutting)
         ffi/ — C interface and Rust crate, between runtime/ and C++
 ```
 
 Dependency direction: `server → runtime → models → core`; `formats` feeds
-`models` via loader interfaces; `accelerators` is injected into `core`/`runtime`
-through backend interfaces, never called directly by model logic.
+`models` via loader interfaces. `accelerators` depends on `models` and is used by
+`cli` and `ffi`; `core` and `models` do not know it exists.
 
 ## 3. Key interfaces (ADR 0002, accepted and implemented)
 
@@ -59,8 +59,8 @@ through backend interfaces, never called directly by model logic.
   Implemented.
 - `Allocator`: injectable, borrowed, must outlive every Storage it allocated;
   `CpuAllocator` over aligned operator new at 64-byte alignment. Implemented.
-- `Backend`/`KernelRegistry`: not built — M1 ops call CPU kernels directly;
-  ADR 0004 defines dispatch when a second backend exists.
+- Backends (ADR 0004): what is dispatched is a whole sequence,
+  `models::SequenceRunner`, not an op. Ops always run on the CPU.
 - CPU kernels (`core/src/cpu/`, ADR 0009): matmul, the exp-based ops, softmax and
   rmsnorm pick a kernel at run time from what the CPU supports. Matmul is
   bit-identical to `ops::matmul_naive` with the same rounding, at any thread
@@ -97,13 +97,32 @@ through backend interfaces, never called directly by model logic.
 - The caller owns every buffer (`AttentionScratch`, `BlockScratch`, `out`), and
   all checks run before the first write.
 
+- `models::SequenceRunner`: append ids, get the last logits, truncate. The CPU's
+  is `CachedDecoder` with its `KvCache`; the GPU's is `metal::Decoder`.
+
+### Backends (`accelerators/`, ADR 0004)
+
+- `open_engine(auto | cpu | metal)` gives an `Engine`: where weights are
+  allocated and how a `SequenceRunner` is made. An explicit choice fails if it
+  cannot be met; only `auto` falls back, and gives the reason.
+- `metal::Decoder` runs the whole step on the GPU: embedding, layers, KV cache,
+  final norm, logits. One command buffer per chunk of ids; the CPU reads only the
+  logits. The sequence advances only after a command buffer completed.
+- `metal::Context::allocator()` makes shared `MTLBuffer`s, so the loader writes
+  the weights where the GPU reads them: one copy.
+- Kernels are compiled at run time from source embedded in the library, with safe
+  math. They need the Apple7 GPU family. On other systems the same interface
+  builds and says that Metal is unavailable.
+- GPU results are held to F64 references by tolerance rows of their own; they do
+  not have the CPU's bits.
+
 ### Model files (`formats/`, ADR 0011)
 
 - `parse_json`, `load_model_config`, `load_generation_config`,
   `SafetensorsFile`: every file is untrusted. Sizes, offsets and depth are
   checked before use, and any defect is a `ParseError`.
-- `SafetensorsFile` maps the file read-only and hands out byte spans into it.
-  `convert_to_f32` and `transpose_to_f32` copy them out as F32.
+- `SafetensorsFile` reads the header when opened and tensor bytes on request; the
+  file is never mapped. `convert_to_f32` and `transpose_to_f32` make F32 of them.
 - A config setting that changes the math and is not implemented is an error, not
   a warning.
 - `printable` escapes file text before it reaches a message or a terminal.
@@ -123,8 +142,8 @@ through backend interfaces, never called directly by model logic.
 
 - Prompt, `ChatTemplate`, `Tokenizer::encode`, generation loop over a
   `LogitsSource`, `Sampler`, `StreamDecoder`, standard output.
-- `DecoderSource` runs `CachedDecoder` and keeps the longest prefix the cache
-  already holds, so a chat turn computes only what is new.
+- `DecoderSource` runs the engine's `SequenceRunner` and keeps the longest prefix
+  the cache already holds, so a chat turn computes only what is new.
   `UncachedDecoderSource` (`--no-cache`) runs `decoder_forward` over the whole
   sequence for every token, for comparison.
 
@@ -133,7 +152,8 @@ through backend interfaces, never called directly by model logic.
 - `ffi/include/forge_ffi.h`: a small C interface with opaque handles, status
   codes and per-step loans. No C++ exception or type crosses it. Token ids and
   logits cross, text does not.
-- A session owns a `KvCache`, a `CachedDecoder`, a `Sampler` and its ids, and
+- A model is loaded for a backend. A session owns a `SequenceRunner`, a `Sampler`
+  and its ids, and
   shares the model, which lives until its last session is gone. A session
   allocates only when it is created.
 - A loan is a value checked against the session's counters. Cancellation is a
@@ -160,9 +180,8 @@ through backend interfaces, never called directly by model logic.
   implemented in `core/`)
 - ADR 0003 — Numerical validation harness and tolerance criterion,
   criterion revision 1 (accepted; implemented in `tests/` + `tools/`)
-- ADR 0004 — Backend dispatch design (planned; deferred until a second
-  backend exists; the options are compared in
-  `docs/research/backend-dispatch-options.md`)
+- ADR 0004 — Backend dispatch and the Metal backend (accepted; implemented in
+  `accelerators/`)
 - ADR 0005 — RoPE layout, boundary and table contract (accepted; implemented as
   `ops::rope`)
 - ADR 0006 — Attention composition (accepted; implemented in `models/`)

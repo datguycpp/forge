@@ -159,3 +159,13 @@ them. `fixtures` rewrites both.
 
 Tools, stop strings, batching, other templates, an option for the memory cap,
 Windows.
+
+## Amendment (F-24): `--backend`
+
+`--backend auto|cpu|metal`, default `auto` (ADR 0004). A Metal request that cannot
+be met is an error before any model file is read. After a fallback the program says
+so on standard error. `--no-cache` runs on the CPU, and together with
+`--backend metal` it is a usage error. `--stats` names the backend and adds the
+sequence memory, and on the GPU the shared and copied weight bytes, the completed
+command buffers, the GPU time of the answer and the peak memory with GPU buffers,
+which the resident set does not include.

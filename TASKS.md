@@ -132,6 +132,17 @@ runtime language, with measured improvements.
 | R-6 | The real C interface and Rust wrappers in place of the stub: load, sessions, prefill, decode, sampling, cancellation; measured overhead (ADR 0017) | forge | done | F-22, R-5 |
 | F-27 | The loader reads weights instead of mapping the file: a file shortened during loading is an error, not a crash (ADR 0011, ADR 0014) | forge | done | F-19 |
 
+## Milestone M6 — Hardware acceleration (Phase 6)
+
+Goal: correct inference on the Apple GPU, held to the same references as the CPU.
+The CPU half of the phase was F-15.
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| F-23 | Metal device layer and matmul kernels, CI's GPU limits (ADR 0004) | forge | done | P-2 |
+| F-24 | The decoder on the GPU; backend choice in the CLI, C interface and Rust (ADR 0004) | forge | done | F-22, F-23, R-6 |
+| F-25 | CPU and GPU measured against each other; default backend; Phase 6 closed | forge | done | F-24 |
+
 ## Completed
 
 - [x] I-1 — Bootstrap repo, docs, build+CI skeleton (forge/bob)

@@ -356,13 +356,14 @@ def run_greedy(args):
             if system:
                 command += ["--system", system]
             began = time.time()
-            done = subprocess.run(command, input=text.encode(), capture_output=True, check=True)
+            done = subprocess.run(command + ["--backend", args.backend], input=text.encode(),
+                                  capture_output=True, check=True)
             log = done.stderr.decode()
             lines = dict(line.split(":", 1) for line in log.splitlines()
                          if line.startswith(("prompt ids:", "output ids:")))
             forge_prompt = [int(i) for i in lines["prompt ids"].split()]
             forge = [int(i) for i in lines["output ids"].split()]
-            # The same run with the whole sequence recomputed at every step.
+            # The same run with the whole sequence recomputed at every step, on the CPU.
             plain = subprocess.run(command + ["--no-cache"], input=text.encode(),
                                    capture_output=True, check=True)
             plain_ids = next(line for line in plain.stderr.decode().splitlines()
@@ -424,7 +425,7 @@ def run_bench(args):
             done = subprocess.run(
                 [args.forge, "--model", args.model, "--raw", "--prompt", "-", "--greedy",
                  "--repetition-penalty", "1.1", "--max-tokens", "32", "--stats"]
-                + (["--no-cache"] if args.no_cache else []),
+                + (["--no-cache"] if args.no_cache else ["--backend", args.backend]),
                 input=(BENCH_SENTENCE * repeats).encode(), capture_output=True, check=True)
             stats = {}
             for line in done.stderr.decode().splitlines():
@@ -454,6 +455,7 @@ def main():
     greedy.add_argument("--tokens", type=int, default=64)
     greedy.add_argument("--threads", type=int, default=4)
     greedy.add_argument("--only")
+    greedy.add_argument("--backend", default="auto", choices=("auto", "cpu", "metal"))
     fixtures = commands.add_parser("fixtures")
     fixtures.add_argument("--tiny", required=True)
     bench = commands.add_parser("bench")
@@ -462,6 +464,7 @@ def main():
     bench.add_argument("--repeats", default="1,25,100")
     bench.add_argument("--trials", type=int, default=3)
     bench.add_argument("--no-cache", action="store_true")
+    bench.add_argument("--backend", default="auto", choices=("auto", "cpu", "metal"))
     args = parser.parse_args()
     run = {"chat": run_chat, "greedy": run_greedy, "fixtures": write_fixtures,
            "bench": run_bench}[args.command]

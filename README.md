@@ -7,10 +7,10 @@ computation and transformer execution engine — no third-party inference engine
 
 ## Status
 
-Phases 1 to 5 are complete: the tensor library, the transformer, loading a
-pretrained model, generating text, and cached inference. FORGE runs
-Qwen2.5-0.5B-Instruct on the CPU, from the command line or from Rust. There is no
-GPU backend yet (Phase 6).
+Phases 1 to 6 are complete: the tensor library, the transformer, loading a
+pretrained model, generating text, cached inference, and the Apple GPU. FORGE runs
+Qwen2.5-0.5B-Instruct on the CPU or on the GPU of an Apple silicon Mac, from the
+command line or from Rust.
 
 What works today:
 
@@ -29,6 +29,9 @@ What works today:
   BF16 to F32 conversion (ADR 0011).
 - **`text/`**: the Qwen2.5 tokenizer, read from the model's `tokenizer.json`, with
   the same ids as the reference (ADR 0012).
+- **`accelerators/`**: the choice of backend, and the whole decoder in Metal
+  compute kernels on one shared copy of the weights (ADR 0004).
+  [CPU and GPU compared](docs/benchmarks/2026-12-25-metal.md).
 - **`cli/`**: the `forge` program, for single prompts and chat (ADR 0015).
 - **`ffi/`**: a C interface and a Rust crate that load a model and run sessions
   on it (ADR 0017). It works on token ids; there is no scheduler or server yet.
@@ -51,7 +54,7 @@ current task board.
 | `text/` | Tokenizer and chat template |
 | `cli/` | The `forge` command-line program |
 | `runtime/` | Inference lifecycle, KV cache, scheduling, continuous batching, sessions |
-| `accelerators/` | CPU (first), Metal, CUDA backends |
+| `accelerators/` | Choice of backend; Metal (CUDA later) |
 | `server/` | HTTP API, OpenAI-compatible endpoints, streaming |
 | `lab/` | Benchmarks, profiling, numerical comparison tools |
 | `tools/` | Weight conversion, model inspection (Python) |
@@ -77,6 +80,10 @@ FORGE_MODEL_DIR=/path/to/qwen2.5-0.5b-instruct ctest --test-dir build
 
 The per-layer check of the real model also needs `FORGE_REFERENCE_DIR`, an F64
 reference of about 4.3 GB made by `tools/reference_qwen2.py` (ADR 0014).
+
+On a Mac the GPU tests run by themselves; elsewhere they skip. `FORGE_REQUIRE_METAL=1`
+makes a missing GPU a failure. With both directories set, the real model is also
+checked on the GPU, which takes about two minutes.
 
 ### Rust FFI crate (R-5, ADR 0007 §6)
 
@@ -113,7 +120,9 @@ build/forge --model /path/to/qwen2.5-0.5b-instruct --prompt "What is the capital
 build/forge --model /path/to/qwen2.5-0.5b-instruct    # chat: /reset, /exit
 ```
 
-`build/forge --help` lists the options.
+The program uses the Apple GPU when there is one. `--backend cpu` or
+`--backend metal` chooses; `--stats` shows what ran. `build/forge --help` lists
+the options.
 
 ## Development environment
 

@@ -1,6 +1,6 @@
 # ADR 0004: Backend dispatch and the Metal backend (Phase 6)
 
-Status: accepted; implementation in steps F-23 to F-26. Input:
+Status: accepted; implemented by F-23 to F-25. Input:
 `docs/research/backend-dispatch-options.md`.
 
 Sources, read 2026-12-25:
@@ -45,6 +45,12 @@ says why. Only `auto` may choose, and the program says what it chose and, after
 a fallback, why. That includes a model the GPU decoder cannot run (a head
 dimension above 256), which is known once the model is read. Nothing falls back
 in the middle of a sequence.
+
+The command line's default is `auto`. On the M4 the GPU reaches the first token
+1.6 to 2 times sooner from 226 prompt tokens on, and decodes within 5 to 7 % of the
+CPU either way; for prompts below about 100 tokens the CPU is 10 to 20 ms ahead
+(`docs/benchmarks/2026-12-25-metal.md`). In Rust, `Model::load` stays on the CPU,
+so that existing callers keep their bits.
 
 ## 3. Memory
 

@@ -47,12 +47,19 @@ inference-capable release.
   (F-22, ADR 0016). Their logits have the same bits as the uncached decoder's.
   Nothing is allocated after construction, and a call can be cancelled between
   layers.
+- Metal backend (F-23, F-24, ADR 0004): the whole decoder with its KV cache on the
+  Apple GPU, on one copy of the weights in shared memory. `forge --backend
+  auto|cpu|metal`, Rust `Model::load_on`, and statistics from completed command
+  buffers. The tolerance row `metal_model_logits` and `forge_metal_info`.
 - Lab program `forge_layout_copies` with a report on what the block's layout
   copies cost (I-5), and a research note on backend dispatch (P-2).
 
 ### Changed
+- `forge_model_load` takes the backend, `forge_model_info_t` has new fields and
+  `forge_session_stats` is new (F-24).
 - The `forge` program uses the KV cache, and a chat turn only computes what is new
-  in it (F-22). `--no-cache` recomputes everything, with the same output.
+  in it (F-22). `--no-cache` recomputes everything on the CPU, with the same output
+  as `--backend cpu`.
 - A `generation_config.json` whose temperature, top-p or repetition penalty is so
   small that it becomes zero as a float is refused (R-6).
 - An undefined-behaviour report now fails the sanitizer build's tests (F-22).

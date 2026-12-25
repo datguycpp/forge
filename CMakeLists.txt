@@ -402,6 +402,56 @@ if(FORGE_BUILD_TESTS)
   gtest_discover_tests(forge_cached_contract_tests)
 endif()
 
+# --- Metal backend (ADR 0004) -------------------------------------------------
+# On other platforms the same interface is built and reports that there is no
+# Metal. The kernels are compiled at run time from the embedded source.
+add_library(forge_metal STATIC)
+target_include_directories(forge_metal PUBLIC accelerators/include)
+target_link_libraries(forge_metal PUBLIC forge::models)
+if(APPLE)
+  enable_language(OBJCXX)
+  set(CMAKE_OBJCXX_STANDARD 20)
+  set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+  set(forge_metal_kernels
+    accelerators/metal/kernels/matmul.metal
+  )
+  set(forge_metal_source "")
+  foreach(file ${forge_metal_kernels})
+    file(READ ${file} text)
+    string(APPEND forge_metal_source "${text}\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${file})
+  endforeach()
+  file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/forge_metal_source.inc
+    CONTENT "R\"FORGEMSL(@forge_metal_source@)FORGEMSL\"\n" @ONLY)
+  target_sources(forge_metal PRIVATE
+    accelerators/metal/context.mm
+    accelerators/metal/commands.mm
+  )
+  target_include_directories(forge_metal PRIVATE ${CMAKE_BINARY_DIR}/generated)
+  target_compile_options(forge_metal PRIVATE -fobjc-arc)
+  target_link_libraries(forge_metal PUBLIC "-framework Foundation"
+                                           "-framework Metal")
+else()
+  target_sources(forge_metal PRIVATE accelerators/metal/unavailable.cpp)
+endif()
+add_library(forge::metal ALIAS forge_metal)
+
+# Prints what the GPU can do and tries every kernel; CI runs it.
+add_executable(forge_metal_info lab/metal_info.cpp)
+target_link_libraries(forge_metal_info PRIVATE forge::metal)
+target_include_directories(forge_metal_info PRIVATE accelerators/metal)
+
+if(FORGE_BUILD_TESTS)
+  add_executable(forge_metal_tests
+    tests/metal/context_test.cpp
+    tests/metal/matmul_test.cpp
+  )
+  target_link_libraries(forge_metal_tests PRIVATE forge::metal GTest::gtest_main)
+  target_include_directories(forge_metal_tests PRIVATE tests accelerators/metal)
+  # A hanging GPU must not hold up a run.
+  gtest_discover_tests(forge_metal_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # --- Benchmarks (I-4) --------------------------------------------------------
 # M1 baseline: the naive kernels measured as the permanent "before" for
 # Phases 5-6. No optimization claims live here (see docs/benchmarks/).

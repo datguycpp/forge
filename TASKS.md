@@ -100,6 +100,9 @@ decoder).
   - *What switching takes:* a new ADR that amends ADR 0007.
   - *Until then:* keep the C interface in `forge_ffi.h` language-neutral, so a
     change of caller does not touch the C++ side.
+- **Apple Neural Engine** (user decision, 2026-12-26): an experiment at the end of
+  the roadmap, after the other milestones (P-3). An optional backend at most,
+  never the default, and only through public Apple frameworks.
 
 ## Milestone M3 — Pretrained model support (Phase 3)
 
@@ -150,11 +153,17 @@ against the F32 and F64 references (ADR 0018).
 
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
-| F-28 | Weight types and block formats: contracts, quantizer, BF16 and Q8/Q4 matmul on the CPU (ADR 0018) | forge | in progress | F-15 |
-| F-29 | Sharded Safetensors (`model.safetensors.index.json`) | forge | in progress | F-27 |
-| F-30 | Quantize while loading; weight type in the CLI, C interface and Rust; memory check for the chosen type | forge | open | F-28, F-29 |
-| F-31 | BF16, Q8 and Q4 on the GPU | forge | open | F-28 |
-| F-32 | Quality and speed of every weight type on two models; default type; Phase 7 closed | forge | open | F-30, F-31 |
+| F-28 | Weight types and block formats: contracts, quantizer, BF16 and Q8/Q4 matmul on the CPU (ADR 0018) | forge | done | F-15 |
+| F-29 | Sharded Safetensors (`model.safetensors.index.json`) | forge | done | F-27 |
+| F-30 | Quantize while loading; weight type in the CLI, C interface and Rust; memory check for the chosen type | forge | done | F-28, F-29 |
+| F-31 | BF16, Q8 and Q4 on the GPU | forge | done | F-28 |
+| F-32 | Quality and speed of every weight type on two models; default type; Phase 7 closed | forge | in progress | F-30, F-31 |
+
+## After the other milestones
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| P-3 | Experiment: one transformer block on the Apple Neural Engine through Core ML or Core AI; speed, power and accuracy against Metal and the CPU; go or no-go (ROADMAP) | — | open | Phases 7 to 10 |
 
 ## Completed
 

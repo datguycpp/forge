@@ -8,10 +8,10 @@ Status: accepted (F-19). Builds on ADR 0010 (decoder), ADR 0011 (formats) and AD
 
 - **Exact tensor set.** The Qwen2 names (`model.embed_tokens.weight`, `model.layers.N.…`, `model.norm.weight`, `lm_head.weight` when untied). A missing tensor, a tensor nothing asked for, a wrong shape or a dtype other than BF16 or F32 is an error that names the tensor. Every tensor is checked before the first one is allocated.
 - **Tied head.** With `tie_word_embeddings`, a stored `lm_head.weight` is accepted only when its dtype, shape and bytes equal those of the embedding, and it is then ignored. Otherwise one of the two would be silently unused, so it is an error.
-- **Sharded files** are refused by name. The target model is one file.
+- **Sharded files** are refused by name. The target model is one file. (Read since F-29, ADR 0018.)
 - **Non-finite weights** are refused, naming the tensor. The reference libraries load them; here a NaN in a weight means a damaged file, and it would otherwise surface as nonsense text.
 - **`generation_config.json`** may be absent. One that exists but cannot be examined or parsed is an error, because its stop tokens take precedence over those in `config.json`.
-- **Conversion.** Everything becomes F32 in memory the result owns. Matrices are transposed from the file's `[out, in]` to `[in, out]`, the embedding to `[d_model, vocab]`. Each task reads its rows with `pread()` into a reusable per-thread buffer and the file is closed before `load_model` returns, so no view into it escapes and shortening the file during or after loading gives `ParseError` rather than SIGBUS (ADR 0011 §4). The remaining risk is a file rewritten in place while it loads.
+- **Conversion.** (Matrices can be held in other types since ADR 0018.) Everything becomes F32 in memory the result owns. Matrices are transposed from the file's `[out, in]` to `[in, out]`, the embedding to `[d_model, vocab]`. Each task reads its rows with `pread()` into a reusable per-thread buffer and the file is closed before `load_model` returns, so no view into it escapes and shortening the file during or after loading gives `ParseError` rather than SIGBUS (ADR 0011 §4). The remaining risk is a file rewritten in place while it loads.
 - **Threads.** Plain `std::thread`s (Apple's libc++ has no `std::jthread`), at most 8 by default, sharing a task list of about 256k elements each. The result does not depend on the count.
 - **Memory.** A model whose F32 weights exceed physical memory is refused from the config alone, with a message. Free memory is not guessed at. The peak is the F32 weights plus a few MiB of conversion buffers (2.04 GB resident for the 0.5B model; [measurements](../benchmarks/2026-12-25-model-loading.md)).
 - **Nothing partial.** Errors are exceptions; no `LoadedModel` exists until every tensor is converted and `validate_decoder_weights` has passed.
@@ -134,4 +134,4 @@ python -I tools/compare_reference.py "$FORGE_REFERENCE_DIR" out/tf64p out/tf64 o
 
 - x86-64 on the real model. CI runs the tiny models there only.
 - Prompts longer than 2048 tokens.
-- Sharded checkpoints.
+- Sharded checkpoints (added by F-29).

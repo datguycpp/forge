@@ -55,8 +55,10 @@ Dependency direction: `server → runtime → models → core`; `formats` feeds
 - `Tensor`: value handle over ref-counted opaque `Storage` plus view metadata
   (dtype, sizes, strides, byte offset); owning `empty()` and non-owning
   `view()` (writable and read-only overloads) are one type. Implemented.
-- `DType`: F32 only for M1; fp16/bf16/int8/int4 added in Phase 7 additively.
-  Implemented.
+- `DType`: F32, and for weight matrices BF16, Q8 and Q4 (ADR 0018). Q8 and Q4 are
+  blocks of 32 inputs by 64 outputs with one BF16 scale per output, in the same
+  layout for the CPU and the GPU. Only the decoders' matmul and embedding read
+  them; every op works on F32.
 - `Allocator`: injectable, borrowed, must outlive every Storage it allocated;
   `CpuAllocator` over aligned operator new at 64-byte alignment. Implemented.
 - Backends (ADR 0004): what is dispatched is a whole sequence,
@@ -92,8 +94,10 @@ Dependency direction: `server → runtime → models → core`; `formats` feeds
   The decoder works on raw pointers (`core/src/raw_ops.hpp`, shared with the ops)
   and allocates nothing after construction.
 - `models::load_model` (ADR 0014): a model directory to `DecoderWeights`. The set
-  of tensors must be exactly the expected one. Every tensor is copied out as F32,
-  matrices transposed, and the file is read in pieces, never mapped.
+  of tensors must be exactly the expected one. Matrices are transposed and held
+  as `WeightType` says: as stored, F32, BF16, INT8 or INT4 (ADR 0018); vectors are
+  F32. The files are read and converted in pieces, never mapped, and no matrix
+  exists in F32 on the way to a smaller type.
 - The caller owns every buffer (`AttentionScratch`, `BlockScratch`, `out`), and
   all checks run before the first write.
 
@@ -119,7 +123,7 @@ Dependency direction: `server → runtime → models → core`; `formats` feeds
 ### Model files (`formats/`, ADR 0011)
 
 - `parse_json`, `load_model_config`, `load_generation_config`,
-  `SafetensorsFile`: every file is untrusted. Sizes, offsets and depth are
+  `SafetensorsFile`, `TensorFiles` (one file, or shards with an index): every file is untrusted. Sizes, offsets and depth are
   checked before use, and any defect is a `ParseError`.
 - `SafetensorsFile` reads the header when opened and tensor bytes on request; the
   file is never mapped. `convert_to_f32` and `transpose_to_f32` make F32 of them.
@@ -205,6 +209,8 @@ Dependency direction: `server → runtime → models → core`; `formats` feeds
 - ADR 0016 — KV cache and cached decoder (accepted; implemented in `models/`)
 - ADR 0017 — Runtime surface of the C interface, amends ADR 0007 (accepted;
   implemented in `ffi/`)
+- ADR 0018 — Weight types and quantization (accepted; implemented in `core/`,
+  `models/` and `accelerators/`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
   (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`
   (language splits in other engines); benchmarks under `docs/benchmarks/`.

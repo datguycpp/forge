@@ -120,7 +120,7 @@ penalties). The first token of a 901-token prompt comes after 0.44 s instead of
 0.79 s; decoding is limited by memory bandwidth and about as fast as on the CPU.
 CI runs the kernels and small models on a virtual GPU, not the real model.
 
-## Phase 7: Quantization — PLANNED
+## Phase 7: Quantization — IN PROGRESS
 
 FP16/BF16, INT8, INT4, quantized matmul, accuracy/performance comparisons.
 
@@ -145,3 +145,20 @@ Tensor parallelism, model partitioning, multi-device execution. Explicitly
 non-goal until single-device execution works end to end.
 
 **Exit criteria:** Inference across multiple devices.
+
+## Experiment: Apple Neural Engine — PLANNED
+
+After the phases above, not before. Run one transformer block on the Apple
+Neural Engine (ANE) through a public Apple framework: Core ML, or its successor
+Core AI, which is in the macOS 27.3 SDK. Compare speed, power and accuracy with
+the Metal and CPU backends.
+
+- **Go or no-go:** it becomes an optional backend only if it clearly saves power
+  at acceptable speed and accuracy. It is never the default.
+- **To check then:** there is no public interface for programming the ANE
+  directly; the framework decides where work runs; fixed shapes suit it best;
+  16-bit arithmetic needs tolerance rows of its own. How much control Core AI
+  gives has not been checked.
+- **Own-engine rule:** the maths would run in Apple's framework instead of FORGE's
+  kernels. An ADR on how that fits comes first.
+- Private Apple interfaces are not used in the product.

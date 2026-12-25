@@ -51,12 +51,20 @@ inference-capable release.
   Apple GPU, on one copy of the weights in shared memory. `forge --backend
   auto|cpu|metal`, Rust `Model::load_on`, and statistics from completed command
   buffers. The tolerance row `metal_model_logits` and `forge_metal_info`.
+- Weight matrices in BF16, INT8 or INT4 on the CPU and the GPU (F-28, F-30, F-31,
+  ADR 0018): `forge --weights auto|f32|bf16|int8|int4`, Rust `Model::load_with`.
+  INT8 and INT4 change the output and are only used when asked for.
+- Models split over several Safetensors files (F-29).
+- Lab program `forge_quality`: divergence, agreement and perplexity of a weight
+  type (F-32).
 - Lab program `forge_layout_copies` with a report on what the block's layout
   copies cost (I-5), and a research note on backend dispatch (P-2).
 
 ### Changed
-- `forge_model_load` takes the backend, `forge_model_info_t` has new fields and
-  `forge_session_stats` is new (F-24).
+- Weights stored as BF16 stay BF16 in memory: half the memory, and on the CPU the
+  same bits as before (F-30). `--weights f32` gives the old behaviour.
+- `forge_model_load` takes the backend and the weight type, `forge_model_info_t`
+  has new fields and `forge_session_stats` is new (F-24, F-30).
 - The `forge` program uses the KV cache, and a chat turn only computes what is new
   in it (F-22). `--no-cache` recomputes everything on the CPU, with the same output
   as `--backend cpu`.

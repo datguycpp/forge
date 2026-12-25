@@ -38,10 +38,12 @@ control tokens.
 
 ## Generation loop
 
-Prompt ids, then per new token: one forward pass over the whole sequence (no
-KV cache), the logits of the last position, the sampler, the stop checks, the
-stream decoder, the output. The forward pass is behind `cli::LogitsSource`;
-Phase 5 replaces that class. Tests use a scripted source.
+Prompt ids, then per new token: one forward pass, the logits of the last
+position, the sampler, the stop checks, the stream decoder, the output. The
+forward pass is behind `cli::LogitsSource`. The default source uses a KV cache
+(ADR 0016): it runs only the ids the cache does not hold yet. `--no-cache`
+runs the decoder over the whole sequence at every step, as Phase 4 did; both
+give the same bits. Tests use a scripted source.
 
 - **History** for the repetition penalty is the prompt and the generated ids.
 - **Stops:** every EOS id of `generation_config.json` and of `config.json`
@@ -56,11 +58,12 @@ Phase 5 replaces that class. Tests use a scripted source.
   text, so the next turn does not contain it.
 - **Context.** Prompt plus new tokens stay within `max_position_embeddings`. A
   prompt that leaves no room for one token is refused before any work.
-- **Memory.** The uncached attention buffers grow with the square of the
-  length. The decoder workspace is capped at half of the physical memory
-  (there is no option). A prompt whose workspace exceeds it is refused; an
-  answer that would is cut short, and the reason says so. Mapped weights, the
-  F32 copy and the tokenizer are not part of the cap.
+- **Memory.** The KV cache and the decoder's scratch grow with the length, and
+  are capped together at half of the physical memory (there is no option).
+  With `--no-cache` the cap holds the uncached workspace, which grows with the
+  square of the length. A prompt that needs more is refused; an answer that
+  would is cut short, and the reason says so. Mapped weights, the F32 copy and
+  the tokenizer are not part of the cap.
 
 Nothing is ever dropped to make a conversation fit. A turn that does not fit is
 refused, the conversation is kept as it was, and the message offers `/reset`.
@@ -155,5 +158,5 @@ them. `fixtures` rewrites both.
 
 ## Not covered
 
-Tools, stop strings, batching, a KV cache, other templates, an option for the
-memory cap, Windows.
+Tools, stop strings, batching, other templates, an option for the memory cap,
+Windows.

@@ -44,6 +44,12 @@ Floors measured in the benign N(0,1) regime against F64 references computed from
 
 The lane sums are the more accurate at every depth measured.
 
+**Sampling (additive, ADR 0013 §7).** Filtered probabilities are not a tensor
+op and have no row in `tests/fixtures.hpp`. Their bound is element-relative
+against an F64 reference, `|got − ref| ≤ 1e-10 · ref + 1e-300`, with the same
+set of tokens required. Largest relative difference measured: 3.35e-12.
+Existing rows are unchanged.
+
 Per-op non-finite and regime declarations (populating the row fields):
 
 - **silu — declared.** `silu(+Inf) = +Inf` (identity-comparable in F32 and F64), `silu(−Inf) = NaN` (the −Inf/Inf indeterminate; the F64 reference produces the same NaN), `silu(NaN) = NaN`. The row declares actual naive-kernel behaviour rather than forcing a saturation branch for inputs inference never feeds. Value comparison is regime-bound: valid only while `−x < 88.72` (the F32 `exp` overflow boundary, ln(F32max)). Below it the F32 kernel correctly saturates to −0 while the F64 reference keeps a tiny finite value (at x=−100: kernel −0, ref −3.72e-42, a ~9e4x row failure); the positive extreme is safe (at x=+100 both precisions return exactly x). The regime bound governs **value** comparison only: declared non-finite inputs compare by kind+position identity and are exempt from the bound, while finite inputs beyond the bound remain forbidden — the two row fields interact, not contradict (`ops.hpp` states the same rule; `silu_nonfinite.frgv` is the in-tree witness).

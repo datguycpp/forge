@@ -31,11 +31,15 @@ inference-capable release.
 - Formats library `forge::formats`: a strict JSON parser, model and generation
   config, a read-only Safetensors reader, and BF16 to F32 conversion with an
   optional transpose (F-17, ADR 0011). Files are treated as untrusted input.
+- Text library `forge::text`: the byte-level BPE tokenizer of Qwen2.5, read from
+  the model's `tokenizer.json`, with streaming decode (F-18, ADR 0012).
+  `tools/compare_tokenizer.py` compares it with the reference tokenizers.
 - Lab program `forge_layout_copies` with a report on what the block's layout
   copies cost (I-5), and a research note on backend dispatch (P-2).
 
 ### Changed
-- CI uses `actions/checkout` v7 (I-7).
+- CI uses `actions/checkout` v7 (I-7), and runs the sanitized C++ tests four at a
+  time (F-18).
 - F-15: `matmul` uses blocked kernels for SME2, NEON, AVX2+FMA, SSE2 or portable
   C++, chosen at run time. On an Apple M4, one Qwen2.5-0.5B-sized block went
   from 12.8 ms to 0.71 ms at sequence length 1, and from 6.32 s to 15.5 ms at 512

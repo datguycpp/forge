@@ -54,7 +54,7 @@ Initial target: **Qwen2.5-0.5B-Instruct**. Validate against a trusted
 reference implementation.
 
 - [x] JSON, config and Safetensors readers, BF16 to F32 at load (F-17, ADR 0011)
-- [ ] Tokenizer (F-18)
+- [x] Tokenizer with ids equal to the reference's (F-18, ADR 0012)
 - [ ] Weight mapping and validation of the real model (F-19)
 
 **Exit criteria:** Load and execute a real pretrained model.

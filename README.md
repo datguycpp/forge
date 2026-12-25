@@ -24,6 +24,8 @@ What works today:
   0010). It has been run on random weights only.
 - **`formats/`**: readers for JSON, `config.json` and Safetensors files, with
   BF16 to F32 conversion (ADR 0011).
+- **`text/`**: the Qwen2.5 tokenizer, read from the model's `tokenizer.json`, with
+  the same ids as the reference (ADR 0012).
 - **`ffi/`**: a C interface and a Rust crate that uses it. This is a proof of
   the boundary against a stub backend, not a runtime.
 - **Validation**: every op and every stage of the decoder is compared with F64
@@ -42,6 +44,7 @@ current task board.
 | `models/` | Attention and transformer blocks, model architecture definitions (Llama/Qwen/Mistral families, later MoE) |
 | `ffi/` | C interface and the Rust crate that uses it |
 | `formats/` | Weight loading: Safetensors first, then GGUF |
+| `text/` | Tokenizer |
 | `runtime/` | Inference lifecycle, KV cache, scheduling, continuous batching, sessions |
 | `accelerators/` | CPU (first), Metal, CUDA backends |
 | `server/` | HTTP API, OpenAI-compatible endpoints, streaming |

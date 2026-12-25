@@ -33,6 +33,8 @@ made and recorded in ADRs.
 │  core/     tensors, shapes/strides/dtypes, ops,    │
 │            matmul                                  │
 ├────────────────────────────────────────────────────┤
+│  text/     tokenizer                               │
+├────────────────────────────────────────────────────┤
 │  formats/  safetensors (first), GGUF               │
 ├────────────────────────────────────────────────────┤
 │  accelerators/  CPU → Metal → CUDA, behind a       │
@@ -94,6 +96,15 @@ through backend interfaces, never called directly by model logic.
   a warning.
 - `printable` escapes file text before it reaches a message or a terminal.
 
+### Tokenizer (`text/`, ADR 0012)
+
+- `text::Tokenizer`: immutable and shareable between threads. `encode` runs added
+  tokens, NFC, the split pattern and byte-level BPE; `StreamDecoder` returns text
+  as tokens arrive and never part of a character.
+- A `tokenizer.json` that asks for anything not implemented is refused.
+- `encode(text, false)` never yields a special token, whatever the file says. This
+  is the boundary that keeps user text from forging chat turns.
+
 ### C interface and Rust crate (`ffi/`, ADR 0007)
 
 - `ffi/include/forge_ffi.h`: a small C interface with opaque handles, status
@@ -138,6 +149,7 @@ through backend interfaces, never called directly by model logic.
   implemented in `models/`)
 - ADR 0011 — Model file formats and trust model (accepted; implemented in
   `formats/`)
+- ADR 0012 — Tokenizer (accepted; implemented in `text/`)
 - ADR 0013 — Sampling (accepted; implemented in `core/src/sampling.cpp`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
   (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`

@@ -152,8 +152,9 @@ output can differ where two tokens are nearly tied.
 ## 6. Files
 
 **Quantized while loading**, a slice of a matrix at a time: per thread, only the
-slice being converted (about 2^18 weights) exists in F32. Whether writing a
-quantized file would pay is decided from the measured load time (F-32).
+slice being converted (about 2^18 weights) exists in F32. There is no
+quantized file format: converting while loading is faster than loading F32 (F-32,
+[report](../benchmarks/2026-12-26-quantization.md)).
 
 **Sharded models** are read through `formats::TensorFiles`. The index is as
 untrusted as the shards: names cannot leave the directory, the index and the
@@ -170,7 +171,8 @@ otherwise. It changes no result on the CPU and is the default of the command
 line, the C interface and Rust. `LoadOptions` itself defaults to F32, which the
 uncached reference decoder needs. `int8` and `int4` change the output and are
 only ever used when asked for: `--weights` in the command line, a parameter of
-`forge_model_load`, `Model::load_with` in Rust.
+`forge_model_load`, `Model::load_with` in Rust. The measurements behind this are in
+the [report](../benchmarks/2026-12-26-quantization.md).
 
 `forge_model_load` gets the parameter instead of a second function because the
 interface is at its limit of 20 (ADR 0017); nothing outside this repository uses

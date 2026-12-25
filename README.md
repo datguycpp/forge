@@ -7,10 +7,11 @@ computation and transformer execution engine — no third-party inference engine
 
 ## Status
 
-Phases 1 to 6 are complete: the tensor library, the transformer, loading a
-pretrained model, generating text, cached inference, and the Apple GPU. FORGE runs
-Qwen2.5-0.5B-Instruct on the CPU or on the GPU of an Apple silicon Mac, from the
-command line or from Rust.
+Phases 1 to 7 are complete: the tensor library, the transformer, loading a
+pretrained model, generating text, cached inference, the Apple GPU, and
+quantization. FORGE runs Qwen2.5-0.5B-Instruct and Qwen2.5-1.5B-Instruct on the CPU
+or on the GPU of an Apple silicon Mac, from the command line or from Rust, with
+weights in F32, BF16, INT8 or INT4.
 
 What works today:
 
@@ -25,13 +26,16 @@ What works today:
   uses: grouped-query attention, q/k/v biases, norm gains, tied embeddings (ADR
   0010), the same decoder with a KV cache and identical output (ADR 0016), and a
   loader for the published model files (ADR 0014).
-- **`formats/`**: readers for JSON, `config.json` and Safetensors files, with
-  BF16 to F32 conversion (ADR 0011).
+- **`formats/`**: readers for JSON, `config.json` and Safetensors files, one file or
+  shards, with conversion between BF16 and F32 (ADR 0011).
 - **`text/`**: the Qwen2.5 tokenizer, read from the model's `tokenizer.json`, with
   the same ids as the reference (ADR 0012).
 - **`accelerators/`**: the choice of backend, and the whole decoder in Metal
   compute kernels on one shared copy of the weights (ADR 0004).
   [CPU and GPU compared](docs/benchmarks/2026-12-25-metal.md).
+- **Weight types**: BF16, INT8 and INT4 matrices on the CPU and the GPU, converted
+  while loading (ADR 0018).
+  [What each costs and saves](docs/benchmarks/2026-12-26-quantization.md).
 - **`cli/`**: the `forge` program, for single prompts and chat (ADR 0015).
 - **`ffi/`**: a C interface and a Rust crate that load a model and run sessions
   on it (ADR 0017). It works on token ids; there is no scheduler or server yet.
@@ -109,9 +113,10 @@ FORGE_CORE_LIB_DIR=$PWD/build cargo run --release --locked \
 
 ## Run
 
-`forge` needs the published files of Qwen2.5-0.5B-Instruct in one directory:
-`config.json`, `generation_config.json`, `tokenizer.json`,
-`tokenizer_config.json` and `model.safetensors`.
+`forge` needs the published files of Qwen2.5-0.5B-Instruct or
+Qwen2.5-1.5B-Instruct in one directory: `config.json`, `generation_config.json`,
+`tokenizer.json`, `tokenizer_config.json` and `model.safetensors`, or its shards
+with `model.safetensors.index.json`.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -120,9 +125,23 @@ build/forge --model /path/to/qwen2.5-0.5b-instruct --prompt "What is the capital
 build/forge --model /path/to/qwen2.5-0.5b-instruct    # chat: /reset, /exit
 ```
 
-The program uses the Apple GPU when there is one. `--backend cpu` or
-`--backend metal` chooses; `--stats` shows what ran. `build/forge --help` lists
-the options.
+The program uses the Apple GPU when there is one (macOS 14 or later). `--backend
+cpu` or `--backend metal` chooses; `--stats` shows what ran. `build/forge --help`
+lists the options.
+
+`--weights` chooses how the weights are held. The default keeps the BF16 of the
+published files and changes nothing in the output. For Qwen2.5-0.5B on an Apple M4:
+
+| `--weights` | weights | tokens/s, CPU / GPU | perplexity (WikiText-2), CPU / GPU |
+|---|---|---|---|
+| `f32` | 1,884 MiB | 43 / 45 | 16.24 / 16.24 |
+| `bf16` (default) | 942 MiB | 68 / 68 | 16.24 / 16.24 |
+| `int8` | 500 MiB | 137 / 136 | 16.27 / 16.23 |
+| `int4` | 381 MiB | 155 / 160 | 17.31 / 17.26 |
+
+`int8` changes the output slightly, `int4` clearly. Long prompts are not read faster
+with them. The 1.5B model, prompt lengths and sample answers are in the
+[report](docs/benchmarks/2026-12-26-quantization.md).
 
 ## Development environment
 

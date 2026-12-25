@@ -157,7 +157,7 @@ against the F32 and F64 references (ADR 0018).
 | F-29 | Sharded Safetensors (`model.safetensors.index.json`) | forge | done | F-27 |
 | F-30 | Quantize while loading; weight type in the CLI, C interface and Rust; memory check for the chosen type | forge | done | F-28, F-29 |
 | F-31 | BF16, Q8 and Q4 on the GPU | forge | done | F-28 |
-| F-32 | Quality and speed of every weight type on two models; default type; Phase 7 closed | forge | in progress | F-30, F-31 |
+| F-32 | Quality and speed of every weight type on two models; default type; Phase 7 closed | forge | done | F-30, F-31 |
 
 ## After the other milestones
 

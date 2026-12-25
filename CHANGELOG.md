@@ -56,13 +56,15 @@ inference-capable release.
   INT8 and INT4 change the output and are only used when asked for.
 - Models split over several Safetensors files (F-29).
 - Lab program `forge_quality`: divergence, agreement and perplexity of a weight
-  type (F-32).
+  type, and a report on what each costs and saves on two models (F-32,
+  `docs/benchmarks/2026-12-26-quantization.md`).
 - Lab program `forge_layout_copies` with a report on what the block's layout
   copies cost (I-5), and a research note on backend dispatch (P-2).
 
 ### Changed
 - Weights stored as BF16 stay BF16 in memory: half the memory, and on the CPU the
   same bits as before (F-30). `--weights f32` gives the old behaviour.
+- The Metal backend needs macOS 14 (F-31).
 - `forge_model_load` takes the backend and the weight type, `forge_model_info_t`
   has new fields and `forge_session_stats` is new (F-24, F-30).
 - The `forge` program uses the KV cache, and a chat turn only computes what is new

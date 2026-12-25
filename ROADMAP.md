@@ -120,11 +120,27 @@ penalties). The first token of a 901-token prompt comes after 0.44 s instead of
 0.79 s; decoding is limited by memory bandwidth and about as fast as on the CPU.
 CI runs the kernels and small models on a virtual GPU, not the real model.
 
-## Phase 7: Quantization — IN PROGRESS
+## Phase 7: Quantization — DONE (2026-12-26)
 
 FP16/BF16, INT8, INT4, quantized matmul, accuracy/performance comparisons.
 
-**Exit criteria:** Quantized models with measured memory and quality trade-offs.
+- [x] Weight types, quantizer, BF16, Q8 and Q4 matmul on the CPU (F-28, ADR 0018)
+- [x] Models split over several files (F-29)
+- [x] Conversion while loading, choice of weight type (F-30)
+- [x] BF16, Q8 and Q4 on the GPU (F-31)
+- [x] Quality and speed measured on two models, default chosen (F-32,
+  [report](docs/benchmarks/2026-12-26-quantization.md))
+
+FP16 was left out: it is as large as BF16 and changes weights that are stored as
+BF16.
+
+**Exit criteria:** ~~Quantized models with measured memory and quality
+trade-offs.~~ Met with Qwen2.5-0.5B-Instruct and Qwen2.5-1.5B-Instruct on an Apple
+M4, on the CPU and the GPU. BF16 has the same output as F32 in half the memory and
+is the default. INT8 takes 27 % of the memory of F32 and raises perplexity by at
+most 0.4 %; INT4 takes 19 to 20 % and raises it by 5 to 7 %. Both write about three
+to four times as many tokens per second as F32, but do not read long prompts faster
+on the CPU.
 
 ## Phase 8: Inference serving — PLANNED
 

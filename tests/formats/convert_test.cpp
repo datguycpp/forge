@@ -99,6 +99,22 @@ void check_transpose(StoredDType dtype, Dim rows, Dim cols,
   ASSERT_EQ(0, n == 0 ? 0 : std::memcmp(out.data(), expected.data(), n * 4))
       << rows << "x" << cols;
 
+  // A range writes the cells of its own source rows and no others (another
+  // thread may own those).
+  for (const auto& [begin, end] : {std::pair<Dim, Dim>{0, rows / 2},
+                                   {rows / 3, rows - rows / 3},
+                                   {rows / 2, rows}}) {
+    std::vector<float> part(n, -1.0f);
+    transpose_to_f32(dtype, src.bytes(), rows, cols, begin, end, part);
+    for (std::size_t i = 0; i < n; ++i) {
+      const Dim r = static_cast<Dim>(i) % rows;  // out is [cols, rows]
+      const float want = r >= begin && r < end ? expected[i] : -1.0f;
+      ASSERT_EQ(bits(part[i]), bits(want))
+          << rows << "x" << cols << " rows [" << begin << ", " << end
+          << ") cell " << i;
+    }
+  }
+
   // In uneven pieces, out of order, the result is the same.
   std::vector<float> split(n, -1.0f);
   const Dim a = rows / 3;

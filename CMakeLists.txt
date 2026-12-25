@@ -190,6 +190,32 @@ if(FORGE_BUILD_TESTS)
   gtest_discover_tests(forge_ffi_tests)
 endif()
 
+# --- Sampling (F-20, ADR 0013) -----------------------------------------------
+# The committed golden bits need one rounding everywhere: no contraction.
+target_sources(forge_core PRIVATE core/src/sampling.cpp)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(core/src/sampling.cpp
+    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+if(FORGE_BUILD_TESTS)
+  add_executable(forge_sampling_tests
+    tests/core/sampling_test.cpp
+    tests/core/sampling_alloc_test.cpp
+  )
+  target_link_libraries(forge_sampling_tests PRIVATE forge::core GTest::gtest_main)
+  target_compile_definitions(forge_sampling_tests
+    PRIVATE FORGE_SAMPLING_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data/sampling")
+  # The full-sort reference in this file repeats the sampler's arithmetic.
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(tests/core/sampling_test.cpp
+      PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  endif()
+  gtest_discover_tests(forge_sampling_tests)
+  # Prints distributions for tools/compare_sampling.py.
+  add_executable(forge_sampling_dump tests/core/sampling_dump.cpp)
+  target_link_libraries(forge_sampling_dump PRIVATE forge::core)
+endif()
+
 # --- Benchmarks (I-4) --------------------------------------------------------
 # M1 baseline: the naive kernels measured as the permanent "before" for
 # Phases 5-6. No optimization claims live here (see docs/benchmarks/).

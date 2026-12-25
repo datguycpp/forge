@@ -1,0 +1,10 @@
+# Reference implementations used to validate FORGE and to regenerate tables and
+# fixtures (Python 3.13.7). Not needed to build or test: CI uses the committed
+# results. CONTRIBUTING.md keeps runtime tooling to the standard library and
+# NumPy; these are the oracles FORGE is compared against.
+Jinja2==3.1.6
+numpy==2.5.5
+safetensors==0.8.0
+tokenizers==0.23.3
+torch==2.16.0
+transformers==5.27.1

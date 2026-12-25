@@ -152,6 +152,7 @@ target_sources(forge_models PRIVATE
   models/src/kv_cache.cpp
   models/src/cached_decoder.cpp
   models/src/cpu_runner.cpp
+  models/src/weight_type.cpp
 )
 # core/src/raw_ops.hpp: the ops on raw pointers, internal to the two libraries.
 target_include_directories(forge_models PRIVATE core/src)
@@ -485,6 +486,9 @@ endif()
 add_library(forge::accelerators ALIAS forge_accelerators)
 
 # Prints what the GPU can do and tries every kernel; CI runs it.
+# What a weight type costs in quality (F-32): real models, run by hand.
+add_executable(forge_quality lab/quality.cpp)
+target_link_libraries(forge_quality PRIVATE forge::accelerators forge::text)
 add_executable(forge_metal_info lab/metal_info.cpp)
 target_link_libraries(forge_metal_info PRIVATE forge::accelerators)
 target_include_directories(forge_metal_info PRIVATE accelerators/metal)
@@ -492,6 +496,7 @@ target_include_directories(forge_metal_info PRIVATE accelerators/metal)
 if(FORGE_BUILD_TESTS)
   add_executable(forge_accelerators_tests
     tests/accelerators/backend_test.cpp
+    tests/lab/logit_stats_test.cpp
   )
   target_link_libraries(forge_accelerators_tests
     PRIVATE forge::accelerators GTest::gtest_main)

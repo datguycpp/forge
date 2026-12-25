@@ -125,8 +125,9 @@ void expect_transpose(const Tensor& loaded, const SafetensorsFile& file,
   for (Dim i = 0; i < in; ++i) {
     for (Dim o = 0; o < out; ++o) {
       const float want = stored(*t, o * in + i);
-      ASSERT_EQ(std::memcmp(&data[i * out + o], &want, 4), 0)
-          << "in " << i << " out " << o;
+      if (std::memcmp(&data[i * out + o], &want, 4) != 0) {
+        FAIL() << "in " << i << " out " << o;
+      }
     }
   }
 }
@@ -191,6 +192,21 @@ TEST(LoaderTiny, ConfigAndStopTokens) {
   EXPECT_EQ(c.rope_base, 10000.0);
   EXPECT_TRUE(c.tied_embeddings);
   EXPECT_EQ(model.eos_token_ids(), (std::vector<std::int64_t>{1971, 1969}));
+
+  const models::LoadedModel untied = models::load_model(kTiny / "untied");
+  const models::DecoderConfig& u = untied.config;
+  EXPECT_EQ(u.vocab, 257);
+  EXPECT_EQ(u.d_model, 12);
+  EXPECT_EQ(u.layers, 2);
+  EXPECT_EQ(u.heads, 3);
+  EXPECT_EQ(u.kv_heads, 3);
+  EXPECT_EQ(u.d_head, 4);
+  EXPECT_EQ(u.ffn, 20);
+  EXPECT_EQ(u.max_positions, 128);
+  EXPECT_EQ(u.rms_eps, 1e-2f);
+  EXPECT_EQ(u.rope_base, 500.0);
+  EXPECT_FALSE(u.tied_embeddings);
+  EXPECT_EQ(untied.eos_token_ids(), (std::vector<std::int64_t>{2, 1}));
 }
 
 class CountingAllocator : public Allocator {
@@ -415,6 +431,13 @@ TEST(LoaderTiedHead, IsAcceptedOnlyWhenItIsTheEmbedding) {
     t.back().dtype = "F16";
   });
   expect_refused(other_type, {"lm_head.weight", "differs"});
+
+  Directory other_shape("tied");
+  other_shape.edit_tensors([&](std::vector<Entry>& t) {
+    add_head(t);
+    std::swap(t.back().shape[0], t.back().shape[1]);
+  });
+  expect_refused(other_shape, {"lm_head.weight", "differs"});
 }
 
 TEST(LoaderRefuses, ShardedWeights) {
@@ -445,6 +468,42 @@ TEST(LoaderRefuses, MissingAndBadFiles) {
   EXPECT_THROW(models::load_model(kTiny / "no-such-model"), ParseError);
 }
 
+TEST(LoaderTiny, SplitsLargeMatrixConversionAcrossTasks) {
+  constexpr Dim kVocab = 50003;
+  constexpr Dim kWidth = 12;
+  constexpr std::size_t kElements =
+      static_cast<std::size_t>(kVocab) * static_cast<std::size_t>(kWidth);
+  const auto make_bytes = [&](std::uint32_t base) {
+    std::string bytes(kElements * 4, '\0');
+    for (std::size_t i = 0; i < kElements; ++i) {
+      const std::uint32_t bits = base + static_cast<std::uint32_t>(i);
+      std::memcpy(bytes.data() + i * 4, &bits, 4);
+    }
+    return bytes;
+  };
+  Directory dir("untied");
+  dir.edit_config("\"vocab_size\": 257", "\"vocab_size\": 50003");
+  dir.edit_tensors([&](std::vector<Entry>& t) {
+    Entry& emb = entry(t, "model.embed_tokens.weight");
+    emb.shape = {kVocab, kWidth};
+    emb.bytes = make_bytes(0x3F800000u);
+    Entry& head = entry(t, "lm_head.weight");
+    head.shape = {kVocab, kWidth};
+    head.bytes = make_bytes(0x40000000u);
+  });
+  const SafetensorsFile file =
+      SafetensorsFile::open(dir.path / "model.safetensors");
+  for (int threads : {1, 7}) {
+    SCOPED_TRACE(threads);
+    const models::LoadedModel model =
+        models::load_model(dir.path, {.threads = threads});
+    ASSERT_TRUE(model.weights.head.has_value());
+    expect_transpose(model.weights.embedding, file,
+                     "model.embed_tokens.weight");
+    expect_transpose(*model.weights.head, file, "lm_head.weight");
+  }
+}
+
 TEST(LoaderOptional, GenerationConfigMayBeAbsent) {
   Directory dir("tied");
   fs::remove(dir.path / "generation_config.json");
@@ -453,6 +512,105 @@ TEST(LoaderOptional, GenerationConfigMayBeAbsent) {
   const models::LoadedModel model = models::load_model(dir.path);
   EXPECT_FALSE(model.generation.has_value());
   EXPECT_EQ(model.eos_token_ids(), std::vector<std::int64_t>{7});
+}
+
+TEST(LoaderOptional, GenerationConfigEosWinsOverModelConfig) {
+  Directory dir("tied");
+  dir.edit_config("\"tie_word_embeddings\"",
+                  "\"eos_token_id\": 7,\n  \"tie_word_embeddings\"");
+  const models::LoadedModel model = models::load_model(dir.path);
+  ASSERT_TRUE(model.generation.has_value());
+  EXPECT_EQ(model.model_config.eos_token_ids, std::vector<std::int64_t>{7});
+  EXPECT_EQ(model.eos_token_ids(), (std::vector<std::int64_t>{1971, 1969}));
+}
+
+TEST(LoaderRefuses, UnexaminableOptionalOrWeightFiles) {
+  Directory bad_gen("tied");
+  const fs::path gen = bad_gen.path / "generation_config.json";
+  fs::remove(gen);
+  fs::create_symlink("generation_config.json", gen);
+  expect_refused(bad_gen, {"generation_config.json"});
+
+  Directory bad_weights("tied");
+  const fs::path weights = bad_weights.path / "model.safetensors";
+  fs::remove(weights);
+  fs::create_symlink("model.safetensors", weights);
+  expect_refused(bad_weights, {"model.safetensors"});
+
+  Directory bad_index("tied");
+  fs::remove(bad_index.path / "model.safetensors");
+  fs::create_symlink("model.safetensors.index.json",
+                     bad_index.path / "model.safetensors.index.json");
+  expect_refused(bad_index, {"model.safetensors.index.json"});
+}
+
+TEST(LoaderRefuses, NonFiniteWeights) {
+  const auto put_bf16 = [](std::string& bytes, std::size_t off,
+                           std::uint16_t bits) {
+    std::memcpy(bytes.data() + off, &bits, sizeof(bits));
+  };
+  const auto put_f32 = [](std::string& bytes, std::size_t off,
+                          std::uint32_t bits) {
+    std::memcpy(bytes.data() + off, &bits, sizeof(bits));
+  };
+
+  for (const std::uint16_t bad :
+       {std::uint16_t{0x7FC0u}, std::uint16_t{0x7F80u},
+        std::uint16_t{0xFF80u}}) {
+    SCOPED_TRACE(bad);
+    Directory first("tied");
+    first.edit_tensors(
+        [&](std::vector<Entry>& t) { put_bf16(entry(t, kQ).bytes, 0, bad); });
+    expect_refused(first, {kQ, "non-finite"});
+
+    Directory last("tied");
+    last.edit_tensors([&](std::vector<Entry>& t) {
+      std::string& bytes = entry(t, kQ).bytes;
+      put_bf16(bytes, bytes.size() - 2, bad);
+    });
+    expect_refused(last, {kQ, "non-finite"});
+
+    Directory vec("tied");
+    vec.edit_tensors([&](std::vector<Entry>& t) {
+      put_bf16(entry(t, "model.norm.weight").bytes, 0, bad);
+    });
+    expect_refused(vec, {"model.norm.weight", "non-finite"});
+  }
+
+  for (const std::uint32_t bad : {0x7FC00000u, 0x7F800000u, 0xFF800000u}) {
+    SCOPED_TRACE(bad);
+    Directory first("untied");
+    first.edit_tensors(
+        [&](std::vector<Entry>& t) { put_f32(entry(t, kQ).bytes, 0, bad); });
+    expect_refused(first, {kQ, "non-finite"});
+
+    Directory last("untied");
+    last.edit_tensors([&](std::vector<Entry>& t) {
+      std::string& bytes = entry(t, kQ).bytes;
+      put_f32(bytes, bytes.size() - 4, bad);
+    });
+    expect_refused(last, {kQ, "non-finite"});
+
+    Directory vec("untied");
+    vec.edit_tensors([&](std::vector<Entry>& t) {
+      put_f32(entry(t, "model.norm.weight").bytes, 0, bad);
+    });
+    expect_refused(vec, {"model.norm.weight", "non-finite"});
+  }
+
+  Directory finite_bf16("tied");
+  finite_bf16.edit_tensors([&](std::vector<Entry>& t) {
+    put_bf16(entry(t, kQ).bytes, 0, 0x7F7Fu);
+    put_bf16(entry(t, "model.norm.weight").bytes, 0, 0xFF7Fu);
+  });
+  EXPECT_NO_THROW(models::load_model(finite_bf16.path));
+
+  Directory finite_f32("untied");
+  finite_f32.edit_tensors([&](std::vector<Entry>& t) {
+    put_f32(entry(t, kQ).bytes, 0, 0x7F7FFFFFu);
+    put_f32(entry(t, "model.norm.weight").bytes, 0, 0xFF7FFFFFu);
+  });
+  EXPECT_NO_THROW(models::load_model(finite_f32.path));
 }
 
 TEST(LoaderRefuses, AModelLargerThanPhysicalMemory) {

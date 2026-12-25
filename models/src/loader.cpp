@@ -1,17 +1,14 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <exception>
 #include <forge/formats/convert.hpp>
 #include <forge/formats/printable.hpp>
 #include <forge/formats/safetensors.hpp>
 #include <forge/models/loader.hpp>
 #include <forge/tensor.hpp>
-#include <mutex>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -20,6 +17,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "parallel_tasks.hpp"
 
 namespace forge::models {
 namespace {
@@ -170,13 +169,42 @@ struct Task {
   Dim row_begin, row_end;  // source rows; unused for a vector
 };
 
+void require_finite(const TensorInfo& info, std::span<const std::byte> bytes) {
+  if (info.dtype == StoredDType::BF16) {
+    for (std::size_t i = 0; i < bytes.size(); i += 2) {
+      std::uint16_t bits = 0;
+      std::memcpy(&bits, bytes.data() + i, sizeof(bits));
+      if ((bits & 0x7F80u) == 0x7F80u) {
+        fail("tensor '" + formats::printable(info.name) +
+             "' has a non-finite value");
+      }
+    }
+    return;
+  }
+  for (std::size_t i = 0; i < bytes.size(); i += 4) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, bytes.data() + i, sizeof(bits));
+    if ((bits & 0x7F800000u) == 0x7F800000u) {
+      fail("tensor '" + formats::printable(info.name) +
+           "' has a non-finite value");
+    }
+  }
+}
+
 void run_task(const Task& t) {
   const Source& s = *t.source;
   const std::span<float> out(t.out,
                              static_cast<std::size_t>(forge::numel(s.shape)));
   if (s.shape.size() == 1) {
+    require_finite(*s.info, s.info->data);
     formats::convert_to_f32(s.info->dtype, s.info->data, out);
   } else {
+    const std::size_t row_bytes = static_cast<std::size_t>(s.shape[1]) *
+                                  formats::stored_dtype_size(s.info->dtype);
+    const std::size_t begin = static_cast<std::size_t>(t.row_begin) * row_bytes;
+    const std::size_t count =
+        static_cast<std::size_t>(t.row_end - t.row_begin) * row_bytes;
+    require_finite(*s.info, s.info->data.subspan(begin, count));
     formats::transpose_to_f32(s.info->dtype, s.info->data, s.shape[0],
                               s.shape[1], t.row_begin, t.row_end, out);
   }
@@ -204,39 +232,18 @@ Tensor convert_later(const Source& s, Allocator* allocator,
 }
 
 void run_tasks(const std::vector<Task>& tasks, int threads) {
-  std::atomic<std::size_t> next{0};
-  std::exception_ptr error;
-  std::mutex error_mutex;
-  const auto work = [&] {
-    try {
-      for (std::size_t i = next++; i < tasks.size(); i = next++) {
-        run_task(tasks[i]);
-      }
-    } catch (...) {
-      const std::lock_guard lock(error_mutex);
-      if (!error) error = std::current_exception();
-    }
-  };
-  // std::jthread is missing from Apple's libc++: join by hand.
-  struct Joined {
-    std::vector<std::thread> threads;
-    ~Joined() {
-      for (std::thread& t : threads) t.join();
-    }
-  };
-  {
-    Joined helpers;
-    helpers.threads.reserve(static_cast<std::size_t>(threads));
-    for (int i = 1; i < threads; ++i) {
-      try {
-        helpers.threads.emplace_back(work);
-      } catch (const std::system_error&) {
-        break;  // fewer threads do the same work
-      }
-    }
-    work();
+  detail::run_parallel(tasks.size(), threads,
+                       [&](std::size_t i) { run_task(tasks[i]); });
+}
+
+bool file_exists(const std::filesystem::path& path) {
+  std::error_code ec;
+  const bool found = std::filesystem::exists(path, ec);
+  if (ec) {
+    fail("cannot examine '" + formats::printable(path.filename().string()) +
+         "': " + ec.message());
   }
-  if (error) std::rethrow_exception(error);
+  return found;
 }
 
 int thread_count(int asked) {
@@ -283,9 +290,8 @@ LoadedModel load_model(const std::filesystem::path& dir,
   }
   formats::ModelConfig c = formats::load_model_config(dir / "config.json");
   std::optional<formats::GenerationConfig> generation;
-  std::error_code ignored;
   const std::filesystem::path generation_path = dir / "generation_config.json";
-  if (std::filesystem::exists(generation_path, ignored)) {
+  if (file_exists(generation_path)) {
     generation = formats::load_generation_config(generation_path);
   }
 
@@ -298,8 +304,8 @@ LoadedModel load_model(const std::filesystem::path& dir,
   validate_decoder_config(config);
 
   const std::filesystem::path weights_path = dir / "model.safetensors";
-  if (!std::filesystem::exists(weights_path, ignored) &&
-      std::filesystem::exists(dir / "model.safetensors.index.json", ignored)) {
+  if (!file_exists(weights_path) &&
+      file_exists(dir / "model.safetensors.index.json")) {
     fail(
         "sharded weights (model.safetensors.index.json) are not supported; "
         "FORGE reads a single model.safetensors");

@@ -27,11 +27,27 @@ MIN_GAP = 1e-2
 
 
 class Model:
-    def __init__(self, name, seed, dtype, tied, vocab, d, layers, heads, kv_heads, ffn, prompts):
+    def __init__(
+        self,
+        name,
+        seed,
+        dtype,
+        tied,
+        vocab,
+        d,
+        layers,
+        heads,
+        kv_heads,
+        ffn,
+        prompts,
+        rms_norm_eps=1e-06,
+        rope_theta=10000.0,
+    ):
         self.name, self.seed, self.dtype, self.tied = name, seed, dtype, tied
         self.vocab, self.d, self.layers = vocab, d, layers
         self.heads, self.kv_heads, self.ffn = heads, kv_heads, ffn
         self.prompts = prompts
+        self.rms_norm_eps, self.rope_theta = rms_norm_eps, rope_theta
 
     def config(self):
         return {
@@ -45,8 +61,8 @@ class Model:
             "num_key_value_heads": self.kv_heads,
             "intermediate_size": self.ffn,
             "max_position_embeddings": 128,
-            "rms_norm_eps": 1e-06,
-            "rope_theta": 10000.0,
+            "rms_norm_eps": self.rms_norm_eps,
+            "rope_theta": self.rope_theta,
             "tie_word_embeddings": self.tied,
             "torch_dtype": {"BF16": "bfloat16", "F32": "float32"}[self.dtype],
         }
@@ -164,6 +180,8 @@ def main():
             # Ungrouped: q, k and v have one shape, so only values tell them apart.
             "untied", 20, "F32", False, 257, 12, 2, 3, 3, 20,
             [("one", [256]), ("short", [3, 0, 200]), ("mixed", [1, 72, 250, 16, 5, 5, 2, 40])],
+            rms_norm_eps=1e-2,
+            rope_theta=500.0,
         ),
         root,
     )

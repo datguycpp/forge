@@ -1,7 +1,9 @@
 // Opt-in: Qwen2.5-0.5B-Instruct against the F64 reference (the Phase 3 exit
-// criterion). FORGE_MODEL_DIR and FORGE_REFERENCE_DIR unset: skipped. Set but
-// wrong or incomplete: failed. The reference is made by
-// tools/reference_qwen2.py and is too large to commit (ADR 0014).
+// criterion). Both FORGE_MODEL_DIR and FORGE_REFERENCE_DIR unset: skipped. Only
+// FORGE_REFERENCE_DIR set: failed. Only FORGE_MODEL_DIR set: loads the model
+// first (so a wrong path fails), then skips. Set to an empty string counts as
+// set. The reference is made by tools/reference_qwen2.py and is too large to
+// commit (ADR 0014).
 
 #include <gtest/gtest.h>
 
@@ -17,12 +19,17 @@ namespace {
 TEST(LoaderRealModel, MatchesTheF64Reference) {
   const char* model_dir = std::getenv("FORGE_MODEL_DIR");
   const char* reference_dir = std::getenv("FORGE_REFERENCE_DIR");
-  if (model_dir == nullptr) GTEST_SKIP() << "FORGE_MODEL_DIR is not set";
-  if (reference_dir == nullptr) {
-    GTEST_SKIP() << "FORGE_REFERENCE_DIR is not set";
+  if (model_dir == nullptr && reference_dir == nullptr) {
+    GTEST_SKIP() << "FORGE_MODEL_DIR and FORGE_REFERENCE_DIR are not set";
+  }
+  if (model_dir == nullptr) {
+    FAIL() << "FORGE_REFERENCE_DIR is set, but FORGE_MODEL_DIR is not set";
   }
 
   const models::LoadedModel model = models::load_model(model_dir);
+  if (reference_dir == nullptr) {
+    GTEST_SKIP() << "FORGE_REFERENCE_DIR is not set";
+  }
   EXPECT_EQ(model.config.layers, 24);
   const Reference ref = read_reference(reference_dir);
   // The exit criterion names a set of at least eight prompts, one of them of

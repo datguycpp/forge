@@ -304,10 +304,11 @@ if(FORGE_BUILD_TESTS)
   add_executable(forge_loader_tests
     tests/models/loader_test.cpp
     tests/models/loader_real_test.cpp
+    tests/models/parallel_tasks_test.cpp
   )
   target_link_libraries(forge_loader_tests
     PRIVATE forge::models GTest::gtest_main)
-  target_include_directories(forge_loader_tests PRIVATE tests)
+  target_include_directories(forge_loader_tests PRIVATE tests models/src)
   target_compile_definitions(forge_loader_tests
     PRIVATE FORGE_TINY_MODEL_DIR="${CMAKE_SOURCE_DIR}/tests/data/tiny_model")
   gtest_discover_tests(forge_loader_tests)

@@ -1,6 +1,6 @@
 # 0011 — Model file formats, trust model and error policy
 
-Status: proposed (F-17).
+Status: accepted (F-17).
 
 ## Context
 

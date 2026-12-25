@@ -28,6 +28,9 @@ inference-capable release.
 - Sampling in the core, `forge::sampling::Sampler`: greedy, temperature, top-k,
   top-p, repetition penalty and a seeded draw (F-20, ADR 0013). The same logits,
   seed and history give the same token on every platform.
+- Formats library `forge::formats`: a strict JSON parser, model and generation
+  config, a read-only Safetensors reader, and BF16 to F32 conversion with an
+  optional transpose (F-17, ADR 0011). Files are treated as untrusted input.
 - Lab program `forge_layout_copies` with a report on what the block's layout
   copies cost (I-5), and a research note on backend dispatch (P-2).
 

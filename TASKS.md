@@ -105,7 +105,7 @@ against an F64 reference and transformers.
 
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
-| F-17 | `formats/`: strict JSON parser, model config, read-only Safetensors reader (files are untrusted input), BF16 to F32 at load | forge | in-progress | F-2 |
+| F-17 | `formats/`: strict JSON parser, model config, read-only Safetensors reader (files are untrusted input), BF16 to F32 at load (ADR 0011) | forge | done | F-2 |
 | F-18 | Tokenizer from the model's `tokenizer.json`: NFC, Unicode pre-tokenizer, byte-level BPE, special tokens, streaming decode; ids equal to the reference tokenizer | forge | in-progress | F-17 (JSON) |
 | F-19 | Model loading and weight mapping, validated per layer and on logits | forge | open | F-16, F-17 |
 

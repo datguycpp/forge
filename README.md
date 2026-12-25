@@ -22,6 +22,8 @@ What works today:
 - **`models/`**: a decoder from token ids to logits, with the structure Qwen2.5
   uses: grouped-query attention, q/k/v biases, norm gains, tied embeddings (ADR
   0010). It has been run on random weights only.
+- **`formats/`**: readers for JSON, `config.json` and Safetensors files, with
+  BF16 to F32 conversion (ADR 0011).
 - **`ffi/`**: a C interface and a Rust crate that uses it. This is a proof of
   the boundary against a stub backend, not a runtime.
 - **Validation**: every op and every stage of the decoder is compared with F64
@@ -56,6 +58,13 @@ These directories do not all exist yet; they are created as code lands.
 cmake -S . -B build
 cmake --build build
 ctest --test-dir build
+```
+
+Tests that need the real Qwen2.5-0.5B-Instruct files are skipped unless
+`FORGE_MODEL_DIR` names a directory that holds them:
+
+```sh
+FORGE_MODEL_DIR=/path/to/qwen2.5-0.5b-instruct ctest --test-dir build
 ```
 
 ### Rust FFI crate (R-5, ADR 0007 §6)

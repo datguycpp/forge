@@ -83,6 +83,17 @@ through backend interfaces, never called directly by model logic.
 - The caller owns every buffer (`AttentionScratch`, `BlockScratch`, `out`), and
   all checks run before the first write.
 
+### Model files (`formats/`, ADR 0011)
+
+- `parse_json`, `load_model_config`, `load_generation_config`,
+  `SafetensorsFile`: every file is untrusted. Sizes, offsets and depth are
+  checked before use, and any defect is a `ParseError`.
+- `SafetensorsFile` maps the file read-only and hands out byte spans into it.
+  `convert_to_f32` and `transpose_to_f32` copy them out as F32.
+- A config setting that changes the math and is not implemented is an error, not
+  a warning.
+- `printable` escapes file text before it reaches a message or a terminal.
+
 ### C interface and Rust crate (`ffi/`, ADR 0007)
 
 - `ffi/include/forge_ffi.h`: a small C interface with opaque handles, status
@@ -125,6 +136,8 @@ through backend interfaces, never called directly by model logic.
   `core/src/cpu/`)
 - ADR 0010 — Decoder composition, norm gains and workspace (accepted;
   implemented in `models/`)
+- ADR 0011 — Model file formats and trust model (accepted; implemented in
+  `formats/`)
 - ADR 0013 — Sampling (accepted; implemented in `core/src/sampling.cpp`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
   (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`

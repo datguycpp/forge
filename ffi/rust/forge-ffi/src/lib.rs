@@ -25,6 +25,11 @@ pub mod sys {
     pub const FORGE_CANCELLED: forge_status = 5;
     pub const FORGE_CAPACITY: forge_status = 6;
     pub const FORGE_BAD_MODEL: forge_status = 7;
+    pub const FORGE_UNAVAILABLE: forge_status = 8;
+
+    pub const FORGE_BACKEND_AUTO: u32 = 0;
+    pub const FORGE_BACKEND_CPU: u32 = 1;
+    pub const FORGE_BACKEND_METAL: u32 = 2;
 
     #[repr(C)]
     pub struct forge_model_t {
@@ -78,6 +83,21 @@ pub mod sys {
         pub stop_ids: *const i32,
         pub stop_id_count: u64,
         pub sampling: forge_sampling_t,
+        pub backend: u32,
+        pub reserved: u32,
+        pub device_name: *const c_char,
+        pub fallback_reason: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct forge_session_stats_t {
+        pub state_bytes: u64,
+        pub weight_bytes_shared: u64,
+        pub weight_bytes_copied: u64,
+        pub gpu_command_buffers: u64,
+        pub gpu_dispatches: u64,
+        pub gpu_seconds: f64,
     }
 
     #[repr(C)]
@@ -108,13 +128,24 @@ pub mod sys {
         assert!(offset_of!(forge_sampling_t, greedy) == 16);
         assert!(offset_of!(forge_sampling_t, reserved) == 20);
         assert!(offset_of!(forge_sampling_t, seed) == 24);
-        assert!(size_of::<forge_model_info_t>() == 72);
+        assert!(size_of::<forge_model_info_t>() == 96);
         assert!(offset_of!(forge_model_info_t, vocab_size) == 0);
         assert!(offset_of!(forge_model_info_t, max_positions) == 8);
         assert!(offset_of!(forge_model_info_t, weight_bytes) == 16);
         assert!(offset_of!(forge_model_info_t, stop_ids) == 24);
         assert!(offset_of!(forge_model_info_t, stop_id_count) == 32);
         assert!(offset_of!(forge_model_info_t, sampling) == 40);
+        assert!(offset_of!(forge_model_info_t, backend) == 72);
+        assert!(offset_of!(forge_model_info_t, reserved) == 76);
+        assert!(offset_of!(forge_model_info_t, device_name) == 80);
+        assert!(offset_of!(forge_model_info_t, fallback_reason) == 88);
+        assert!(size_of::<forge_session_stats_t>() == 48);
+        assert!(offset_of!(forge_session_stats_t, state_bytes) == 0);
+        assert!(offset_of!(forge_session_stats_t, weight_bytes_shared) == 8);
+        assert!(offset_of!(forge_session_stats_t, weight_bytes_copied) == 16);
+        assert!(offset_of!(forge_session_stats_t, gpu_command_buffers) == 24);
+        assert!(offset_of!(forge_session_stats_t, gpu_dispatches) == 32);
+        assert!(offset_of!(forge_session_stats_t, gpu_seconds) == 40);
         assert!(size_of::<forge_session_options_t>() == 48);
         assert!(offset_of!(forge_session_options_t, capacity) == 0);
         assert!(offset_of!(forge_session_options_t, max_chunk) == 8);
@@ -124,7 +155,11 @@ pub mod sys {
     extern "C" {
         pub fn forge_last_error() -> *const c_char;
         pub fn forge_view_check(view: *const forge_view_t) -> forge_status;
-        pub fn forge_model_load(dir: *const c_char, out: *mut *mut forge_model_t) -> forge_status;
+        pub fn forge_model_load(
+            dir: *const c_char,
+            backend: u32,
+            out: *mut *mut forge_model_t,
+        ) -> forge_status;
         pub fn forge_model_info(
             model: *const forge_model_t,
             out: *mut forge_model_info_t,
@@ -141,6 +176,10 @@ pub mod sys {
             out: *mut *mut forge_session_t,
         ) -> forge_status;
         pub fn forge_session_free(session: *mut forge_session_t) -> forge_status;
+        pub fn forge_session_stats(
+            session: *const forge_session_t,
+            out: *mut forge_session_stats_t,
+        ) -> forge_status;
         pub fn forge_session_length(session: *const forge_session_t, out: *mut i64)
             -> forge_status;
         pub fn forge_session_truncate(session: *mut forge_session_t, length: i64) -> forge_status;
@@ -189,6 +228,26 @@ pub enum Status {
     Cancelled,
     Capacity,
     BadModel,
+    Unavailable,
+}
+
+/// Where a model runs (ADR 0004).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Backend {
+    Auto,
+    #[default]
+    Cpu,
+    Metal,
+}
+
+impl Backend {
+    fn raw(self) -> u32 {
+        match self {
+            Backend::Auto => sys::FORGE_BACKEND_AUTO,
+            Backend::Cpu => sys::FORGE_BACKEND_CPU,
+            Backend::Metal => sys::FORGE_BACKEND_METAL,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +285,7 @@ fn check(code: sys::forge_status) -> Result<()> {
         sys::FORGE_CANCELLED => Status::Cancelled,
         sys::FORGE_CAPACITY => Status::Capacity,
         sys::FORGE_BAD_MODEL => Status::BadModel,
+        sys::FORGE_UNAVAILABLE => Status::Unavailable,
         _ => Status::Runtime,
     };
     Err(Error {
@@ -316,6 +376,22 @@ pub struct ModelInfo {
     /// The ids that end a generation, ascending.
     pub stop_ids: Vec<i32>,
     pub sampling: Sampling,
+    pub backend: Backend,
+    /// The GPU's name, or "" on the CPU.
+    pub device_name: String,
+    /// Why `Backend::Auto` fell back to the CPU, or "".
+    pub fallback_reason: String,
+}
+
+/// What a session uses and what the GPU did for it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SessionStats {
+    pub state_bytes: u64,
+    pub weight_bytes_shared: u64,
+    pub weight_bytes_copied: u64,
+    pub gpu_command_buffers: u64,
+    pub gpu_dispatches: u64,
+    pub gpu_seconds: f64,
 }
 
 /// A loaded model.
@@ -328,7 +404,13 @@ unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
 
 impl Model {
+    /// Loads a model on the CPU.
     pub fn load(dir: &Path) -> Result<Self> {
+        Self::load_on(dir, Backend::Cpu)
+    }
+
+    /// Loads a model on the requested backend.
+    pub fn load_on(dir: &Path, backend: Backend) -> Result<Self> {
         #[cfg(unix)]
         let bytes = std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str()).to_vec();
         #[cfg(not(unix))]
@@ -347,7 +429,7 @@ impl Model {
         let mut out = ptr::null_mut();
         // SAFETY: `dir` is NUL-terminated and lives through the call; `out` is a
         // valid place for a handle.
-        check(unsafe { sys::forge_model_load(dir.as_ptr(), &mut out) })?;
+        check(unsafe { sys::forge_model_load(dir.as_ptr(), backend.raw(), &mut out) })?;
         non_null(out).map(Model)
     }
 
@@ -361,6 +443,25 @@ impl Model {
         // model lives; they are copied here.
         let stop_ids =
             unsafe { std::slice::from_raw_parts(info.stop_ids, info.stop_id_count as usize) };
+        let backend = match info.backend {
+            sys::FORGE_BACKEND_CPU => Backend::Cpu,
+            sys::FORGE_BACKEND_METAL => Backend::Metal,
+            other => {
+                return Err(Error {
+                    status: Status::Runtime,
+                    message: format!("unknown backend code {other}"),
+                });
+            }
+        };
+        // SAFETY: forge_ffi.h guarantees both pointers are non-null
+        // NUL-terminated strings that live as long as the model.
+        let device_name = unsafe { CStr::from_ptr(info.device_name) }
+            .to_string_lossy()
+            .into_owned();
+        // SAFETY: as above.
+        let fallback_reason = unsafe { CStr::from_ptr(info.fallback_reason) }
+            .to_string_lossy()
+            .into_owned();
         let s = info.sampling;
         Ok(ModelInfo {
             vocab_size: info.vocab_size,
@@ -375,6 +476,9 @@ impl Model {
                 greedy: s.greedy != 0,
                 seed: s.seed,
             },
+            backend,
+            device_name,
+            fallback_reason,
         })
     }
 }
@@ -454,6 +558,23 @@ impl Session {
         // SAFETY: the model is live; `options` lives through the call.
         check(unsafe { sys::forge_session_create(model.0.as_ptr(), &options.raw(), &mut out) })?;
         non_null(out).map(Session)
+    }
+
+    /// Memory usage and cumulative GPU counters for this session.
+    pub fn stats(&self) -> Result<SessionStats> {
+        let mut out = std::mem::MaybeUninit::<sys::forge_session_stats_t>::uninit();
+        // SAFETY: the handle is live; `out` has room for the struct.
+        check(unsafe { sys::forge_session_stats(self.0.as_ptr(), out.as_mut_ptr()) })?;
+        // SAFETY: a call that returned FORGE_OK wrote the whole struct.
+        let stats = unsafe { out.assume_init() };
+        Ok(SessionStats {
+            state_bytes: stats.state_bytes,
+            weight_bytes_shared: stats.weight_bytes_shared,
+            weight_bytes_copied: stats.weight_bytes_copied,
+            gpu_command_buffers: stats.gpu_command_buffers,
+            gpu_dispatches: stats.gpu_dispatches,
+            gpu_seconds: stats.gpu_seconds,
+        })
     }
 
     /// The number of ids held.

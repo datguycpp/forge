@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <forge/models/cached_decoder.hpp>
+#include <forge/models/sequence_runner.hpp>
 #include <forge/ops.hpp>
 #include <limits>
 #include <new>
@@ -251,6 +252,26 @@ TEST(CachedDecoderAlloc, CounterSeesAllocations) {
   void* p = ::operator new(8);
   ::operator delete(p);
   EXPECT_EQ(g_alloc_calls.load(), before + 1);
+}
+
+TEST(CpuRunnerAlloc, NoAllocationInAppend) {
+  const Model m = make_model(kConfig, 5, true);
+  const auto ids = make_ids(kConfig, 100, 6);
+  ops::set_num_threads(4);
+  {
+    auto runner = models::make_cpu_runner(kConfig, m.weights, {128, 32});
+    const std::atomic<bool> cancel{false};
+    const long before = g_alloc_calls.load();
+    runner->append(std::span(ids).first(90), &cancel);
+    for (std::size_t i = 90; i < ids.size(); ++i) {
+      runner->append(std::span(ids).subspan(i, 1));
+    }
+    runner->truncate(10);
+    runner->append(std::span(ids).first(50));
+    static_cast<void>(runner->stats());
+    EXPECT_EQ(g_alloc_calls.load(), before);
+  }
+  ops::set_num_threads(0);
 }
 
 }  // namespace

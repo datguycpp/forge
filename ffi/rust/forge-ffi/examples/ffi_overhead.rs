@@ -1,9 +1,11 @@
 //! Measures the C ABI boundary cost relative to a decode step (ADR 0007 §5, ADR 0017).
 //!
 //! Usage:
-//!   ffi_overhead <model dir> [--steps N] [--context N]
+//!   ffi_overhead <model dir> [--steps N] [--context N] [--backend auto|cpu|metal]
 
-use forge_ffi::{last_error, sys, CancelToken, Model, Sampling, Session, SessionOptions, Status};
+use forge_ffi::{
+    last_error, sys, Backend, CancelToken, Model, Sampling, Session, SessionOptions, Status,
+};
 use std::env;
 use std::ffi::{CString, OsString};
 use std::hint::black_box;
@@ -12,7 +14,8 @@ use std::process::ExitCode;
 use std::ptr;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: ffi_overhead <model dir> [--steps N] [--context N]";
+const USAGE: &str =
+    "usage: ffi_overhead <model dir> [--steps N] [--context N] [--backend auto|cpu|metal]";
 const MIN_BATCH_DURATION: Duration = Duration::from_millis(1);
 const BATCHES: usize = 30;
 
@@ -20,6 +23,7 @@ struct Args {
     model_dir: PathBuf,
     steps: usize,
     context: usize,
+    backend: Backend,
 }
 
 fn next_value(iter: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<String, String> {
@@ -35,6 +39,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut model_dir: Option<PathBuf> = None;
     let mut steps: Option<usize> = None;
     let mut context: Option<usize> = None;
+    let mut backend: Option<Backend> = None;
 
     while let Some(arg) = iter.next() {
         match arg.to_str() {
@@ -64,6 +69,18 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 }
                 context = Some(n);
             }
+            Some("--backend") => {
+                if backend.is_some() {
+                    return Err("duplicate --backend".into());
+                }
+                let val = next_value(&mut iter, "--backend")?;
+                backend = Some(match val.as_str() {
+                    "auto" => Backend::Auto,
+                    "cpu" => Backend::Cpu,
+                    "metal" => Backend::Metal,
+                    _ => return Err(format!("invalid --backend: {val}")),
+                });
+            }
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option: {flag}"));
             }
@@ -80,6 +97,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         model_dir: model_dir.ok_or_else(|| "missing <model dir>".to_string())?,
         steps: steps.unwrap_or(30),
         context: context.unwrap_or(16),
+        backend: backend.unwrap_or_default(),
     })
 }
 
@@ -128,7 +146,7 @@ struct RawSession {
 }
 
 impl RawSession {
-    fn new(dir: &Path, capacity: i64, context: &[i32]) -> Result<Self, String> {
+    fn new(dir: &Path, backend: Backend, capacity: i64, context: &[i32]) -> Result<Self, String> {
         #[cfg(unix)]
         let bytes = std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str()).to_vec();
         #[cfg(not(unix))]
@@ -138,9 +156,15 @@ impl RawSession {
             .as_bytes()
             .to_vec();
         let cdir = CString::new(bytes).map_err(|_| "model path contains NUL".to_string())?;
+        let raw_backend = match backend {
+            Backend::Auto => sys::FORGE_BACKEND_AUTO,
+            Backend::Cpu => sys::FORGE_BACKEND_CPU,
+            Backend::Metal => sys::FORGE_BACKEND_METAL,
+        };
         let mut model = ptr::null_mut();
         // SAFETY: `cdir` is NUL-terminated and `model` is a valid out pointer.
-        if unsafe { sys::forge_model_load(cdir.as_ptr(), &mut model) } != sys::FORGE_OK {
+        if unsafe { sys::forge_model_load(cdir.as_ptr(), raw_backend, &mut model) } != sys::FORGE_OK
+        {
             return Err(last_error());
         }
         let options = sys::forge_session_options_t {
@@ -218,7 +242,7 @@ impl Drop for RawSession {
 }
 
 fn run(args: &Args) -> Result<ExitCode, String> {
-    let model = Model::load(&args.model_dir).map_err(|e| e.to_string())?;
+    let model = Model::load_on(&args.model_dir, args.backend).map_err(|e| e.to_string())?;
     let info = model.info().map_err(|e| e.to_string())?;
     let max_pos = usize::try_from(info.max_positions).map_err(|_| "invalid max_positions")?;
     if args.context >= max_pos {
@@ -274,7 +298,7 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     });
 
     // (b) `logits + forge_view_check + loan_consume`: the complete loan path.
-    let raw = RawSession::new(&args.model_dir, capacity, &prompt)?;
+    let raw = RawSession::new(&args.model_dir, args.backend, capacity, &prompt)?;
     let (loan_med, loan_p90, loan_batch) = measure_batched(|| {
         raw.loan_roundtrip().expect("loan roundtrip");
     });

@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <forge/accelerators/metal.hpp>
 #include <forge/formats/json.hpp>
 #include <forge/models/cached_decoder.hpp>
 #include <forge/models/generation_defaults.hpp>
@@ -170,8 +171,9 @@ std::vector<std::int32_t> some_ids(std::size_t n, std::int32_t vocab) {
 }
 
 struct Model {
-  explicit Model(const std::string& dir = kUntied) {
-    EXPECT_EQ(forge_model_load(dir.c_str(), &handle), FORGE_OK)
+  explicit Model(const std::string& dir = kUntied,
+                 std::uint32_t backend = FORGE_BACKEND_CPU) {
+    EXPECT_EQ(forge_model_load(dir.c_str(), backend, &handle), FORGE_OK)
         << forge_last_error();
     if (handle != nullptr) {
       EXPECT_EQ(forge_model_info(handle, &info), FORGE_OK);
@@ -463,8 +465,8 @@ TEST_F(FfiLoanTest, NullArgumentsAreInvalidArg) {
 
   const forge_status statuses[] = {
       forge_view_check(nullptr),
-      forge_model_load(nullptr, &model),
-      forge_model_load(kTied.c_str(), nullptr),
+      forge_model_load(nullptr, FORGE_BACKEND_CPU, &model),
+      forge_model_load(kTied.c_str(), FORGE_BACKEND_CPU, nullptr),
       forge_model_info(nullptr, &info),
       forge_model_info(m, nullptr),
       forge_model_free(nullptr),
@@ -475,6 +477,7 @@ TEST_F(FfiLoanTest, NullArgumentsAreInvalidArg) {
       forge_session_create(m, nullptr, &session),
       forge_session_create(m, &o, nullptr),
       forge_session_free(nullptr),
+      forge_session_stats(nullptr, nullptr),
       forge_session_length(nullptr, &length),
       forge_session_length(s, nullptr),
       forge_session_truncate(nullptr, 0),
@@ -745,10 +748,71 @@ TEST(FfiModel, BadDirectoriesAreBadModel) {
                               truncated.dir.string()};
   for (const std::string& dir : dirs) {
     forge_model_t* out = nullptr;
-    EXPECT_EQ(forge_model_load(dir.c_str(), &out), FORGE_BAD_MODEL)
+    EXPECT_EQ(forge_model_load(dir.c_str(), FORGE_BACKEND_CPU, &out),
+              FORGE_BAD_MODEL)
         << dir << ": " << forge_last_error();
     EXPECT_EQ(out, nullptr);
     EXPECT_TRUE(message_contains("forge_model_load: ")) << forge_last_error();
+  }
+}
+
+TEST(FfiModel, BackendSelectionInfoAndStats) {
+  // Invalid backend numbers are FORGE_INVALID_ARG.
+  for (const std::uint32_t bad : {3u, 99u, UINT32_MAX}) {
+    forge_model_t* out = nullptr;
+    EXPECT_EQ(forge_model_load(kUntied.c_str(), bad, &out), FORGE_INVALID_ARG);
+    EXPECT_EQ(out, nullptr);
+    EXPECT_TRUE(message_contains("unknown backend")) << forge_last_error();
+  }
+
+  // CPU model info fields and session stats.
+  {
+    const Model m(kUntied, FORGE_BACKEND_CPU);
+    EXPECT_EQ(m.info.backend, FORGE_BACKEND_CPU);
+    EXPECT_EQ(m.info.reserved, 0u);
+    ASSERT_NE(m.info.device_name, nullptr);
+    ASSERT_NE(m.info.fallback_reason, nullptr);
+    EXPECT_STREQ(m.info.device_name, "");
+    EXPECT_STREQ(m.info.fallback_reason, "");
+
+    const forge_session_options_t o = options(16, 4);
+    std::uint64_t expected_bytes = 0;
+    ASSERT_EQ(forge_session_bytes(m.handle, &o, &expected_bytes), FORGE_OK);
+    Session s(m, o);
+    forge_session_stats_t stats{};
+    EXPECT_EQ(forge_session_stats(s.handle, nullptr), FORGE_INVALID_ARG);
+    ASSERT_EQ(forge_session_stats(s.handle, &stats), FORGE_OK);
+    EXPECT_EQ(stats.state_bytes, expected_bytes);
+    EXPECT_EQ(stats.weight_bytes_shared, m.info.weight_bytes);
+    EXPECT_EQ(stats.weight_bytes_copied, 0u);
+    EXPECT_EQ(stats.gpu_command_buffers, 0u);
+    EXPECT_EQ(stats.gpu_dispatches, 0u);
+    EXPECT_EQ(stats.gpu_seconds, 0.0);
+  }
+
+  // AUTO matches host Metal availability without failing.
+  {
+    const Model m(kUntied, FORGE_BACKEND_AUTO);
+    ASSERT_NE(m.info.device_name, nullptr);
+    ASSERT_NE(m.info.fallback_reason, nullptr);
+    if (m.info.backend == FORGE_BACKEND_CPU) {
+      EXPECT_STRNE(m.info.fallback_reason, "");
+      EXPECT_STREQ(m.info.device_name, "");
+    } else {
+      EXPECT_EQ(m.info.backend, FORGE_BACKEND_METAL);
+      EXPECT_STREQ(m.info.fallback_reason, "");
+      EXPECT_STRNE(m.info.device_name, "");
+    }
+  }
+
+  // METAL fails with FORGE_UNAVAILABLE before reading files when unavailable.
+  if (!forge::metal::availability().usable) {
+    forge_model_t* out = nullptr;
+    EXPECT_EQ(forge_model_load("/nonexistent/forge-metal-model",
+                               FORGE_BACKEND_METAL, &out),
+              FORGE_UNAVAILABLE)
+        << forge_last_error();
+    EXPECT_EQ(out, nullptr);
   }
 }
 
@@ -779,7 +843,8 @@ TEST(FfiErrors, ALongMessageIsCutBetweenCharacters) {
     for (int i = 0; i < 180; ++i) dir += '\x01';
     for (int i = 0; i < 150; ++i) dir += "\u00e9";
     forge_model_t* out = nullptr;
-    ASSERT_EQ(forge_model_load(dir.c_str(), &out), FORGE_BAD_MODEL);
+    ASSERT_EQ(forge_model_load(dir.c_str(), FORGE_BACKEND_CPU, &out),
+              FORGE_BAD_MODEL);
     const std::string message = forge_last_error();
     EXPECT_TRUE(valid_utf8(message)) << shift;
     EXPECT_LE(message.size(), 1023u);
@@ -799,7 +864,8 @@ TEST(FfiErrors, LongMessageCutInsideMultiByteCharactersAtEveryOffset) {
       for (int i = 0; i < 180; ++i) dir += '\x01';
       for (int i = 0; i < 150; ++i) dir += utf8_char;
       forge_model_t* out = nullptr;
-      ASSERT_EQ(forge_model_load(dir.c_str(), &out), FORGE_BAD_MODEL);
+      ASSERT_EQ(forge_model_load(dir.c_str(), FORGE_BACKEND_CPU, &out),
+                FORGE_BAD_MODEL);
       const std::string msg = forge_last_error();
       EXPECT_TRUE(valid_utf8(msg)) << "shift " << shift;
       EXPECT_LE(msg.size(), 1023u) << "shift " << shift;
@@ -814,7 +880,7 @@ TEST(FfiErrors, LongMessageCutInsideMultiByteCharactersAtEveryOffset) {
 
 TEST(FfiErrors, LastErrorIsPerThread) {
   forge_model_t* out = nullptr;
-  ASSERT_EQ(forge_model_load("", &out), FORGE_BAD_MODEL);
+  ASSERT_EQ(forge_model_load("", FORGE_BACKEND_CPU, &out), FORGE_BAD_MODEL);
   std::string other = "unset";
   std::thread([&] { other = forge_last_error(); }).join();
   EXPECT_EQ(other, "");
@@ -1458,7 +1524,9 @@ TEST_F(FfiLoanTest, FailureAtEveryAllocationLeavesPreviousLoanUntouched) {
 
 TEST(FfiAllocation, ModelLoadFailsCleanly) {
   forge_model_t* out = nullptr;
-  const auto call = [&] { return forge_model_load(kTied.c_str(), &out); };
+  const auto call = [&] {
+    return forge_model_load(kTied.c_str(), FORGE_BACKEND_CPU, &out);
+  };
   ASSERT_EQ(call(), FORGE_OK);  // one-time allocations happen here
   ASSERT_EQ(forge_model_free(out), FORGE_OK);
   const long total = CountAllocations(call);

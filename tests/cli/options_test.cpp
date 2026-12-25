@@ -46,7 +46,19 @@ TEST(Options, Accepted) {
   EXPECT_EQ(o.repetition_penalty, 1.1f);
   EXPECT_EQ(o.seed, ~0ull);
   EXPECT_EQ(o.threads, 1024);
+  EXPECT_EQ(o.backend, forge::accelerators::BackendChoice::Auto);
   EXPECT_TRUE(o.stats && o.print_ids && o.no_cache);
+
+  ASSERT_FALSE(parse({"--model", "m", "--backend", "cpu"}, o));
+  EXPECT_EQ(o.backend, forge::accelerators::BackendChoice::Cpu);
+  ASSERT_FALSE(parse({"--model", "m", "--backend", "metal"}, o));
+  EXPECT_EQ(o.backend, forge::accelerators::BackendChoice::Metal);
+  ASSERT_FALSE(parse({"--model", "m", "--backend", "auto"}, o));
+  EXPECT_EQ(o.backend, forge::accelerators::BackendChoice::Auto);
+  ASSERT_FALSE(parse({"--model", "m", "--backend", "auto", "--no-cache"}, o));
+  EXPECT_EQ(o.backend, forge::accelerators::BackendChoice::Auto);
+  EXPECT_TRUE(o.no_cache);
+  EXPECT_NE(usage_text().find("--backend"), std::string_view::npos);
 
   ASSERT_FALSE(parse({"--help", "--nonsense"}, o));
   EXPECT_TRUE(o.help);
@@ -93,6 +105,10 @@ TEST(Options, Refused) {
       {"--model", "m", "--prompt", "\xff"},
       {"--model", "m", "--prompt", "\xed\xa0\x80"},
       {"--model", "m", "--system", "a\xc3"},
+      {"--model", "m", "--backend"},
+      {"--model", "m", "--backend", "gpu"},
+      {"--model", "m", "--backend", "cpu", "--backend", "cpu"},
+      {"--model", "m", "--backend", "metal", "--no-cache"},
   };
   for (const auto& args : bad) {
     Options o;

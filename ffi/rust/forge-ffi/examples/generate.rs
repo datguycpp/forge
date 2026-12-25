@@ -2,16 +2,16 @@
 //!
 //! Usage:
 //!   generate <model dir> --ids 1,2,3 [--max-new N] [--greedy]
-//!            [--penalty X] [--seed N] [--capacity N]
+//!            [--penalty X] [--seed N] [--capacity N] [--backend auto|cpu|metal]
 
-use forge_ffi::{Error, Model, Session, SessionOptions, Status};
+use forge_ffi::{Backend, Error, Model, Session, SessionOptions, Status};
 use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-const USAGE: &str = "usage: generate <model dir> --ids 1,2,3 [--max-new N] [--greedy] [--penalty X] [--seed N] [--capacity N]";
+const USAGE: &str = "usage: generate <model dir> --ids 1,2,3 [--max-new N] [--greedy] [--penalty X] [--seed N] [--capacity N] [--backend auto|cpu|metal]";
 
 struct Args {
     model_dir: PathBuf,
@@ -21,6 +21,7 @@ struct Args {
     penalty: Option<f32>,
     seed: Option<u64>,
     capacity: Option<i64>,
+    backend: Backend,
 }
 
 fn next_value(iter: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<String, String> {
@@ -54,6 +55,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut penalty: Option<f32> = None;
     let mut seed: Option<u64> = None;
     let mut capacity: Option<i64> = None;
+    let mut backend: Option<Backend> = None;
 
     while let Some(arg) = iter.next() {
         match arg.to_str() {
@@ -110,6 +112,18 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                         .map_err(|_| format!("invalid --capacity: {val}"))?,
                 );
             }
+            Some("--backend") => {
+                if backend.is_some() {
+                    return Err("duplicate --backend".into());
+                }
+                let val = next_value(&mut iter, "--backend")?;
+                backend = Some(match val.as_str() {
+                    "auto" => Backend::Auto,
+                    "cpu" => Backend::Cpu,
+                    "metal" => Backend::Metal,
+                    _ => return Err(format!("invalid --backend: {val}")),
+                });
+            }
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option: {flag}"));
             }
@@ -132,11 +146,12 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         penalty,
         seed,
         capacity,
+        backend: backend.unwrap_or_default(),
     })
 }
 
 fn run(args: &Args) -> Result<(), Error> {
-    let model = Model::load(&args.model_dir)?;
+    let model = Model::load_on(&args.model_dir, args.backend)?;
     let info = model.info()?;
 
     let mut sampling = info.sampling;
@@ -229,6 +244,20 @@ fn run(args: &Args) -> Result<(), Error> {
         _ => 0.0,
     };
     eprintln!("stop: {stop_reason}, ttft_ms: {ttft_ms:.3}, decode_tok_s: {decode_tps:.2}");
+    match info.backend {
+        Backend::Cpu => eprintln!("backend: cpu"),
+        Backend::Metal => {
+            let stats = session.stats()?;
+            eprintln!(
+                "backend: metal ({}), gpu: {} command buffers, {} dispatches, {:.3} s",
+                info.device_name,
+                stats.gpu_command_buffers,
+                stats.gpu_dispatches,
+                stats.gpu_seconds
+            );
+        }
+        Backend::Auto => unreachable!("resolved backend is cpu or metal"),
+    }
     Ok(())
 }
 

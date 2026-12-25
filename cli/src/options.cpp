@@ -138,6 +138,7 @@ at the prompt exits.
   --greedy                 take the most likely token
   --seed N                 sampling seed (default: random)
   --threads N              compute threads, 1 to 1024
+  --backend NAME           auto (default), cpu or metal
   --no-cache               recompute the whole sequence at every step (slow;
                            same output, for comparison)
   --stats                  report timing, memory and seed on standard error
@@ -171,12 +172,12 @@ std::optional<std::string> parse_options(std::span<const char* const> args,
                    : flag == "--print-ids" ? &out.print_ids
                    : flag == "--no-cache"  ? &out.no_cache
                                            : nullptr;
-    const bool takes_value = flag == "--model" || flag == "--prompt" ||
-                             flag == "--system" || flag == "--max-tokens" ||
-                             flag == "--temperature" || flag == "--top-k" ||
-                             flag == "--top-p" ||
-                             flag == "--repetition-penalty" ||
-                             flag == "--seed" || flag == "--threads";
+    const bool takes_value =
+        flag == "--model" || flag == "--prompt" || flag == "--system" ||
+        flag == "--max-tokens" || flag == "--temperature" ||
+        flag == "--top-k" || flag == "--top-p" ||
+        flag == "--repetition-penalty" || flag == "--seed" ||
+        flag == "--threads" || flag == "--backend";
     if (toggle == nullptr && !takes_value) {
       return "unknown argument '" + printable(flag) + "'";
     }
@@ -214,6 +215,10 @@ std::optional<std::string> parse_options(std::span<const char* const> args,
       const auto n = unsigned_number(value, 1024);
       if (!n || *n == 0) return bad("a whole number from 1 to 1024");
       out.threads = static_cast<int>(*n);
+    } else if (flag == "--backend") {
+      const auto choice = accelerators::parse_backend(value);
+      if (!choice) return bad("auto, cpu or metal");
+      out.backend = *choice;
     } else if (flag == "--temperature") {
       const auto x = decimal(value);
       if (!x || value[0] == '-' || !(*x >= 0.0)) {
@@ -234,6 +239,9 @@ std::optional<std::string> parse_options(std::span<const char* const> args,
   if (out.raw && !out.prompt) return std::string("--raw needs --prompt");
   if (out.raw && out.system) {
     return std::string("--system has no effect with --raw");
+  }
+  if (out.no_cache && out.backend == accelerators::BackendChoice::Metal) {
+    return std::string("--no-cache runs on the CPU only");
   }
   return std::nullopt;
 }

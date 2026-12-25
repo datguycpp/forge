@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <forge/accelerators/backend.hpp>
+#include <forge/accelerators/metal.hpp>
 #include <forge/cli/generate.hpp>
 #include <forge/cli/options.hpp>
 #include <map>
@@ -201,6 +203,10 @@ TEST(Generate, AnIdWithoutATokenPrintsNothing) {
   EXPECT_EQ(tokenizer().decode(r.g.ids), "aa");
 }
 
+std::shared_ptr<accelerators::Engine> cpu_engine() {
+  return accelerators::open_engine(accelerators::BackendChoice::Cpu).engine;
+}
+
 // F-19's tiny models come with the continuation its F64 reference gives.
 TEST(Generate, ContinuesTheTinyModelsLikeTheirReference) {
   for (const char* name : {"tied", "untied"}) {
@@ -217,7 +223,7 @@ TEST(Generate, ContinuesTheTinyModelsLikeTheirReference) {
     }
     ASSERT_FALSE(want.empty()) << name;
     const models::LoadedModel model = models::load_model(dir);
-    cli::DecoderSource source(model);
+    cli::DecoderSource source(model, cpu_engine());
     cli::UncachedDecoderSource uncached(model);
     cli::GenerateOptions options;  // no EOS: the reference has none
     options.max_new_tokens = static_cast<std::int64_t>(want.size());
@@ -314,7 +320,7 @@ TEST(Generate, DecoderSourceStopsForACancelAndRunsWithout) {
   forge::cli_test::TempDir dir;
   forge::cli_test::compose_tiny_model(dir.path);
   const models::LoadedModel model = models::load_model(dir.path);
-  cli::DecoderSource cached(model);
+  cli::DecoderSource cached(model, cpu_engine());
   cli::UncachedDecoderSource uncached(model);
   for (cli::LogitsSource* each :
        std::initializer_list<cli::LogitsSource*>{&cached, &uncached}) {
@@ -339,7 +345,7 @@ TEST(Generate, DecoderSourceKeepsTheCommonPrefixAndGivesTheUncachedBits) {
   forge::cli_test::TempDir dir;
   forge::cli_test::compose_tiny_model(dir.path);
   const models::LoadedModel model = models::load_model(dir.path);
-  cli::DecoderSource cached(model);
+  cli::DecoderSource cached(model, cpu_engine());
   cli::UncachedDecoderSource uncached(model);
   const std::size_t all = static_cast<std::size_t>(-1);
   cached.reserve(8, all);
@@ -367,7 +373,7 @@ TEST(Generate, DecoderSourceKeepsTheCommonPrefixAndGivesTheUncachedBits) {
   }
   // A limit below the whole context: the cache has what was asked for, and
   // growing it starts afresh.
-  cli::DecoderSource small(model);
+  cli::DecoderSource small(model, cpu_engine());
   small.reserve(4, small.bytes_required(4));
   const std::vector<std::int32_t> ids{1, 2, 3, 4, 5};
   EXPECT_THROW(small.next(ids, nullptr), std::invalid_argument);
@@ -377,6 +383,85 @@ TEST(Generate, DecoderSourceKeepsTheCommonPrefixAndGivesTheUncachedBits) {
   const auto want = uncached.next(ids, nullptr);
   EXPECT_TRUE(std::equal(got.begin(), got.end(), want.begin()));
   EXPECT_EQ(small.reused_positions(), 0);
+}
+
+TEST(Generate, DecoderSourceIdsFollowLengthAfterDeviceError) {
+  struct RecordingRunner final : models::SequenceRunner {
+    models::DecoderConfig cfg;
+    Dim cap = 0;
+    Dim len = 0;
+    int throw_on_call = 0;
+    Dim advance_before_throw = 0;
+    int calls = 0;
+    std::vector<std::int32_t> last_appended;
+    std::vector<float> logits;
+
+    RecordingRunner(models::DecoderConfig c, Dim capacity, int fail_at,
+                    Dim partial)
+        : cfg(c),
+          cap(capacity),
+          throw_on_call(fail_at),
+          advance_before_throw(partial),
+          logits(static_cast<std::size_t>(c.vocab), 0.0f) {}
+
+    const models::DecoderConfig& config() const override { return cfg; }
+    Dim capacity() const override { return cap; }
+    Dim max_chunk() const override { return 1; }
+    Dim length() const override { return len; }
+    void truncate(Dim length) override { len = length; }
+    std::span<const float> append(std::span<const std::int32_t> ids,
+                                  const std::atomic<bool>*) override {
+      ++calls;
+      last_appended.assign(ids.begin(), ids.end());
+      if (calls == throw_on_call) {
+        len += advance_before_throw;
+        throw metal::DeviceError("boom");
+      }
+      len += static_cast<Dim>(ids.size());
+      return logits;
+    }
+    models::RunnerStats stats() const override { return {}; }
+  };
+
+  struct FakeEngine final : accelerators::Engine {
+    RecordingRunner* last = nullptr;
+    accelerators::Backend backend() const override {
+      return accelerators::Backend::Metal;
+    }
+    std::string device_name() const override { return "FakeGPU"; }
+    Allocator* weight_allocator() override { return nullptr; }
+    std::unique_ptr<models::SequenceRunner> make_runner(
+        const models::DecoderConfig& config, const models::DecoderWeights&,
+        const models::RunnerOptions& options) override {
+      auto r =
+          std::make_unique<RecordingRunner>(config, options.capacity, 2, 1);
+      last = r.get();
+      return r;
+    }
+    std::size_t runner_bytes(const models::DecoderConfig&,
+                             const models::RunnerOptions&) const override {
+      return 64;
+    }
+  };
+
+  forge::cli_test::TempDir dir;
+  forge::cli_test::compose_tiny_model(dir.path);
+  const models::LoadedModel model = models::load_model(dir.path);
+  auto engine = std::make_shared<FakeEngine>();
+  cli::DecoderSource source(model, engine);
+  source.reserve(16, static_cast<std::size_t>(-1));
+
+  // First call stores {1, 2, 3, 4}.
+  source.next(std::vector<std::int32_t>{1, 2, 3, 4}, nullptr);
+  EXPECT_EQ(source.reused_positions(), 0);
+  // Second call keeps {1, 2}, appends {7, 8, 9}; runner commits 7 then throws.
+  EXPECT_THROW(source.next(std::vector<std::int32_t>{1, 2, 7, 8, 9}, nullptr),
+               metal::DeviceError);
+  EXPECT_EQ(source.reused_positions(), 2);
+  // Third call must see {1, 2, 7} as cached and append only {10}.
+  source.next(std::vector<std::int32_t>{1, 2, 7, 10}, nullptr);
+  EXPECT_EQ(source.reused_positions(), 3);
+  EXPECT_EQ(engine->last->last_appended, (std::vector<std::int32_t>{10}));
 }
 
 }  // namespace

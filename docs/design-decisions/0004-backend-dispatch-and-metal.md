@@ -133,7 +133,15 @@ GFLOP/s.
 
 ## 8. CI
 
-GitHub's macOS runners are virtual machines. What their GPU can do is printed by
-`forge_metal_info` in the CI job and recorded here once seen. GPU tests skip with
-the reason where the backend is unavailable; `FORGE_REQUIRE_METAL=1` turns the
-skip into a failure, for machines that are supposed to have it.
+GitHub's macOS runners are virtual machines. `forge_metal_info` printed there
+(2026-12-25): "Apple Paravirtual device", Apple families 1 to 5, 32 KiB of
+threadgroup memory, largest buffer 3.5 GiB. The backend refuses it, because the
+feature table promises SIMD-group matrices and reductions from Apple7 on only.
+The kernels nevertheless compile there and the two matmul checks pass, so CI runs
+`forge_metal_tests` a second time with `FORGE_TEST_METAL_ANY_FAMILY=1`, a switch
+of the tests and not of the library.
+
+Everywhere else GPU tests skip with the reason where the backend is unavailable;
+`FORGE_REQUIRE_METAL=1` turns the skip into a failure, for machines that are
+supposed to have it. CI cannot show that `--backend metal` works, nor any speed:
+those results come from a named machine.

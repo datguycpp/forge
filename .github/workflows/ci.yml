@@ -25,6 +25,14 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 3
         run: build/forge_metal_info
+      # The backend refuses this GPU (no Apple7 family), but it computes the
+      # kernels and the decoder correctly; without the switch these tests skip.
+      - name: Metal tests on the virtual GPU
+        if: runner.os == 'macOS'
+        timeout-minutes: 6
+        env:
+          FORGE_TEST_METAL_ANY_FAMILY: 1
+        run: build/forge_metal_tests
       # macOS only: the Rust FFI tests link the C++ core against libc++ (build.rs
       # picks `c++` from the Apple target). They run here, as extra steps of this
       # job, rather than in a separate macOS job, for two reasons: every extra

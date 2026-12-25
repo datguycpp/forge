@@ -13,6 +13,8 @@
 #include <cerrno>
 #include <chrono>
 #include <deque>
+#include <forge/accelerators/backend.hpp>
+#include <forge/accelerators/metal.hpp>
 #include <forge/cli/app.hpp>
 #include <forge/cli/generate.hpp>
 #include <forge/models/loader.hpp>
@@ -167,8 +169,8 @@ struct Tiny : testing::Test {
   void SetUp() override { cli_test::compose_tiny_model(dir.path); }
   std::vector<std::string> with(std::vector<std::string> more,
                                 const path* model = nullptr) const {
-    std::vector<std::string> args{"--model",
-                                  (model ? *model : dir.path).string()};
+    std::vector<std::string> args{
+        "--model", (model ? *model : dir.path).string(), "--backend", "cpu"};
     args.insert(args.end(), more.begin(), more.end());
     return args;
   }
@@ -461,6 +463,7 @@ struct FakeIo : cli::Io {
 cli::Options options_for(const path& dir) {
   cli::Options o;
   o.model = dir.string();
+  o.backend = accelerators::BackendChoice::Cpu;
   o.greedy = true;
   o.max_tokens = 12;
   return o;
@@ -545,7 +548,9 @@ TEST_F(Tiny, TheMemoryCapShortensOrRefuses) {
 
   // Allow 45 positions so the 41-token prompt gets 5 new tokens.
   const models::LoadedModel model = models::load_model(dir.path);
-  cli::DecoderSource source(model);
+  cli::DecoderSource source(
+      model,
+      accelerators::open_engine(accelerators::BackendChoice::Cpu).engine);
   const std::size_t limit = source.bytes_required(45);
   o.max_tokens = 40;
   o.print_ids = true;
@@ -984,6 +989,290 @@ TEST_F(Tiny, SlashWithTabIsAMessage) {
       << io.err;
   EXPECT_EQ(ids_after(io.err, "output ids:", 0).size(), 2u);
   EXPECT_EQ(ids_after(io.err, "output ids:", 1).size(), 2u);
+}
+
+TEST_F(Tiny, BackendFallbackReportsToStderrAndLeavesStdoutClean) {
+  cli::Options o = options_for(dir.path);
+  o.backend = accelerators::BackendChoice::Auto;
+  o.prompt = "Hello";
+  o.max_tokens = 2;
+  cli::Settings cpu_settings;
+  cpu_settings.open_engine = [](accelerators::BackendChoice) {
+    return accelerators::open_engine(accelerators::BackendChoice::Cpu);
+  };
+  cli::Settings fallback_settings;
+  fallback_settings.open_engine = [](accelerators::BackendChoice choice) {
+    EXPECT_EQ(choice, accelerators::BackendChoice::Auto);
+    auto opened = accelerators::open_engine(accelerators::BackendChoice::Cpu);
+    opened.fallback_reason = "no test GPU";
+    return opened;
+  };
+  FakeIo cpu_io, fb_io;
+  ASSERT_EQ(cli::run(o, cpu_io, cpu_settings), 0) << cpu_io.err;
+  ASSERT_EQ(cli::run(o, fb_io, fallback_settings), 0) << fb_io.err;
+  EXPECT_EQ(fb_io.out, cpu_io.out);
+  EXPECT_NE(
+      fb_io.err.find("forge: Metal is not available (no test GPU); using the "
+                     "CPU"),
+      std::string::npos)
+      << fb_io.err;
+}
+
+TEST_F(Tiny, UnavailableMetalFailsBeforeReadingModelDir) {
+  cli::Options o = options_for(dir.path / "does-not-exist");
+  o.backend = accelerators::BackendChoice::Metal;
+  o.prompt = "Hello";
+  cli::Settings settings;
+  settings.open_engine =
+      [](accelerators::BackendChoice choice) -> accelerators::OpenedEngine {
+    EXPECT_EQ(choice, accelerators::BackendChoice::Metal);
+    throw metal::Unavailable("no Metal here");
+  };
+  FakeIo io;
+  EXPECT_EQ(cli::run(o, io, settings), 1);
+  EXPECT_TRUE(io.out.empty());
+  EXPECT_NE(io.err.find("forge: error: --backend metal: no Metal here"),
+            std::string::npos)
+      << io.err;
+  EXPECT_EQ(io.err.find("no model directory"), std::string::npos) << io.err;
+}
+
+TEST_F(Tiny, MetalWithNoCacheIsUsageError) {
+  cli::Options o = options_for(dir.path);
+  o.backend = accelerators::BackendChoice::Metal;
+  o.no_cache = true;
+  o.prompt = "Hello";
+  FakeIo io;
+  EXPECT_EQ(cli::run(o, io), 2);
+  EXPECT_TRUE(io.out.empty());
+  EXPECT_NE(io.err.find("--no-cache"), std::string::npos) << io.err;
+}
+
+TEST_F(Tiny, StatsReportBackendAndPerAnswerGpuNumbers) {
+  struct FakeMetalRunner final : models::SequenceRunner {
+    std::unique_ptr<models::SequenceRunner> inner;
+    std::uint64_t cmd_bufs = 0;
+    std::uint64_t dispatches = 0;
+    double seconds = 0.0;
+
+    explicit FakeMetalRunner(std::unique_ptr<models::SequenceRunner> r)
+        : inner(std::move(r)) {}
+    const models::DecoderConfig& config() const override {
+      return inner->config();
+    }
+    Dim capacity() const override { return inner->capacity(); }
+    Dim max_chunk() const override { return inner->max_chunk(); }
+    Dim length() const override { return inner->length(); }
+    void truncate(Dim length) override { inner->truncate(length); }
+    std::span<const float> append(std::span<const std::int32_t> ids,
+                                  const std::atomic<bool>* cancel) override {
+      auto res = inner->append(ids, cancel);
+      ++cmd_bufs;
+      dispatches += 10;
+      seconds += 0.125;
+      return res;
+    }
+    models::RunnerStats stats() const override {
+      models::RunnerStats s;
+      s.state_bytes = 2u << 20;
+      s.weight_bytes_shared = 3u << 20;
+      s.weight_bytes_copied = 1u << 20;
+      s.gpu_command_buffers = cmd_bufs;
+      s.gpu_dispatches = dispatches;
+      s.gpu_seconds = seconds;
+      return s;
+    }
+  };
+
+  struct FakeMetalEngine final : accelerators::Engine {
+    accelerators::Backend backend() const override {
+      return accelerators::Backend::Metal;
+    }
+    std::string device_name() const override { return "Test GPU"; }
+    Allocator* weight_allocator() override { return nullptr; }
+    std::unique_ptr<models::SequenceRunner> make_runner(
+        const models::DecoderConfig& config,
+        const models::DecoderWeights& weights,
+        const models::RunnerOptions& options) override {
+      return std::make_unique<FakeMetalRunner>(
+          models::make_cpu_runner(config, weights, options));
+    }
+    std::size_t runner_bytes(
+        const models::DecoderConfig& config,
+        const models::RunnerOptions& options) const override {
+      return models::cpu_runner_bytes(config, options);
+    }
+  };
+
+  // CPU stats.
+  {
+    cli::Options o = options_for(dir.path);
+    o.prompt = "Hello";
+    o.max_tokens = 2;
+    o.stats = true;
+    FakeIo io;
+    ASSERT_EQ(cli::run(o, io), 0) << io.err;
+    EXPECT_NE(io.err.find("stats: backend cpu"), std::string::npos) << io.err;
+    EXPECT_NE(io.err.find("stats: sequence memory "), std::string::npos)
+        << io.err;
+    EXPECT_EQ(io.err.find("stats: gpu "), std::string::npos) << io.err;
+  }
+
+  // Fake Metal stats across two chat turns: each turn prints its own delta,
+  // not the cumulative total (max_tokens = 2 runs 2 steps per turn).
+  {
+    cli::Options o = options_for(dir.path);
+    o.backend = accelerators::BackendChoice::Metal;
+    o.max_tokens = 2;
+    o.stats = true;
+    cli::Settings settings;
+    settings.open_engine = [](accelerators::BackendChoice) {
+      return accelerators::OpenedEngine{std::make_shared<FakeMetalEngine>(),
+                                        {}};
+    };
+    FakeIo io;
+    io.lines = {"Hello", "Again"};
+    ASSERT_EQ(cli::run(o, io, settings), 0) << io.err;
+    EXPECT_NE(io.err.find("stats: backend metal (Test GPU)"), std::string::npos)
+        << io.err;
+    EXPECT_NE(io.err.find("stats: sequence memory 2 MiB"), std::string::npos)
+        << io.err;
+    EXPECT_NE(io.err.find("stats: weights shared with the GPU 3 MiB, copied 1 "
+                          "MiB"),
+              std::string::npos)
+        << io.err;
+    const std::string per_turn =
+        "stats: gpu 2 command buffers, 20 dispatches, 0.250 s";
+    const std::size_t first = io.err.find(per_turn);
+    ASSERT_NE(first, std::string::npos) << io.err;
+    EXPECT_NE(io.err.find(per_turn, first + per_turn.size()), std::string::npos)
+        << io.err;
+    EXPECT_EQ(io.err.find("stats: gpu 4 command buffers"), std::string::npos)
+        << io.err;
+  }
+}
+
+TEST_F(Tiny, DeviceErrorMidAnswerExitsOneAfterPartialText) {
+  struct FailingRunner final : models::SequenceRunner {
+    std::unique_ptr<models::SequenceRunner> inner;
+    int calls = 0;
+    explicit FailingRunner(std::unique_ptr<models::SequenceRunner> r)
+        : inner(std::move(r)) {}
+    const models::DecoderConfig& config() const override {
+      return inner->config();
+    }
+    Dim capacity() const override { return inner->capacity(); }
+    Dim max_chunk() const override { return inner->max_chunk(); }
+    Dim length() const override { return inner->length(); }
+    void truncate(Dim length) override { inner->truncate(length); }
+    std::span<const float> append(std::span<const std::int32_t> ids,
+                                  const std::atomic<bool>* cancel) override {
+      if (++calls == 2) throw metal::DeviceError("GPU command failed");
+      return inner->append(ids, cancel);
+    }
+    models::RunnerStats stats() const override { return inner->stats(); }
+  };
+
+  struct FailingEngine final : accelerators::Engine {
+    accelerators::Backend backend() const override {
+      return accelerators::Backend::Metal;
+    }
+    std::string device_name() const override { return "FailingGPU"; }
+    Allocator* weight_allocator() override { return nullptr; }
+    std::unique_ptr<models::SequenceRunner> make_runner(
+        const models::DecoderConfig& config,
+        const models::DecoderWeights& weights,
+        const models::RunnerOptions& options) override {
+      return std::make_unique<FailingRunner>(
+          models::make_cpu_runner(config, weights, options));
+    }
+    std::size_t runner_bytes(
+        const models::DecoderConfig& config,
+        const models::RunnerOptions& options) const override {
+      return models::cpu_runner_bytes(config, options);
+    }
+  };
+
+  cli::Options o = options_for(dir.path);
+  o.backend = accelerators::BackendChoice::Metal;
+  o.prompt = "Hello";
+  o.max_tokens = 4;
+  cli::Settings settings;
+  settings.open_engine = [](accelerators::BackendChoice) {
+    return accelerators::OpenedEngine{std::make_shared<FailingEngine>(), {}};
+  };
+  FakeIo io;
+  EXPECT_EQ(cli::run(o, io, settings), 1);
+  EXPECT_FALSE(io.out.empty());
+  EXPECT_EQ(io.out.back(), '\n');
+  EXPECT_NE(io.err.find("GPU command failed"), std::string::npos) << io.err;
+}
+
+TEST_F(Tiny, EngineOutlivesWeights) {
+  struct TrackingAllocator final : Allocator {
+    int live = 0;
+    int total = 0;
+    bool engine_destroyed = false;
+    bool freed_after_engine = false;
+
+    void* allocate(std::size_t n, std::size_t alignment) override {
+      ++live;
+      ++total;
+      return default_cpu_allocator().allocate(n, alignment);
+    }
+    void deallocate(void* p, std::size_t n,
+                    std::size_t alignment) noexcept override {
+      if (engine_destroyed) freed_after_engine = true;
+      --live;
+      default_cpu_allocator().deallocate(p, n, alignment);
+    }
+  };
+
+  struct TrackingEngine final : accelerators::Engine {
+    TrackingAllocator& alloc;
+    int live_at_destroy = -1;
+    explicit TrackingEngine(TrackingAllocator& a) : alloc(a) {}
+    ~TrackingEngine() override {
+      live_at_destroy = alloc.live;
+      alloc.engine_destroyed = true;
+    }
+    accelerators::Backend backend() const override {
+      return accelerators::Backend::Cpu;
+    }
+    std::string device_name() const override { return ""; }
+    Allocator* weight_allocator() override { return &alloc; }
+    std::unique_ptr<models::SequenceRunner> make_runner(
+        const models::DecoderConfig& config,
+        const models::DecoderWeights& weights,
+        const models::RunnerOptions& options) override {
+      return models::make_cpu_runner(config, weights, options);
+    }
+    std::size_t runner_bytes(
+        const models::DecoderConfig& config,
+        const models::RunnerOptions& options) const override {
+      return models::cpu_runner_bytes(config, options);
+    }
+  };
+
+  TrackingAllocator alloc;
+  std::shared_ptr<TrackingEngine> engine;
+  cli::Options o = options_for(dir.path);
+  o.prompt = "Hello";
+  o.max_tokens = 2;
+  cli::Settings settings;
+  settings.open_engine = [&](accelerators::BackendChoice) {
+    engine = std::make_shared<TrackingEngine>(alloc);
+    return accelerators::OpenedEngine{engine, {}};
+  };
+  FakeIo io;
+  ASSERT_EQ(cli::run(o, io, settings), 0) << io.err;
+  // Release our handle so run()'s destruction order is checked directly.
+  std::weak_ptr<TrackingEngine> weak = engine;
+  engine.reset();
+  EXPECT_TRUE(weak.expired());
+  EXPECT_GT(alloc.total, 0);
+  EXPECT_EQ(alloc.live, 0);
+  EXPECT_FALSE(alloc.freed_after_engine);
 }
 
 }  // namespace

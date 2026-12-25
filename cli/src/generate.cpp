@@ -2,11 +2,12 @@
 
 #include <algorithm>
 #include <chrono>
-#include <forge/models/cached_decoder.hpp>
 #include <forge/models/decoder.hpp>
 #include <forge/models/generation_defaults.hpp>
 #include <forge/tensor.hpp>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace forge::cli {
 namespace {
@@ -22,14 +23,21 @@ bool is_set(const std::atomic<bool>* flag) {
 
 struct DecoderSource::Impl {
   const models::LoadedModel& model;
-  std::optional<models::KvCache> cache;
-  std::optional<models::CachedDecoder> decoder;
-  std::vector<std::int32_t> cached;  // the ids the cache holds, or a prefix
+  // Declared before runner so the runner is destroyed before its engine.
+  std::shared_ptr<accelerators::Engine> engine;
+  std::unique_ptr<models::SequenceRunner> runner;
+  std::uint64_t runner_id = 0;
+  std::vector<std::int32_t> cached;  // the ids the runner holds, or a prefix
   std::int64_t reused = 0;
 };
 
-DecoderSource::DecoderSource(const models::LoadedModel& model)
-    : impl_(new Impl{model, {}, {}, {}, 0}) {}
+DecoderSource::DecoderSource(const models::LoadedModel& model,
+                             std::shared_ptr<accelerators::Engine> engine)
+    : impl_(new Impl{model, std::move(engine), {}, 0, {}, 0}) {
+  if (!impl_->engine) {
+    throw std::invalid_argument("DecoderSource: engine must not be null");
+  }
+}
 
 DecoderSource::~DecoderSource() = default;
 
@@ -42,35 +50,34 @@ std::int64_t DecoderSource::max_positions() const {
 }
 
 std::size_t DecoderSource::bytes_required(std::int64_t positions) const {
-  models::CachedDecoderOptions options;
+  models::RunnerOptions options;
   options.capacity = positions;
-  return models::KvCache::bytes_required(impl_->model.config, positions) +
-         models::CachedDecoder::bytes_required(impl_->model.config, options);
+  return impl_->engine->runner_bytes(impl_->model.config, options);
 }
 
 void DecoderSource::reserve(std::int64_t capacity, std::size_t memory_limit) {
-  if (impl_->cache && impl_->cache->capacity() >= capacity) return;
+  if (impl_->runner && impl_->runner->capacity() >= capacity) return;
   if (bytes_required(max_positions()) <= memory_limit) {
     capacity = max_positions();
   }
-  impl_->decoder.reset();  // never two of either at once
-  impl_->cache.reset();
+  impl_->runner.reset();  // never two runners at once
   impl_->cached.clear();
   impl_->cached.reserve(static_cast<std::size_t>(capacity));
-  models::CachedDecoderOptions options;
+  models::RunnerOptions options;
   options.capacity = capacity;
-  impl_->cache.emplace(impl_->model.config, capacity);
-  impl_->decoder.emplace(impl_->model.config, impl_->model.weights, options);
+  impl_->runner = impl_->engine->make_runner(impl_->model.config,
+                                             impl_->model.weights, options);
+  ++impl_->runner_id;
 }
 
 std::span<const float> DecoderSource::next(std::span<const std::int32_t> ids,
                                            const std::atomic<bool>* cancel) {
   Impl& s = *impl_;
-  if (!s.decoder) {
+  if (!s.runner) {
     throw std::invalid_argument("DecoderSource: reserve() was not called");
   }
   if (ids.empty() ||
-      ids.size() > static_cast<std::size_t>(s.cache->capacity())) {
+      ids.size() > static_cast<std::size_t>(s.runner->capacity())) {
     throw std::invalid_argument(
         "DecoderSource: the number of ids must be in 1 .. capacity");
   }
@@ -80,20 +87,33 @@ std::span<const float> DecoderSource::next(std::span<const std::int32_t> ids,
   std::size_t keep = 0;
   const std::size_t most = std::min(s.cached.size(), ids.size() - 1);
   while (keep < most && s.cached[keep] == ids[keep]) ++keep;
-  s.cache->truncate(static_cast<Dim>(keep));
+  s.runner->truncate(static_cast<Dim>(keep));
   s.cached.resize(keep);
   s.reused = static_cast<std::int64_t>(keep);
-  const std::span<const float> logits =
-      s.decoder->prefill(*s.cache, ids.subspan(keep), cancel);
-  // A cancelled call leaves its finished chunks in the cache.
-  const auto length = static_cast<std::ptrdiff_t>(s.cache->length());
-  s.cached.insert(s.cached.end(),
-                  ids.begin() + static_cast<std::ptrdiff_t>(keep),
-                  ids.begin() + length);
-  return logits;
+  // Whether append() returns, is cancelled, or throws (e.g. DeviceError),
+  // cached follows what the runner actually kept.
+  struct Follow {
+    Impl& s;
+    std::span<const std::int32_t> ids;
+    std::size_t keep;
+    ~Follow() {
+      const auto length = static_cast<std::size_t>(s.runner->length());
+      if (length > keep) {
+        s.cached.insert(s.cached.end(),
+                        ids.begin() + static_cast<std::ptrdiff_t>(keep),
+                        ids.begin() + static_cast<std::ptrdiff_t>(length));
+      }
+    }
+  } follow{s, ids, keep};
+  return s.runner->append(ids.subspan(keep), cancel);
 }
 
 std::int64_t DecoderSource::reused_positions() const { return impl_->reused; }
+
+std::optional<SourceStats> DecoderSource::runner_stats() const {
+  if (!impl_->runner) return std::nullopt;
+  return SourceStats{impl_->runner->stats(), impl_->runner_id};
+}
 
 struct UncachedDecoderSource::Impl {
   const models::LoadedModel& model;
@@ -147,6 +167,14 @@ std::span<const float> UncachedDecoderSource::next(
   }
   return {static_cast<const float*>(impl_->logits.data()),
           static_cast<std::size_t>(impl_->model.config.vocab)};
+}
+
+std::optional<SourceStats> UncachedDecoderSource::runner_stats() const {
+  if (!impl_->workspace) return std::nullopt;
+  models::RunnerStats stats;
+  stats.state_bytes = models::DecoderWorkspace::bytes_required(
+      impl_->model.config, impl_->workspace->capacity());
+  return SourceStats{stats, 1};
 }
 
 std::vector<std::int64_t> stop_ids(const models::LoadedModel& model) {

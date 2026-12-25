@@ -9,7 +9,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <forge/accelerators/backend.hpp>
 #include <forge/models/loader.hpp>
+#include <forge/models/sequence_runner.hpp>
 #include <forge/sampling.hpp>
 #include <forge/text/tokenizer.hpp>
 #include <functional>
@@ -21,6 +23,13 @@
 #include <vector>
 
 namespace forge::cli {
+
+struct SourceStats {
+  models::RunnerStats stats;
+  // Changes whenever the underlying runner is replaced, so callers can diff
+  // counters per answer without comparing across different runners.
+  std::uint64_t runner_id = 0;
+};
 
 class LogitsSource {
  public:
@@ -41,15 +50,20 @@ class LogitsSource {
                                       const std::atomic<bool>* cancel) = 0;
   // How many leading positions of the last next() came from a cache.
   virtual std::int64_t reused_positions() const { return 0; }
+  // Current runner statistics, when a runner has been reserved.
+  virtual std::optional<SourceStats> runner_stats() const {
+    return std::nullopt;
+  }
 };
 
 // Cached decoder. next() keeps the longest prefix of `ids` that the cache
 // already holds (but runs at least the last id) and appends the rest, so a
 // chat turn pays only for what is new in it. `model` is borrowed and must
-// outlive the source.
+// outlive the source; `engine` is kept alive by the source.
 class DecoderSource final : public LogitsSource {
  public:
-  explicit DecoderSource(const models::LoadedModel& model);
+  DecoderSource(const models::LoadedModel& model,
+                std::shared_ptr<accelerators::Engine> engine);
   ~DecoderSource() override;
 
   std::int32_t vocab_size() const override;
@@ -62,6 +76,7 @@ class DecoderSource final : public LogitsSource {
   std::span<const float> next(std::span<const std::int32_t> ids,
                               const std::atomic<bool>* cancel) override;
   std::int64_t reused_positions() const override;
+  std::optional<SourceStats> runner_stats() const override;
 
  private:
   struct Impl;
@@ -80,6 +95,7 @@ class UncachedDecoderSource final : public LogitsSource {
   void reserve(std::int64_t capacity, std::size_t memory_limit) override;
   std::span<const float> next(std::span<const std::int32_t> ids,
                               const std::atomic<bool>* cancel) override;
+  std::optional<SourceStats> runner_stats() const override;
 
  private:
   struct Impl;

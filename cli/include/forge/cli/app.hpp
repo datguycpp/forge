@@ -4,9 +4,11 @@
 
 #include <atomic>
 #include <cstddef>
+#include <forge/accelerators/backend.hpp>
 #include <forge/cli/options.hpp>
 #include <forge/formats/model_config.hpp>
 #include <forge/sampling.hpp>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -37,6 +39,9 @@ struct Settings {
   // Cap on the decoder's memory (KV cache and scratch; the workspace with
   // --no-cache). 0: half of the physical memory.
   std::size_t memory_limit = 0;
+  // For tests; empty uses accelerators::open_engine.
+  std::function<accelerators::OpenedEngine(accelerators::BackendChoice)>
+      open_engine;
 };
 
 // The model's sampling defaults with the options applied on top (ADR 0015).

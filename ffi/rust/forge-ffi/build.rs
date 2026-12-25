@@ -44,7 +44,13 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", dir.display());
     // Dependency order matters for static archives: each one before those it
     // calls.
-    for lib in ["forge_ffi", "forge_models", "forge_formats", "forge_core"] {
+    for lib in [
+        "forge_ffi",
+        "forge_accelerators",
+        "forge_models",
+        "forge_formats",
+        "forge_core",
+    ] {
         let archive = dir.join(format!("lib{lib}.a"));
         assert!(
             archive.exists(),
@@ -55,6 +61,11 @@ fn main() {
         // Re-link when the C++ archives change, not just when the env var does
         // (local incremental correctness; CI builds fresh).
         println!("cargo:rerun-if-changed={}", archive.display());
+    }
+    if target_vendor == "apple" {
+        println!("cargo:rustc-link-lib=framework=Metal");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=objc");
     }
     println!("cargo:rustc-link-lib={cxx_lib}");
     println!("cargo:rerun-if-env-changed=FORGE_CORE_LIB_DIR");

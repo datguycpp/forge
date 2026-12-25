@@ -11,11 +11,13 @@
 #include <cstddef>
 #include <cstdio>
 #include <exception>
+#include <forge/accelerators/backend.hpp>
+#include <forge/accelerators/metal.hpp>
 #include <forge/formats/json.hpp>
-#include <forge/models/cached_decoder.hpp>
 #include <forge/models/generation_defaults.hpp>
 #include <forge/models/kv_cache.hpp>
 #include <forge/models/loader.hpp>
+#include <forge/models/sequence_runner.hpp>
 #include <forge/sampling.hpp>
 #include <forge/shape.hpp>
 #include <limits>
@@ -23,6 +25,7 @@
 #include <new>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -45,13 +48,24 @@ static_assert(offsetof(forge_sampling_t, repetition_penalty) == 12);
 static_assert(offsetof(forge_sampling_t, greedy) == 16);
 static_assert(offsetof(forge_sampling_t, reserved) == 20);
 static_assert(offsetof(forge_sampling_t, seed) == 24);
-static_assert(sizeof(forge_model_info_t) == 72);
+static_assert(sizeof(forge_model_info_t) == 96);
 static_assert(offsetof(forge_model_info_t, vocab_size) == 0);
 static_assert(offsetof(forge_model_info_t, max_positions) == 8);
 static_assert(offsetof(forge_model_info_t, weight_bytes) == 16);
 static_assert(offsetof(forge_model_info_t, stop_ids) == 24);
 static_assert(offsetof(forge_model_info_t, stop_id_count) == 32);
 static_assert(offsetof(forge_model_info_t, sampling) == 40);
+static_assert(offsetof(forge_model_info_t, backend) == 72);
+static_assert(offsetof(forge_model_info_t, reserved) == 76);
+static_assert(offsetof(forge_model_info_t, device_name) == 80);
+static_assert(offsetof(forge_model_info_t, fallback_reason) == 88);
+static_assert(sizeof(forge_session_stats_t) == 48);
+static_assert(offsetof(forge_session_stats_t, state_bytes) == 0);
+static_assert(offsetof(forge_session_stats_t, weight_bytes_shared) == 8);
+static_assert(offsetof(forge_session_stats_t, weight_bytes_copied) == 16);
+static_assert(offsetof(forge_session_stats_t, gpu_command_buffers) == 24);
+static_assert(offsetof(forge_session_stats_t, gpu_dispatches) == 32);
+static_assert(offsetof(forge_session_stats_t, gpu_seconds) == 40);
 static_assert(sizeof(forge_session_options_t) == 48);
 static_assert(offsetof(forge_session_options_t, capacity) == 0);
 static_assert(offsetof(forge_session_options_t, max_chunk) == 8);
@@ -59,6 +73,8 @@ static_assert(offsetof(forge_session_options_t, sampling) == 16);
 
 namespace {
 
+namespace accelerators = forge::accelerators;
+namespace metal = forge::metal;
 namespace models = forge::models;
 namespace sampling = forge::sampling;
 
@@ -107,6 +123,12 @@ forge_status guard(const char* where, Body&& body) noexcept {
     return status;
   } catch (const std::bad_alloc&) {
     return report(FORGE_OOM, "out of memory");
+  } catch (const metal::Unavailable& e) {
+    return report(FORGE_UNAVAILABLE, e.what());
+  } catch (const metal::ShaderError& e) {
+    return report(FORGE_UNAVAILABLE, e.what());
+  } catch (const metal::DeviceError& e) {
+    return report(FORGE_RUNTIME, e.what());
   } catch (const forge::formats::ParseError& e) {
     return report(FORGE_BAD_MODEL, e.what());
   } catch (const models::KvCacheOverflow& e) {
@@ -202,7 +224,11 @@ sampling::Sampler make_sampler(forge::Dim vocab, const forge_sampling_t& s) {
 
 // Everything of a loaded model; immutable, shared by the handle and sessions.
 struct ModelState {
-  explicit ModelState(models::LoadedModel&& m) : loaded(std::move(m)) {
+  ModelState(accelerators::OpenedEngine&& opened, models::LoadedModel&& m)
+      : engine(std::move(opened.engine)),
+        device_name(engine->device_name()),
+        fallback_reason(std::move(opened.fallback_reason)),
+        loaded(std::move(m)) {
     const forge::Dim vocab = loaded.config.vocab;
     for (const std::int64_t id : models::generation_stop_ids(loaded)) {
       if (id >= 0 && id < vocab) {
@@ -211,17 +237,21 @@ struct ModelState {
     }
   }
 
+  // Declared before loaded so the weights are destroyed before their engine.
+  std::shared_ptr<accelerators::Engine> engine;
+  std::string device_name;
+  std::string fallback_reason;
   models::LoadedModel loaded;
   std::vector<std::int32_t> stop_ids;  // those inside the vocabulary
 };
 
-models::CachedDecoderOptions decoder_options(const forge_session_options_t& o) {
+models::RunnerOptions runner_options(const forge_session_options_t& o) {
   if (o.max_chunk < 0) {
     throw std::invalid_argument("options: max_chunk must not be negative");
   }
-  models::CachedDecoderOptions out;
+  models::RunnerOptions out;
   out.capacity = o.capacity;
-  if (o.max_chunk > 0) out.max_chunk = o.max_chunk;
+  out.max_chunk = o.max_chunk;
   return out;
 }
 
@@ -241,19 +271,18 @@ struct forge_session_t {
   forge_session_t(std::shared_ptr<const ModelState> m,
                   const forge_session_options_t& o)
       : model(std::move(m)),
-        cache(model->loaded.config, o.capacity),
-        decoder(model->loaded.config, model->loaded.weights,
-                decoder_options(o)),
+        runner(model->engine->make_runner(
+            model->loaded.config, model->loaded.weights, runner_options(o))),
         sampler(make_sampler(model->loaded.config.vocab, o.sampling)) {
     ids.reserve(static_cast<std::size_t>(o.capacity));
   }
 
-  std::shared_ptr<const ModelState> model;  // the decoder borrows its weights
-  models::KvCache cache;
-  models::CachedDecoder decoder;
+  // Declared before runner so the runner is destroyed before the weights.
+  std::shared_ptr<const ModelState> model;
+  std::unique_ptr<models::SequenceRunner> runner;
   sampling::Sampler sampler;
-  std::vector<std::int32_t> ids;  // as long as the cache between calls
-  const float* logits = nullptr;  // in the decoder; nullptr: none
+  std::vector<std::int32_t> ids;  // as long as the runner between calls
+  const float* logits = nullptr;  // in the runner; nullptr: none
   const std::int64_t shape[1] = {model->loaded.config.vocab};
   const std::int64_t strides[1] = {1};
   const std::uint64_t id = g_next_session_id.fetch_add(1);
@@ -293,13 +322,13 @@ forge_status append(const char* where, forge_session_t* s,
                     const forge_cancel_t* cancel) {
   if (s == nullptr || ids == nullptr) return null_argument(where);
   if (count == 0) return refuse(FORGE_INVALID_ARG, where, "no ids");
-  const forge::Dim length = s->cache.length();
-  const forge::Dim room = s->cache.capacity() - length;
+  const forge::Dim length = s->runner->length();
+  const forge::Dim room = s->runner->capacity() - length;
   if (count > static_cast<std::uint64_t>(room)) {
     set_error("%s: %llu ids do not fit: %lld of %lld positions are used", where,
               static_cast<unsigned long long>(count),
               static_cast<long long>(length),
-              static_cast<long long>(s->cache.capacity()));
+              static_cast<long long>(s->runner->capacity()));
     return FORGE_CAPACITY;
   }
   const forge::Dim vocab = s->model->loaded.config.vocab;
@@ -313,19 +342,22 @@ forge_status append(const char* where, forge_session_t* s,
 
   s->logits = nullptr;
   s->outstanding = 0;
-  // However the decoder leaves, the ids follow what the cache kept. They were
-  // reserved for the whole capacity, so this cannot fail.
+  // However the runner leaves (including exceptions), the ids follow what it
+  // kept. They were reserved for the whole capacity, so this cannot fail.
   struct Follow {
     forge_session_t& s;
     const std::int32_t* ids;
     forge::Dim before;
     ~Follow() {
-      s.ids.insert(s.ids.end(), ids, ids + (s.cache.length() - before));
+      const forge::Dim after = s.runner->length();
+      if (after > before) {
+        s.ids.insert(s.ids.end(), ids, ids + (after - before));
+      }
     }
   } follow{*s, ids, length};
   const std::span<const float> logits =
-      s->decoder.prefill(s->cache, {ids, static_cast<std::size_t>(count)},
-                         cancel == nullptr ? nullptr : &cancel->flag);
+      s->runner->append({ids, static_cast<std::size_t>(count)},
+                        cancel == nullptr ? nullptr : &cancel->flag);
   if (logits.empty()) return refuse(FORGE_CANCELLED, where, "cancelled");
   s->logits = logits.data();
   return FORGE_OK;
@@ -345,18 +377,41 @@ forge_status forge_view_check(const forge_view_t* view) {
   });
 }
 
-forge_status forge_model_load(const char* dir, forge_model_t** out) {
+forge_status forge_model_load(const char* dir, uint32_t backend,
+                              forge_model_t** out) {
   const char* const where = "forge_model_load";
   return guard(where, [&] {
     if (dir == nullptr || out == nullptr) return null_argument(where);
+    accelerators::BackendChoice choice = accelerators::BackendChoice::Auto;
+    switch (backend) {
+      case FORGE_BACKEND_AUTO:
+        choice = accelerators::BackendChoice::Auto;
+        break;
+      case FORGE_BACKEND_CPU:
+        choice = accelerators::BackendChoice::Cpu;
+        break;
+      case FORGE_BACKEND_METAL:
+        choice = accelerators::BackendChoice::Metal;
+        break;
+      default:
+        set_error("%s: unknown backend %u", where, backend);
+        return FORGE_INVALID_ARG;
+    }
+    // Opened before any file is read so an unusable Metal request fails at
+    // once; declared before loaded so it outlives the weights on error too.
+    accelerators::OpenedEngine opened = accelerators::open_engine(choice);
     // An empty path would read the current directory.
     if (*dir == '\0') {
       return refuse(FORGE_BAD_MODEL, where, "no model directory given");
     }
     auto handle = std::make_unique<forge_model_t>();
     try {
-      handle->state = std::make_shared<const ModelState>(
-          models::load_model(std::filesystem::path(dir)));
+      models::LoadOptions load;
+      load.allocator = opened.engine->weight_allocator();
+      models::LoadedModel loaded =
+          models::load_model(std::filesystem::path(dir), load);
+      handle->state = std::make_shared<const ModelState>(std::move(opened),
+                                                         std::move(loaded));
     } catch (const std::invalid_argument& e) {
       // A shape the decoder cannot run: the files are at fault.
       return refuse(FORGE_BAD_MODEL, where, e.what());
@@ -384,6 +439,12 @@ forge_status forge_model_info(const forge_model_t* model,
     info.stop_id_count = m.stop_ids.size();
     info.sampling =
         to_c(models::generation_sampling_defaults(m.loaded.generation));
+    info.backend = m.engine->backend() == accelerators::Backend::Metal
+                       ? FORGE_BACKEND_METAL
+                       : FORGE_BACKEND_CPU;
+    info.reserved = 0;
+    info.device_name = m.device_name.c_str();
+    info.fallback_reason = m.fallback_reason.c_str();
     *out = info;
     return FORGE_OK;
   });
@@ -406,12 +467,8 @@ forge_status forge_session_bytes(const forge_model_t* model,
     if (model == nullptr || options == nullptr || out == nullptr) {
       return null_argument(where);
     }
-    const models::DecoderConfig& config = model->state->loaded.config;
-    const std::size_t cache =
-        models::KvCache::bytes_required(config, options->capacity);
-    const std::size_t scratch = models::CachedDecoder::bytes_required(
-        config, decoder_options(*options));
-    *out = static_cast<std::uint64_t>(cache) + scratch;
+    *out = static_cast<std::uint64_t>(model->state->engine->runner_bytes(
+        model->state->loaded.config, runner_options(*options)));
     return FORGE_OK;
   });
 }
@@ -438,12 +495,25 @@ forge_status forge_session_free(forge_session_t* session) {
   });
 }
 
+forge_status forge_session_stats(const forge_session_t* session,
+                                 forge_session_stats_t* out) {
+  const char* const where = "forge_session_stats";
+  return guard(where, [&] {
+    if (session == nullptr || out == nullptr) return null_argument(where);
+    const models::RunnerStats st = session->runner->stats();
+    *out = forge_session_stats_t{st.state_bytes,         st.weight_bytes_shared,
+                                 st.weight_bytes_copied, st.gpu_command_buffers,
+                                 st.gpu_dispatches,      st.gpu_seconds};
+    return FORGE_OK;
+  });
+}
+
 forge_status forge_session_length(const forge_session_t* session,
                                   int64_t* out) {
   const char* const where = "forge_session_length";
   return guard(where, [&] {
     if (session == nullptr || out == nullptr) return null_argument(where);
-    *out = session->cache.length();
+    *out = session->runner->length();
     return FORGE_OK;
   });
 }
@@ -453,7 +523,7 @@ forge_status forge_session_truncate(forge_session_t* session, int64_t length) {
   return guard(where, [&] {
     if (session == nullptr) return null_argument(where);
     // Throws, changing nothing, for a length it cannot keep.
-    session->cache.truncate(length);
+    session->runner->truncate(length);
     session->ids.resize(static_cast<std::size_t>(length));
     session->logits = nullptr;
     session->outstanding = 0;

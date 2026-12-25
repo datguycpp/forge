@@ -139,6 +139,7 @@ TEST(MetalContextTest, RefuseBuffersAboveAndContextStaysUsable) {
   FORGE_METAL_CONTEXT(unused_ctx);
   (void)unused_ctx;
   TestHooks hooks;
+  hooks.any_family = testing::any_family();
   hooks.refuse_buffers_above = 1024;
   auto ctx = create_context_for_test(hooks);
   EXPECT_THROW(ctx->allocator().allocate(1025, kTensorAlignment),
@@ -153,6 +154,7 @@ TEST(MetalContextTest, RefuseBuffersAboveAndContextStaysUsable) {
 
 TEST(MetalContextTest, NoDeviceHookThrowsUnavailable) {
   TestHooks hooks;
+  hooks.any_family = testing::any_family();
   hooks.no_device = true;
   EXPECT_THROW(create_context_for_test(hooks), Unavailable);
 }
@@ -161,6 +163,7 @@ TEST(MetalContextTest, UncompilableSourceThrowsShaderErrorWithMessage) {
   FORGE_METAL_CONTEXT(unused_ctx);
   (void)unused_ctx;
   TestHooks hooks;
+  hooks.any_family = testing::any_family();
   hooks.source = "kernel void broken_kernel( { this_is_not_valid_msl; }";
   try {
     (void)create_context_for_test(hooks);
@@ -176,6 +179,7 @@ TEST(MetalContextTest, MissingExpectedKernelsThrowsShaderError) {
   FORGE_METAL_CONTEXT(unused_ctx);
   (void)unused_ctx;
   TestHooks hooks;
+  hooks.any_family = testing::any_family();
   hooks.source =
       "#include <metal_stdlib>\n"
       "using namespace metal;\n"
@@ -190,6 +194,7 @@ TEST(MetalContextTest, FailCommandBufferThrowsAndLeavesCountersUnchanged) {
   (void)unused_ctx;
   bool should_fail = true;
   TestHooks hooks;
+  hooks.any_family = testing::any_family();
   hooks.fail_command_buffer = [&] { return should_fail; };
   auto ctx = create_context_for_test(hooks);
 

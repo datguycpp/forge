@@ -322,6 +322,7 @@ target_sources(forge_models PRIVATE models/src/loader.cpp)
 target_link_libraries(forge_models PUBLIC forge::formats)
 if(FORGE_BUILD_TESTS)
   add_executable(forge_loader_tests
+    tests/models/cpu_runner_test.cpp
     tests/models/loader_test.cpp
     tests/models/loader_real_test.cpp
     tests/models/parallel_tasks_test.cpp
@@ -452,6 +453,13 @@ target_link_libraries(forge_metal_info PRIVATE forge::accelerators)
 target_include_directories(forge_metal_info PRIVATE accelerators/metal)
 
 if(FORGE_BUILD_TESTS)
+  add_executable(forge_accelerators_tests
+    tests/accelerators/backend_test.cpp
+  )
+  target_link_libraries(forge_accelerators_tests
+    PRIVATE forge::accelerators GTest::gtest_main)
+  gtest_discover_tests(forge_accelerators_tests)
+
   add_executable(forge_metal_tests
     tests/metal/context_test.cpp
     tests/metal/matmul_test.cpp

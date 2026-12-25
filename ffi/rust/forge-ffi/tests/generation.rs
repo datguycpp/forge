@@ -1,6 +1,8 @@
 //! Generation, concurrency, error, cancellation, and stale-loan tests for `forge-ffi`.
 
-use forge_ffi::{last_error, sys, CancelToken, Model, Sampling, Session, SessionOptions, Status};
+use forge_ffi::{
+    last_error, sys, Backend, CancelToken, Model, Sampling, Session, SessionOptions, Status,
+};
 use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -910,7 +912,8 @@ impl RawModel {
         let cdir = CString::new(dir.to_str().expect("utf8 path")).expect("cstring");
         let mut model = ptr::null_mut();
         // SAFETY: `cdir` is NUL-terminated and `model` is a valid out pointer.
-        let status = unsafe { sys::forge_model_load(cdir.as_ptr(), &mut model) };
+        let status =
+            unsafe { sys::forge_model_load(cdir.as_ptr(), sys::FORGE_BACKEND_CPU, &mut model) };
         assert_eq!(status, sys::FORGE_OK, "{}", last_error());
         RawModel(model)
     }
@@ -1111,4 +1114,63 @@ fn real_model_greedy_matches_uncached_reference() {
     }
 
     assert_eq!(cached_ids, ref_ids, "real model greedy ids mismatch");
+}
+
+#[test]
+fn backend_selection_info_stats_and_errors() {
+    assert_eq!(Backend::default(), Backend::Cpu);
+
+    // Invalid backend numbers map to InvalidArg.
+    let cdir = CString::new(untied_dir().to_str().expect("utf8 path")).expect("cstring");
+    for bad in [3u32, 99, u32::MAX] {
+        let mut out = ptr::null_mut();
+        // SAFETY: `cdir` is NUL-terminated and `out` is a valid out pointer.
+        let status = unsafe { sys::forge_model_load(cdir.as_ptr(), bad, &mut out) };
+        assert_eq!(status, sys::FORGE_INVALID_ARG);
+        assert!(out.is_null());
+        assert!(!last_error().is_empty());
+    }
+
+    // CPU model info and session stats.
+    let cpu = Model::load_on(&untied_dir(), Backend::Cpu).expect("cpu model");
+    let info = cpu.info().expect("cpu info");
+    assert_eq!(info.backend, Backend::Cpu);
+    assert_eq!(info.device_name, "");
+    assert_eq!(info.fallback_reason, "");
+
+    let options = SessionOptions {
+        capacity: 16,
+        max_chunk: 4,
+        sampling: greedy_sampling(1.0),
+    };
+    let expected_bytes = Session::bytes_required(&cpu, &options).expect("bytes");
+    let session = Session::new(&cpu, &options).expect("session");
+    let stats = session.stats().expect("stats");
+    assert_eq!(stats.state_bytes, expected_bytes);
+    assert_eq!(stats.weight_bytes_shared, info.weight_bytes);
+    assert_eq!(stats.weight_bytes_copied, 0);
+    assert_eq!(stats.gpu_command_buffers, 0);
+    assert_eq!(stats.gpu_dispatches, 0);
+    assert_eq!(stats.gpu_seconds, 0.0);
+
+    // Auto succeeds and sets fallback_reason iff it fell back to CPU.
+    let auto = Model::load_on(&untied_dir(), Backend::Auto).expect("auto model");
+    let auto_info = auto.info().expect("auto info");
+    if auto_info.backend == Backend::Cpu {
+        assert!(!auto_info.fallback_reason.is_empty());
+        assert_eq!(auto_info.device_name, "");
+        // Metal is unavailable here, so explicit Metal must fail before reading files.
+        let missing = Path::new("/nonexistent/forge-metal-model");
+        match Model::load_on(missing, Backend::Metal) {
+            Ok(_) => panic!("expected Unavailable for Metal"),
+            Err(e) => {
+                assert_eq!(e.status, Status::Unavailable);
+                assert!(!e.message.is_empty());
+            }
+        }
+    } else {
+        assert_eq!(auto_info.backend, Backend::Metal);
+        assert!(auto_info.fallback_reason.is_empty());
+        assert!(!auto_info.device_name.is_empty());
+    }
 }

@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <forge/accelerators/backend.hpp>
+#include <forge/accelerators/metal.hpp>
 #include <forge/cli/generate.hpp>
 #include <forge/formats/json.hpp>
 #include <forge/formats/printable.hpp>
@@ -64,11 +66,14 @@ std::string shown(const std::filesystem::path& path) {
 // An exception's message on one safe line. The readers escape what they quote
 // from a file, so escaping such a message again would only double its
 // backslashes; anything else in it that is unsafe is escaped here.
-std::string message_of(const std::exception& e) {
-  std::string plain = e.what();
+std::string message_of(std::string_view text) {
+  std::string plain(text);
   std::erase(plain, '\\');
-  return printable(plain, 4096) == plain ? e.what() : printable(e.what(), 4096);
+  return printable(plain, 4096) == plain ? std::string(text)
+                                         : printable(text, 4096);
 }
+
+std::string message_of(const std::exception& e) { return message_of(e.what()); }
 
 // Runs a loading step and turns whatever it throws into one line that names
 // what was being read.
@@ -136,6 +141,7 @@ struct Session {
   Io& io;
   const text::Tokenizer& tokenizer;
   LogitsSource& source;
+  accelerators::Backend backend;
   sampling::Sampler& sampler;
   GenerateOptions generate_options;
 
@@ -144,15 +150,23 @@ struct Session {
     plan(source, static_cast<std::int64_t>(prompt.size()),
          generate_options.max_new_tokens, generate_options.memory_limit);
     if (options.print_ids) say(io, ids_line("prompt ids:", prompt));
+    const std::optional<SourceStats> before = source.runner_stats();
     const bool terminal = io.out_is_terminal();
     int write_error = 0;
-    Generation g = generate(source, tokenizer, prompt, sampler,
-                            generate_options, [&](std::string_view piece) {
-                              write_error =
-                                  terminal ? io.write_out(terminal_safe(piece))
-                                           : io.write_out(piece);
-                              return write_error == 0;
-                            });
+    bool wrote_any = false;
+    Generation g;
+    try {
+      g = generate(source, tokenizer, prompt, sampler, generate_options,
+                   [&](std::string_view piece) {
+                     write_error = terminal ? io.write_out(terminal_safe(piece))
+                                            : io.write_out(piece);
+                     if (write_error == 0) wrote_any = true;
+                     return write_error == 0;
+                   });
+    } catch (const metal::DeviceError&) {
+      if (wrote_any) static_cast<void>(io.write_out("\n"));
+      throw;
+    }
     if (write_error == EPIPE) throw Stop{0};
     // An interrupted blocking write is the user's Ctrl-C, not a failure.
     if (write_error == EINTR) {
@@ -179,6 +193,29 @@ struct Session {
       say(io, "stats: generation time " + fixed(g.total_seconds) + " s");
       say(io, "stats: peak memory " +
                   std::to_string(peak_memory_bytes() >> 20) + " MiB");
+      if (const std::optional<SourceStats> after = source.runner_stats()) {
+        say(io, "stats: sequence memory " +
+                    std::to_string(after->stats.state_bytes >> 20) + " MiB");
+        if (backend == accelerators::Backend::Metal) {
+          const bool same = before && before->runner_id == after->runner_id;
+          const std::uint64_t cmd_bufs =
+              after->stats.gpu_command_buffers -
+              (same ? before->stats.gpu_command_buffers : 0);
+          const std::uint64_t dispatches =
+              after->stats.gpu_dispatches -
+              (same ? before->stats.gpu_dispatches : 0);
+          const double gpu_secs = after->stats.gpu_seconds -
+                                  (same ? before->stats.gpu_seconds : 0.0);
+          say(io, "stats: weights shared with the GPU " +
+                      std::to_string(after->stats.weight_bytes_shared >> 20) +
+                      " MiB, copied " +
+                      std::to_string(after->stats.weight_bytes_copied >> 20) +
+                      " MiB");
+          say(io, "stats: gpu " + std::to_string(cmd_bufs) +
+                      " command buffers, " + std::to_string(dispatches) +
+                      " dispatches, " + fixed(gpu_secs) + " s");
+        }
+      }
       say(io, std::string("stats: stopped: ") + describe(g.reason));
     } else if (g.reason != StopReason::Eos) {
       say(io, std::string("forge: ") + describe(g.reason));
@@ -278,6 +315,30 @@ void interactive(Session& s, const text::ChatTemplate& chat) {
 }
 
 void run_checked(const Options& options, Io& io, const Settings& settings) {
+  if (options.no_cache &&
+      options.backend == accelerators::BackendChoice::Metal) {
+    die(io, "--no-cache runs on the CPU only", 2);
+  }
+  const accelerators::BackendChoice choice =
+      options.no_cache ? accelerators::BackendChoice::Cpu : options.backend;
+  // Opened before reading any model file so an unusable --backend metal fails
+  // at once; declared before `model` so the engine outlives the weights.
+  accelerators::OpenedEngine opened;
+  try {
+    opened = settings.open_engine ? settings.open_engine(choice)
+                                  : accelerators::open_engine(choice);
+  } catch (const metal::Unavailable& e) {
+    die(io, "--backend metal: " + message_of(e));
+  } catch (const metal::ShaderError& e) {
+    die(io, "--backend metal: " + message_of(e));
+  } catch (const std::bad_alloc&) {
+    die(io, "out of memory while opening the backend");
+  }
+  if (!opened.fallback_reason.empty()) {
+    say(io, "forge: Metal is not available (" +
+                message_of(opened.fallback_reason) + "); using the CPU");
+  }
+
   if (options.threads) ops::set_num_threads(*options.threads);
   const auto load_start = std::chrono::steady_clock::now();
   const std::filesystem::path dir = options.model;
@@ -304,6 +365,7 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
       loading(io, "the model in " + shown(dir), [&] {
         models::LoadOptions load;
         load.threads = options.threads.value_or(0);
+        load.allocator = opened.engine->weight_allocator();
         return models::load_model(dir, load);
       });
   if (tokenizer.vocab_size() > static_cast<std::size_t>(model.config.vocab)) {
@@ -323,7 +385,7 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
   if (options.no_cache) {
     source_ptr = std::make_unique<UncachedDecoderSource>(model);
   } else {
-    source_ptr = std::make_unique<DecoderSource>(model);
+    source_ptr = std::make_unique<DecoderSource>(model, opened.engine);
   }
   LogitsSource& source = *source_ptr;
   std::uint64_t seed = 0;
@@ -340,14 +402,21 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
   } catch (const std::invalid_argument& e) {
     die(io, "unusable sampling parameters: " + message_of(e));
   }
+  const accelerators::Backend backend = opened.engine->backend();
   if (options.stats) {
     const std::chrono::duration<double> took =
         std::chrono::steady_clock::now() - load_start;
+    if (backend == accelerators::Backend::Metal) {
+      say(io, "stats: backend metal (" +
+                  printable(opened.engine->device_name(), 1024) + ")");
+    } else {
+      say(io, "stats: backend cpu");
+    }
     say(io, "stats: load time " + fixed(took.count()) + " s");
     say(io, "stats: seed " + std::to_string(seed));
   }
 
-  Session session{options, io, tokenizer, source, *sampler, {}};
+  Session session{options, io, tokenizer, source, backend, *sampler, {}};
   session.generate_options.max_new_tokens =
       options.max_tokens.value_or(kDefaultMaxTokens);
   session.generate_options.memory_limit =

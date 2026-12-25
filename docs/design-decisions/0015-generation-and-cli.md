@@ -109,6 +109,42 @@ same text and the same ids as `apply_chat_template`. 28 with it had the same
 text, and the ids of the content encoded as plain text; all 28 differ from
 transformers' ids, as intended.
 
+**Greedy generation** (`greedy`): transformers 5.27.1, torch 2.16.0, float32,
+eager attention, without and with its cache; `forge --greedy`, at most 64 new
+tokens, on macOS arm64. 26 prompts at penalty 1.0 and 1.1: in all 52 runs the
+prompt ids and the generated ids were those of both reference runs. "Gap" is
+the smallest difference between the two best logits over the run, in
+transformers without cache.
+
+| Prompt | Form | Prompt tokens | New tokens | Gap, 1.0 | Gap, 1.1 |
+|---|---|---|---|---|---|
+| essay | chat | 41 | 64 | 0.0614 | 0.00128 |
+| sky | chat | 45 | 64 | 0.0375 | 0.0105 |
+| recipe | chat | 45 | 64 | 0.0102 | 0.0509 |
+| chinese | chat | 40 | 64 | 0.00235 | 0.0596 |
+| japanese | chat | 36 | 64 | 0.00746 | 0.0584 |
+| korean | chat | 47 | 64 | 0.0106 | 0.00915 |
+| french | chat | 49 | 17 (EOS) | 0.0422 | 0.0422 |
+| german | chat | 47 | 64 | 0.0602 | 0.0299 |
+| spanish | chat | 42 | 64 | 0.0224 | 0.0626 |
+| russian | chat | 46 | 64 | 0.022 | 0.0632 |
+| arabic | chat | 44 | 64 | 0.00219 | 0.00771 |
+| python | chat | 50 | 64 | 0.055 | 0.00796 |
+| cpp | chat | 44 | 64 | 0.121 | 0.0254 |
+| list | chat | 38 | 64 | 0.0556 | 0.000717 |
+| pirate | chat, system | 34 | 64 | 0.0691 | 0.0511 |
+| teacher | chat, system | 39 | 64 | 0.0356 | 0.0416 |
+| raw-english | raw | 7 | 64 | 0.0248 | 0.0274 |
+| raw-chinese | raw | 11 | 64 | 0.000154 | 0.00553 |
+| raw-code (C++) | raw | 22 | 64 | 0.0823 | 0.0935 |
+| raw-python | raw | 13 | 64 | 0.192 | 0.0459 |
+| raw-json | raw | 24 | 64 | 0.0528 | 0.0195 |
+| raw-numbers | raw | 33 | 64 | 3.29 | 1.47 |
+| raw-emoji | raw | 11 | 64 | 0.0229 | 0.0115 |
+| raw-markdown | raw | 11 | 64 | 0.0708 | 0.0271 |
+| raw-chatml | raw | 16 | 64 | 0.358 | 0.000816 |
+| long | chat | 847 | 64 | 0.0142 | 0.0178 |
+
 **Speed** of the uncached loop:
 `docs/benchmarks/2026-12-25-uncached-generation.md`.
 

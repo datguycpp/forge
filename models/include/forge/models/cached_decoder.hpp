@@ -30,7 +30,7 @@ struct CachedDecoderOptions {
   // Ids are processed in chunks of at most this many positions; at least 1. A
   // value above `capacity` is taken as `capacity`. It changes speed and scratch
   // memory, never a bit.
-  Dim max_chunk = 64;
+  Dim max_chunk = 128;
   // Source of the scratch memory: nullptr is the default CPU allocator.
   // Borrowed; must outlive the decoder.
   Allocator* allocator = nullptr;

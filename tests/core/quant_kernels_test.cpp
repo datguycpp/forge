@@ -232,7 +232,7 @@ TEST(QuantKernels, LargeShapeAndDispatchThresholds) {
           ref_quant_matmul(dt, a.data(), in, w.data(), m, in, out);
       std::vector<std::byte> scratch(quant_scratch_bytes(m, in));
       std::vector<float> c(static_cast<std::size_t>(m * out), 0.0f);
-      // Covers both threads < 4 (SME2) and threads >= 4 (NEON) paths.
+      // The same kernel at every thread count: SME2 where there is one.
       for (const int t : {1, 2, 4, 8}) {
         quant_matmul_dispatch(dt, a.data(), in, w.data(), c.data(), out, m, in,
                               out, t, scratch.data());

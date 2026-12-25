@@ -403,6 +403,8 @@ kernel void matmul_tiled_quant(const device float* a [[buffer(0)]],
   const bool full_m = row0 + 16u <= m;
   const bool full_n = col0 + 32u <= n;
 
+  // No unguarded loop as in matmul_tiled_bf16: it gave wrong Q8 values on the
+  // virtual GPU of the CI runner (Apple5), for a reason that was not found.
   for (uint i = 0u; i < k; i += 8u) {
     const bool full_k = i + 8u <= k;
     simdgroup_float8x8 ma0, ma1;

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <forge/models/cached_decoder.hpp>
 #include <forge/models/decoder.hpp>
+#include <forge/models/generation_defaults.hpp>
 #include <forge/tensor.hpp>
 #include <string>
 
@@ -149,14 +150,7 @@ std::span<const float> UncachedDecoderSource::next(
 }
 
 std::vector<std::int64_t> stop_ids(const models::LoadedModel& model) {
-  std::vector<std::int64_t> out = model.model_config.eos_token_ids;
-  if (model.generation) {
-    const auto& more = model.generation->eos_token_ids;
-    out.insert(out.end(), more.begin(), more.end());
-  }
-  std::sort(out.begin(), out.end());
-  out.erase(std::unique(out.begin(), out.end()), out.end());
-  return out;
+  return models::generation_stop_ids(model);
 }
 
 Budget plan(const LogitsSource& source, std::int64_t prompt_tokens,

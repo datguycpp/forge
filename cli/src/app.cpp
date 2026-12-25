@@ -11,6 +11,7 @@
 #include <forge/cli/generate.hpp>
 #include <forge/formats/json.hpp>
 #include <forge/formats/printable.hpp>
+#include <forge/models/generation_defaults.hpp>
 #include <forge/models/loader.hpp>
 #include <forge/ops.hpp>
 #include <forge/text/chat.hpp>
@@ -365,19 +366,9 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
 sampling::SamplingParams sampling_params(
     const Options& options,
     const std::optional<formats::GenerationConfig>& generation) {
-  sampling::SamplingParams p;
-  if (generation) {
-    const formats::GenerationConfig& g = *generation;
-    if (g.temperature) p.temperature = static_cast<float>(*g.temperature);
-    if (g.top_k) p.top_k = static_cast<int>(*g.top_k);
-    if (g.top_p) p.top_p = static_cast<float>(*g.top_p);
-    if (g.repetition_penalty) {
-      p.repetition_penalty = static_cast<float>(*g.repetition_penalty);
-    }
-    // do_sample false means greedy, unless a sampling flag asks otherwise.
-    p.greedy = g.do_sample.has_value() && !*g.do_sample &&
-               !options.temperature && !options.top_k && !options.top_p;
-  }
+  sampling::SamplingParams p = models::generation_sampling_defaults(generation);
+  // The file's do_sample false yields to a sampling flag.
+  if (options.temperature || options.top_k || options.top_p) p.greedy = false;
   if (options.temperature) p.temperature = *options.temperature;
   if (options.top_k) p.top_k = *options.top_k;
   if (options.top_p) p.top_p = *options.top_p;

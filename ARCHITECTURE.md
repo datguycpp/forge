@@ -69,7 +69,8 @@ through backend interfaces, never called directly by model logic.
   arithmetic with its own exp and generator, preallocated for one vocabulary
   size. Callers choose the parameters and never compute on logits themselves
   (ADR 0007 §7).
-- `ModelDefinition`: not built; lands with model loading (Phase 3).
+- `ModelDefinition`: not built. One architecture is supported, so `load_model`
+  maps Qwen2 tensors straight to `DecoderWeights` (ADR 0014).
 
 ### Models layer (`models/`, ADRs 0006 and 0008)
 
@@ -82,6 +83,9 @@ through backend interfaces, never called directly by model logic.
   positions. `DecoderWorkspace` holds every buffer in one allocation. The token
   matrix is kept once, as `[d_model, vocab]`, for both the embedding and a tied
   output head. No KV cache yet.
+- `models::load_model` (ADR 0014): a model directory to `DecoderWeights`. The set
+  of tensors must be exactly the expected one. Every tensor is copied out as F32,
+  matrices transposed, and the file is unmapped before it returns.
 - The caller owns every buffer (`AttentionScratch`, `BlockScratch`, `out`), and
   all checks run before the first write.
 
@@ -121,8 +125,9 @@ through backend interfaces, never called directly by model logic.
   F64 before evaluating the per-row tolerance criterion. Per-op tolerance rows
   live as constexpr code in `tests/fixtures.hpp`; the ADR carries the schema
   and derivation.
-- PyTorch joins as a reference at Phase 3, where model-level forward-pass
-  comparison starts to matter. Trusted external frameworks are used for
+- The real model is compared with an F64 reference written for FORGE
+  (`tools/reference_qwen2.py`), and that reference with transformers (ADR 0014).
+  Trusted external frameworks are used for
   validation only, never as the inference engine.
 
 ## 5. ADRs
@@ -151,6 +156,8 @@ through backend interfaces, never called directly by model logic.
   `formats/`)
 - ADR 0012 — Tokenizer (accepted; implemented in `text/`)
 - ADR 0013 — Sampling (accepted; implemented in `core/src/sampling.cpp`)
+- ADR 0014 — Model loading and validation (accepted; implemented in `models/` and
+  `tools/`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
   (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`
   (language splits in other engines); benchmarks under `docs/benchmarks/`.

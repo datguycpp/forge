@@ -47,7 +47,7 @@ F64 references by its own row, the wiring is checked bit for bit, and the
 logits are compared end to end (`forge_models_tests`). The weights are random;
 the pretrained model is Phase 3.
 
-## Phase 3: Pretrained model support — IN PROGRESS
+## Phase 3: Pretrained model support — DONE (2026-12-25)
 
 Config parsing, Safetensors loading, tokenizer integration, weight mapping.
 Initial target: **Qwen2.5-0.5B-Instruct**. Validate against a trusted
@@ -55,9 +55,14 @@ reference implementation.
 
 - [x] JSON, config and Safetensors readers, BF16 to F32 at load (F-17, ADR 0011)
 - [x] Tokenizer with ids equal to the reference's (F-18, ADR 0012)
-- [ ] Weight mapping and validation of the real model (F-19)
+- [x] Weight mapping and validation of the real model (F-19, ADR 0014)
 
-**Exit criteria:** Load and execute a real pretrained model.
+**Exit criteria:** ~~Load and execute a real pretrained model.~~ Met:
+Qwen2.5-0.5B-Instruct loads from its published files. Hidden states after every
+layer and logits match an F64 reference within their rows over 9 prompts of 1 to
+2048 tokens, and the most likely token is the same at all 3317 positions. The
+reference agrees with transformers 5.27.1 in float64. Measured on an Apple M4;
+CI repeats the check on two tiny models, not on the real one.
 
 ## Phase 4: Text generation — PLANNED
 

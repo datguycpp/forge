@@ -7,8 +7,9 @@ computation and transformer execution engine — no third-party inference engine
 
 ## Status
 
-Phases 1 and 2 are complete: the tensor library and the transformer. Phase 3,
-loading a pretrained model, is in progress. FORGE cannot load or run one yet.
+Phases 1 to 3 are complete: the tensor library, the transformer, and loading a
+pretrained model. FORGE loads Qwen2.5-0.5B-Instruct and computes its logits.
+Generating text (Phase 4) is in progress.
 
 What works today:
 
@@ -21,7 +22,7 @@ What works today:
   reproducible from a seed (ADR 0013).
 - **`models/`**: a decoder from token ids to logits, with the structure Qwen2.5
   uses: grouped-query attention, q/k/v biases, norm gains, tied embeddings (ADR
-  0010). It has been run on random weights only.
+  0010), and a loader for the published model files (ADR 0014).
 - **`formats/`**: readers for JSON, `config.json` and Safetensors files, with
   BF16 to F32 conversion (ADR 0011).
 - **`text/`**: the Qwen2.5 tokenizer, read from the model's `tokenizer.json`, with
@@ -69,6 +70,9 @@ Tests that need the real Qwen2.5-0.5B-Instruct files are skipped unless
 ```sh
 FORGE_MODEL_DIR=/path/to/qwen2.5-0.5b-instruct ctest --test-dir build
 ```
+
+The per-layer check of the real model also needs `FORGE_REFERENCE_DIR`, an F64
+reference of about 4.3 GB made by `tools/reference_qwen2.py` (ADR 0014).
 
 ### Rust FFI crate (R-5, ADR 0007 §6)
 

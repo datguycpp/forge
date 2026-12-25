@@ -107,7 +107,7 @@ against an F64 reference and transformers.
 |----|------|-------|--------|---------|
 | F-17 | `formats/`: strict JSON parser, model config, read-only Safetensors reader (files are untrusted input), BF16 to F32 at load (ADR 0011) | forge | done | F-2 |
 | F-18 | Tokenizer from the model's `tokenizer.json`: NFC, Unicode pre-tokenizer, byte-level BPE, special tokens, streaming decode; ids equal to the reference tokenizer (ADR 0012) | forge | done | F-17 (JSON) |
-| F-19 | Model loading and weight mapping, validated per layer and on logits | forge | open | F-16, F-17 |
+| F-19 | Model loading and weight mapping, validated per layer and on logits (ADR 0014) | forge | done | F-16, F-17 |
 
 ## Milestone M4 — Text generation (Phase 4)
 

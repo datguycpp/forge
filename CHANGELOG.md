@@ -34,6 +34,10 @@ inference-capable release.
 - Text library `forge::text`: the byte-level BPE tokenizer of Qwen2.5, read from
   the model's `tokenizer.json`, with streaming decode (F-18, ADR 0012).
   `tools/compare_tokenizer.py` compares it with the reference tokenizers.
+- Model loading, `models::load_model`: a Qwen2 model directory to F32
+  `DecoderWeights` (F-19, ADR 0014), with tools that make an F64 reference and
+  compare it, two tiny models for CI, and the rows `model_hidden` and
+  `model_logits`.
 - Lab program `forge_layout_copies` with a report on what the block's layout
   copies cost (I-5), and a research note on backend dispatch (P-2).
 

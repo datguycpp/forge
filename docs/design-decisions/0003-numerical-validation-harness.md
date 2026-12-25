@@ -81,6 +81,8 @@ Measured with `tests/models/decoder_e2e_test.cpp` (`FORGE_DECODER_E2E_SEEDS`, `_
 | 32, 896, 4, 4864, 512 | 8 | 1.13e-06 | 25x |
 | 16, 896, 24, 4864, 512 | 8 | 1.65e-06 | 15.7x |
 
+What this row cannot see. It is an accumulated-error bound, not a check that each constant is right. In an independent review of F-16, these wrong decoders all passed it (margin = bound over error, as above): block eps 1e-5 instead of 1e-6 in one layer (4.98x) or in every layer (1.57x), and RoPE tables computed fully in F32 (19.4x, the same as the correct code). The bitwise checks catch them: the composition tests in `tests/models/decoder_test.cpp` and the composed checks in `tests/models/decoder_vectors_test.cpp`. Passing this row alone is therefore no evidence about eps or the RoPE table contract.
+
 ## 3. Criterion
 
 Per-element classification runs before any tolerance math. Both implementations (C++ helper, Python generator) compute identically, in F64:

@@ -203,10 +203,16 @@ inline CheckResult check_model(const models::LoadedModel& model,
       detail::check_row(row, want, logits_row,
                         p.name + " logits position " + std::to_string(i),
                         result.logits, result);
-      if (std::max_element(row.begin(), row.end()) - row.begin() !=
-          std::max_element(want.begin(), want.end()) - want.begin()) {
+      const auto got_top = std::max_element(row.begin(), row.end());
+      const auto want_top = std::max_element(want.begin(), want.end());
+      if (got_top - row.begin() != want_top - want.begin()) {
         ++result.argmax_differs;
-        ADD_FAILURE() << p.name << ": argmax differs at position " << i;
+        // The gap tells a wrong model from a near tie.
+        ADD_FAILURE()
+            << p.name << ": argmax differs at position " << i
+            << "; the reference puts them "
+            << *want_top - want[static_cast<std::size_t>(got_top - row.begin())]
+            << " apart";
       }
       ++result.positions;
     }

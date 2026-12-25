@@ -46,7 +46,7 @@ class Dump:
 
 
 class Worst:
-    keys = ("max", "l2", "trim", "need", "need_trim")
+    keys = ("max", "row", "l2", "trim", "need", "need_trim")
 
     def __init__(self):
         for k in self.keys:
@@ -57,7 +57,9 @@ class Worst:
         d = np.abs(got - want)
         a = np.abs(want)
         scale = a.max(axis=1, keepdims=True)
+        # max: against the largest value of the call; row: of the position.
         self.max = max(self.max, float(d.max() / a.max()))
+        self.row = max(self.row, float((d / scale).max()))
         self.l2 = max(
             self.l2, float((np.linalg.norm(d, axis=1) / np.linalg.norm(want, axis=1)).max())
         )
@@ -116,7 +118,7 @@ def compare(ref, other, chunk=64):
         logit_abs = max(logit_abs, mine_abs)
         agree += mine_agree
         total += s
-        per_prompt.append((name, s, mine_abs, mine.max, mine.l2, mine_agree))
+        per_prompt.append((name, s, mine_abs, mine.row, mine.l2, mine_agree))
 
     print(f"\n== {other.dir.name} against {ref.dir.name} ({total} positions)")
     print("stage        |     max      L2    trim |    need  need(trim)")
@@ -126,7 +128,7 @@ def compare(ref, other, chunk=64):
         )
     print(f"embedding bit-identical: {exact_embedding}")
     print(
-        f"logits: max|d| {logit_abs:.3e}, max|d|/max|ref| {logits.max:.3e}, "
+        f"logits: max|d| {logit_abs:.3e}, max|d|/max|ref| per position {logits.row:.3e}, "
         f"L2 {logits.l2:.3e}, need {logits.need:.3e}"
     )
     print(f"argmax agrees at {agree}/{total} positions; smallest top-two gap {min_gap:.3e}")

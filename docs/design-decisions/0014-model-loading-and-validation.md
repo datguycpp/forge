@@ -1,6 +1,6 @@
 # 0014 — Model loading and validation against transformers
 
-Status: proposed (F-19). Builds on ADR 0010 (decoder), ADR 0011 (formats) and ADR 0003 (tolerance criterion).
+Status: accepted (F-19). Builds on ADR 0010 (decoder), ADR 0011 (formats) and ADR 0003 (tolerance criterion).
 
 ## 1. Loading
 
@@ -9,6 +9,8 @@ Status: proposed (F-19). Builds on ADR 0010 (decoder), ADR 0011 (formats) and AD
 - **Exact tensor set.** The Qwen2 names (`model.embed_tokens.weight`, `model.layers.N.…`, `model.norm.weight`, `lm_head.weight` when untied). A missing tensor, a tensor nothing asked for, a wrong shape or a dtype other than BF16 or F32 is an error that names the tensor. Every tensor is checked before the first one is allocated.
 - **Tied head.** With `tie_word_embeddings`, a stored `lm_head.weight` is accepted only when its dtype, shape and bytes equal those of the embedding, and it is then ignored. Otherwise one of the two would be silently unused, so it is an error.
 - **Sharded files** are refused by name. The target model is one file.
+- **Non-finite weights** are refused, naming the tensor. The reference libraries load them; here a NaN in a weight means a damaged file, and it would otherwise surface as nonsense text.
+- **`generation_config.json`** may be absent. One that exists but cannot be examined or parsed is an error, because its stop tokens take precedence over those in `config.json`.
 - **Conversion.** Everything becomes F32 in memory the result owns. Matrices are transposed from the file's `[out, in]` to `[in, out]`, the embedding to `[d_model, vocab]`. The file is unmapped before `load_model` returns, so no view into it escapes and no SIGBUS from a later truncation (ADR 0011 §4) is possible after loading.
 - **Threads.** Plain `std::thread`s (Apple's libc++ has no `std::jthread`), at most 8 by default, sharing a task list of about 256k elements each. The result does not depend on the count.
 - **Memory.** A model whose F32 weights exceed physical memory is refused from the config alone, with a message. Free memory is not guessed at. The peak is the mapped file plus the F32 copy: 2.97 GB resident for the 0.5B model ([measurements](../benchmarks/2026-12-25-model-loading.md)).
@@ -60,7 +62,7 @@ Worst value over all prompts and positions. "max" is max|d| / max|ref| over one 
 | logits | FORGE | tf32 | tf64 |
 |---|---|---|---|
 | max\|d\| | 7.13e-04 | 1.13e-03 | 9.35e-04 |
-| max\|d\| / max\|ref\| per position | 4.77e-05 | 3.01e-05 | 2.50e-05 |
+| max\|d\| / max\|ref\| per position | 4.77e-05 | 5.51e-05 | 4.58e-05 |
 | ‖d‖ / ‖ref‖ per position | 4.11e-05 | 2.93e-05 | 2.88e-05 |
 | argmax agreement | 3317/3317 | 3317/3317 | 3317/3317 |
 
@@ -76,17 +78,19 @@ Qwen has a few channels far larger than the rest (up to 15 above 20 times the me
 
 - **Per position**, not per tensor: each row of hidden states and each row of logits is checked against its own largest value, with the ADR 0003 criterion `|d| <= atol_scale * max|ref| + rtol * |ref|`.
 - **Hidden states twice**: the whole vector (which covers the huge channels) and the vector without its 16 largest |ref| channels (whose scale is then set by ordinary ones).
-- **Argmax** of every position's logits must equal the reference's.
+- **Argmax** of every position's logits must equal the reference's. This is strict for the documented prompts, whose smallest top-two gap is 7.7 times FORGE's largest logit error. Another prompt can have a gap below that error (the review's set has one of 1.8e-4), where a difference would not be a bug; the failure message therefore gives the gap.
 - **Embedding output** is compared under the `embed` row; it was bit-identical.
 
 New rows (ADR 0003 §2 amendment), rtol 1e-5:
 
 | row | atol_scale | largest atol_scale needed (FORGE) | margin | tf32 would need |
 |---|---|---|---|---|
-| model_hidden | 5e-4 | 1.26e-4 whole, 1.20e-4 trimmed | 4.0x | 0.77e-4 whole, 1.49e-4 trimmed |
+| model_hidden | 5e-4 | 1.26e-4 whole, 1.74e-4 trimmed | 2.9x | 0.77e-4 whole, 1.49e-4 trimmed |
 | model_logits | 2e-4 | 4.32e-5 | 4.6x | 4.70e-5 |
 
 "Needed" is the worst `(|d| - rtol*|ref|) / max|ref|` over every element of every position. The margin is for platforms not measured here (x86-64 kernels and libraries round differently) and for prompts outside the set.
+
+On the nine prompts above, FORGE needs 1.20e-4 trimmed. The 1.74e-4 in the table comes from the review of this change, which used ten other prompts (2012 positions): it is a prompt of six ids that no token uses. The review found the most likely token equal at every one of its positions too. On 256 random ids it measured 4.99e-4 for transformers in float32, which is at the limit of the row; FORGE needed 0.65e-4 there. So the row is not wide, and text that no tokenizer produces is where it is tightest.
 
 **What the rows can and cannot see**, by breaking the loader on the real model (atol_scale needed, to be compared with the rows above):
 
@@ -104,9 +108,11 @@ All fail. The trimmed view needs up to 2.6 times more than the whole one, which 
 
 ## 5. Tests
 
-CI needs no download: `tests/data/tiny_model/` holds two models written by `tools/make_tiny_model.py` (tied BF16 with grouped queries and vocab 2000, so the F-18 tokenizer fixture's ids fit; untied F32, ungrouped, so q, k and v have one shape) with F64 references for three prompts each and a 16-token greedy continuation. They are checked under the `decoder_e2e` row (random weights, its regime), with FORGE needing 2.0e-7 of its 2e-5.
+CI needs no download: `tests/data/tiny_model/` holds two models written by `tools/make_tiny_model.py` (tied BF16 with grouped queries and vocab 2000, so the F-18 tokenizer fixture's ids fit; untied F32, ungrouped, so q, k and v have one shape, with another norm epsilon and RoPE base) with F64 references for three prompts each and a 16-token greedy continuation. They are checked under the `decoder_e2e` row (random weights, its regime), with FORGE needing 2.0e-7 of its 2e-5.
 
-The real model is opt-in: `FORGE_MODEL_DIR` and `FORGE_REFERENCE_DIR`. Either unset skips; set but wrong fails. The reference is 4.3 GB, so it is made locally:
+Their matrices are too small to be cut into several conversion tasks, so one test generates a model with 50,003 rows and compares every element.
+
+The real model is opt-in: `FORGE_MODEL_DIR` and `FORGE_REFERENCE_DIR`. With both unset, or with a model that loads and no reference, the test is skipped visibly; a variable that is set but wrong fails. The reference is 4.3 GB, so it is made locally:
 
 ```sh
 python -I tools/reference_qwen2.py prompts   "$FORGE_MODEL_DIR" prompts.json

@@ -772,5 +772,125 @@ TEST(BlockBias, ThrowLeavesOutAndScratchUntouched) {
   }
 }
 
+// --- norm gains (ADR 0010) ---------------------------------------------------
+
+Tensor times_row_gain(const Tensor& x, const Tensor& gain) {
+  const Dim rows = x.sizes()[0], width = x.sizes()[1];
+  Tensor full = Tensor::empty({rows, width}, DType::F32);
+  const auto* g = static_cast<const float*>(gain.data());
+  auto* f = static_cast<float*>(full.data());
+  for (Dim i = 0; i < rows; ++i)
+    for (Dim j = 0; j < width; ++j) f[i * width + j] = g[j];
+  Tensor out = Tensor::empty({rows, width}, DType::F32);
+  ops::mul(x, full, out);
+  return out;
+}
+
+// The whole layer with gains, from ops: the ungained reference cannot be
+// reused, the gain sits between each norm and its projections.
+struct GainFixture : GqaFixture {
+  Tensor g1 = make_f32({kGD}, pattern(kGD, 71));
+  Tensor g2 = make_f32({kGD}, pattern(kGD, 73));
+
+  models::BlockWeights gained() const {
+    models::BlockWeights w = weights();
+    w.g1 = &g1;
+    w.g2 = &g2;
+    return w;
+  }
+};
+
+TEST(BlockGain, GainedNormsAreWhatTheProjectionsConsume) {
+  GainFixture f;
+  models::BlockScratch sc = f.scratch();
+  Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+  models::block(f.x, f.gained(), f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn,
+                kEps, sc, out);
+
+  // norm1 = g1 * rmsnorm(x_in); the un-gained norm is recomputable from x_in.
+  Tensor raw = Tensor::empty({kGS, kGD}, DType::F32);
+  ops::rmsnorm(f.x, raw, kEps);
+  const Tensor n1 = times_row_gain(raw, f.g1);
+  EXPECT_EQ(std::memcmp(sc.norm1.data(), n1.data(), kGS * kGD * 4), 0);
+  // norm2 = g2 * rmsnorm(x_resid), x_resid never clobbered.
+  ops::rmsnorm(sc.x_resid, raw, kEps);
+  const Tensor n2 = times_row_gain(raw, f.g2);
+  EXPECT_EQ(std::memcmp(sc.norm2.data(), n2.data(), kGS * kGD * 4), 0);
+
+  // Both reach the weights: the projections of the gained norms.
+  Tensor proj = Tensor::empty({kGS, kGD}, DType::F32);
+  Tensor q = Tensor::empty({kGH, kGS, kGDh}, DType::F32);
+  ops::matmul(n1, f.wq, proj);
+  const auto* p = static_cast<const float*>(proj.data());
+  for (Dim i = 0; i < kGS; ++i)
+    for (Dim h = 0; h < kGH; ++h)
+      std::copy_n(p + i * kGD + h * kGDh, kGDh,
+                  static_cast<float*>(q.data()) + (h * kGS + i) * kGDh);
+  EXPECT_EQ(std::memcmp(sc.q.data(), q.data(), kGH * kGS * kGDh * 4), 0);
+  Tensor gate = Tensor::empty({kGS, kGFfn}, DType::F32);
+  ops::matmul(n2, f.wg, gate);
+  EXPECT_EQ(std::memcmp(sc.mlp_gate.data(), gate.data(), kGS * kGFfn * 4), 0);
+}
+
+TEST(BlockGain, OnesEqualNoGainBitwiseAndSwappingGainsDiffers) {
+  GainFixture f;
+  Tensor ones = make_f32({kGD}, std::vector<float>(kGD, 1.0f));
+  auto run = [&](const models::BlockWeights& w) {
+    models::BlockScratch sc = f.scratch();
+    Tensor out = Tensor::empty({kGS, kGD}, DType::F32);
+    models::block(f.x, w, f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn, kEps,
+                  sc, out);
+    return out;
+  };
+  models::BlockWeights with_ones = f.weights();
+  with_ones.g1 = &ones;
+  with_ones.g2 = &ones;
+  const Tensor plain = run(f.weights());
+  EXPECT_EQ(std::memcmp(plain.data(), run(with_ones).data(), kGS * kGD * 4), 0);
+  models::BlockWeights swapped = f.gained();
+  std::swap(swapped.g1, swapped.g2);
+  const Tensor gained = run(f.gained());
+  EXPECT_NE(std::memcmp(gained.data(), plain.data(), kGS * kGD * 4), 0);
+  EXPECT_NE(std::memcmp(gained.data(), run(swapped).data(), kGS * kGD * 4), 0);
+}
+
+TEST(BlockGain, BadShapeAndOverlapThrowNamedAndLeaveOutUntouched) {
+  GainFixture f;
+  models::BlockScratch sc = f.scratch();
+  Tensor out = make_f32({kGS, kGD}, std::vector<float>(kGS * kGD, 3.0f));
+  Tensor bad = make_f32({kGD + 1}, pattern(kGD + 1, 75));
+  Tensor bad2 = make_f32({1, kGD}, pattern(kGD, 77));
+  auto view1 =
+      Tensor::view(static_cast<float*>(sc.norm1.data()), {kGD}, DType::F32);
+  Tensor over_out =
+      Tensor::view(static_cast<float*>(out.data()), {kGD}, DType::F32);
+  const std::pair<const Tensor*, const char*> cases[] = {
+      {&bad, "block: weights.g"},
+      {&bad2, "block: weights.g"},
+      {&view1, "overlaps weights.g"},
+      {&over_out, "out overlaps weights.g"}};
+  for (const auto& [tensor, what] : cases) {
+    for (int site = 0; site < 2; ++site) {
+      models::BlockWeights w = f.gained();
+      (site == 0 ? w.g1 : w.g2) = tensor;
+      try {
+        models::block(f.x, w, f.cos, f.sin, f.mask, kGH, kGKV, kGDh, kGFfn,
+                      kEps, sc, out);
+        FAIL() << "expected throw: " << what;
+      } catch (const std::invalid_argument& e) {
+        EXPECT_NE(std::string(e.what()).find(what), std::string::npos)
+            << e.what();
+      }
+      for (Dim i = 0; i < out.numel(); ++i) {
+        ASSERT_EQ(static_cast<const float*>(out.data())[i], 3.0f);
+      }
+    }
+  }
+  models::BlockWeights w = f.weights();
+  w.g2 = &bad;
+  EXPECT_THROW(models::validate_block_weights(w, kGD, kGKvDim, kGFfn),
+               std::invalid_argument);
+}
+
 }  // namespace
 }  // namespace forge

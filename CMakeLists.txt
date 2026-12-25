@@ -178,9 +178,17 @@ if(FORGE_BUILD_TESTS)
     tests/models/attention_test.cpp
     tests/models/block_test.cpp
     tests/models/block_vectors_test.cpp
+    # F-16: assembled decoder.
+    tests/models/decoder_test.cpp
   )
   target_link_libraries(forge_models_tests PRIVATE forge::models GTest::gtest_main)
-  target_include_directories(forge_models_tests PRIVATE tests)
+  # core/src: the decoder tests' reference picks exp kernels (ADR 0010).
+  target_include_directories(forge_models_tests PRIVATE tests core/src)
+  # The decoder's reference repeats the kernels' arithmetic in the test files.
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(tests/models/decoder_test.cpp
+      PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  endif()
   # Block vector runner (F-13): drives models::block() against the batch.
   target_compile_definitions(forge_models_tests
     PRIVATE FORGE_VECTORS_DIR="${CMAKE_SOURCE_DIR}/tests/vectors")

@@ -116,6 +116,21 @@ target_include_directories(forge_models PUBLIC models/include)
 target_link_libraries(forge_models PUBLIC forge::core)
 add_library(forge::models ALIAS forge_models)
 
+# --- KV cache and cached decoder (F-22, ADR 0016) ----------------------------
+target_sources(forge_models PRIVATE
+  models/src/kv_cache.cpp
+  models/src/cached_decoder.cpp
+)
+# core/src/raw_ops.hpp: the ops on raw pointers, internal to the two libraries.
+target_include_directories(forge_models PRIVATE core/src)
+# The staged rounding of these two files must not be contracted.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(
+    core/src/ops/elementwise.cpp
+    core/src/ops/rope.cpp
+    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 # --- FFI boundary (R-2 proof, ADR 0007) ---------------------------------------
 # The C ABI translation layer. Static, links the core, consumed by the Rust
 # crate in ffi/rust/forge-ffi (cargo-side linkage via FORGE_CORE_LIB_DIR, see

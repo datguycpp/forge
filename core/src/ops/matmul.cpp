@@ -6,6 +6,7 @@
 
 #include "../cpu/matmul_kernels.hpp"
 #include "../cpu/thread_pool.hpp"
+#include "../raw_ops.hpp"
 #include "ops_util.hpp"
 
 namespace forge::ops {
@@ -91,3 +92,15 @@ int num_threads() noexcept {
 }
 
 }  // namespace forge::ops
+
+namespace forge::raw {
+
+void matmul(const float* a, Dim lda, const float* b, Dim ldb, float* c, Dim ldc,
+            Dim m, Dim k, Dim n) noexcept {
+  cpu::matmul_dispatch_strided(a, lda, b, ldb, c, ldc, m, k, n,
+                               ops::num_threads());
+}
+
+void reserve_threads() noexcept { cpu::reserve_workers(ops::num_threads()); }
+
+}  // namespace forge::raw

@@ -19,6 +19,11 @@ inline constexpr int kMaxThreads = 64;
 // another call and never throws. threads <= 1 does not touch the pool.
 void parallel_chunks(int threads, int chunks, ChunkFn fn, void* ctx) noexcept;
 
+// Starts the workers a call with this many threads needs, so that no later one
+// has to (starting a thread allocates). Does nothing where parallel_chunks
+// would not use the pool.
+void reserve_workers(int threads) noexcept;
+
 // Performance-core count where the OS tells us, otherwise a conservative
 // estimate from the usable logical CPUs; at most 8. all_cores counts the
 // efficiency cores too, on macOS: an SME machine gains from the SME unit and

@@ -51,6 +51,15 @@ void matmul_run(const MatmulKernel& kernel, const float* a, const float* b,
                 float* c, Dim m, Dim k, Dim n, int threads,
                 Dim min_parallel = kMinParallelWork) noexcept;
 
+// matmul_run and matmul_dispatch on operands with row strides (elements).
+void matmul_run_strided(const MatmulKernel& kernel, const float* a, Dim lda,
+                        const float* b, Dim ldb, float* c, Dim ldc, Dim m,
+                        Dim k, Dim n, int threads,
+                        Dim min_parallel = kMinParallelWork) noexcept;
+void matmul_dispatch_strided(const float* a, Dim lda, const float* b, Dim ldb,
+                             float* c, Dim ldc, Dim m, Dim k, Dim n,
+                             int threads) noexcept;
+
 // Per-architecture factories. Each appends what it can run here.
 struct KernelList {
   MatmulKernel items[4];

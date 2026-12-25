@@ -4,42 +4,10 @@
 #include <string>
 #include <vector>
 
+#include "../raw_ops.hpp"
 #include "ops_util.hpp"
 
 namespace forge::ops {
-namespace {
-
-// Exact contiguous copy of a whole-tensor half view into scratch: the half
-// view {S, d/2} with strides {d, 1} is not contiguous, so the composed
-// rotation runs on explicit copies (ADR 0005 §1.1 copy path; zero
-// arithmetic, like the attention k^T copy).
-void copy_half(const Tensor& x, bool second, Tensor& dst) {
-  const auto* src = static_cast<const float*>(x.data());
-  auto* d = static_cast<float*>(dst.data());
-  const Dim s = x.sizes()[0];
-  const Dim half = x.sizes()[1] / 2;
-  for (Dim i = 0; i < s; ++i) {
-    const float* row = src + i * x.sizes()[1] + (second ? half : 0);
-    std::memcpy(d + i * half, row,
-                static_cast<std::size_t>(half) * sizeof(float));
-  }
-}
-
-// Exact scatter of a contiguous [S, d/2] scratch buffer back into out's
-// (non-contiguous) half view.
-void scatter_half(const Tensor& src, bool second, Tensor& out) {
-  const auto* s = static_cast<const float*>(src.data());
-  auto* d = static_cast<float*>(out.data());
-  const Dim rows = out.sizes()[0];
-  const Dim half = out.sizes()[1] / 2;
-  for (Dim i = 0; i < rows; ++i) {
-    float* row = d + i * out.sizes()[1] + (second ? half : 0);
-    std::memcpy(row, s + i * half,
-                static_cast<std::size_t>(half) * sizeof(float));
-  }
-}
-
-}  // namespace
 
 void rope(const Tensor& x, const Tensor& cos, const Tensor& sin,
           RopeScratch& scratch, Tensor& out) {
@@ -102,22 +70,47 @@ void rope(const Tensor& x, const Tensor& cos, const Tensor& sin,
     }
   }
 
-  // Copies (zero arithmetic).
-  copy_half(x, false, scratch.x1c);
-  copy_half(x, true, scratch.x2c);
-
-  // out1 = x1*cos - x2*sin; out2 = x2*cos + x1*sin, composed from ops.
-  // scale-by-(−1) is an exact sign flip, so add-after-negate rounds
-  // identically to a native subtract (no FMA across op calls).
-  mul(scratch.x1c, cos, scratch.t1);         // t1 = x1*cos
-  mul(scratch.x2c, sin, scratch.t2);         // t2 = x2*sin
-  mul(scratch.x2c, cos, scratch.t3);         // t3 = x2*cos
-  mul(scratch.x1c, sin, scratch.x2c);        // x2c = x1*sin (x2 consumed)
-  scale(scratch.t2, -1.0f, scratch.x1c);     // x1c = -(x2*sin)
-  add(scratch.t1, scratch.x1c, scratch.t2);  // t2 = out_first values
-  add(scratch.t3, scratch.x2c, scratch.t1);  // t1 = out_second values
-  scatter_half(scratch.t2, false, out);
-  scatter_half(scratch.t1, true, out);
+  // The arithmetic is raw::rope_row, one row at a time; each scratch member
+  // holds what it held when the whole tensor went through each step at once.
+  const auto* px = static_cast<const float*>(x.data());
+  const auto* pc = static_cast<const float*>(cos.data());
+  const auto* ps = static_cast<const float*>(sin.data());
+  auto* po = static_cast<float*>(out.data());
+  float* parts[5];
+  for (int i = 0; i < 5; ++i) {
+    parts[i] = static_cast<float*>(members[i]->data());
+  }
+  for (Dim i = 0; i < s; ++i) {
+    const Dim at = i * half;
+    raw::rope_row(px + i * 2 * half, pc + at, ps + at, po + i * 2 * half, half,
+                  parts[0] + at, parts[1] + at, parts[2] + at, parts[3] + at,
+                  parts[4] + at);
+  }
 }
 
 }  // namespace forge::ops
+
+namespace forge::raw {
+
+// out1 = x1*cos - x2*sin; out2 = x2*cos + x1*sin, as rounded multiplies and
+// adds of their own. scale-by-(−1) is an exact sign flip, so add-after-negate
+// rounds identically to a native subtract.
+void rope_row(const float* x, const float* cos, const float* sin, float* out,
+              Dim half, float* x1c, float* x2c, float* t1, float* t2,
+              float* t3) noexcept {
+  const auto bytes = static_cast<std::size_t>(half) * sizeof(float);
+  // Copies (zero arithmetic).
+  std::memcpy(x1c, x, bytes);
+  std::memcpy(x2c, x + half, bytes);
+  mul(x1c, cos, t1, half);      // t1 = x1*cos
+  mul(x2c, sin, t2, half);      // t2 = x2*sin
+  mul(x2c, cos, t3, half);      // t3 = x2*cos
+  mul(x1c, sin, x2c, half);     // x2c = x1*sin (x2 consumed)
+  scale(t2, -1.0f, x1c, half);  // x1c = -(x2*sin)
+  add(t1, x1c, t2, half);       // t2 = out_first values
+  add(t3, x2c, t1, half);       // t1 = out_second values
+  std::memcpy(out, t2, bytes);
+  std::memcpy(out + half, t1, bytes);
+}
+
+}  // namespace forge::raw

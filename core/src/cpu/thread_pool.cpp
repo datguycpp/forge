@@ -121,6 +121,14 @@ void parallel_chunks(int threads, int chunks, ChunkFn fn, void* ctx) noexcept {
   p->busy.store(false);
 }
 
+void reserve_workers(int threads) noexcept {
+  if (threads <= 1) return;
+  Pool* const p = pool();
+  if (p == nullptr || p->owner != getpid()) return;
+  const std::lock_guard<std::mutex> lock(p->mu);
+  p->grow((threads < kMaxThreads ? threads : kMaxThreads) - 1);
+}
+
 int default_thread_count(bool all_cores) noexcept {
   int count = 0;
   bool logical = true;  // false once `count` is known to be physical cores

@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "../cpu/vecmath_kernels.hpp"
+#include "../raw_ops.hpp"
 #include "ops_util.hpp"
 
 namespace forge::ops {
@@ -49,16 +50,12 @@ UnaryPlan plan_unary(const Tensor& x, Tensor& out, const char* op) {
 
 void add(const Tensor& a, const Tensor& b, Tensor& out) {
   const BinaryPlan p = plan_binary(a, b, out, "add");
-  for (Dim i = 0; i < p.n; ++i) {
-    p.out[i] = p.a[i] + p.b[i];
-  }
+  raw::add(p.a, p.b, p.out, p.n);
 }
 
 void mul(const Tensor& a, const Tensor& b, Tensor& out) {
   const BinaryPlan p = plan_binary(a, b, out, "mul");
-  for (Dim i = 0; i < p.n; ++i) {
-    p.out[i] = p.a[i] * p.b[i];
-  }
+  raw::mul(p.a, p.b, p.out, p.n);
 }
 
 void sigmoid(const Tensor& x, Tensor& out) {
@@ -82,9 +79,7 @@ void scale(const Tensor& x, float alpha, Tensor& out) {
   // One multiply per element (F-11, ADR 0006 §1.2): the attention score
   // scale folded into q before Q K^T. IEEE: alpha * Inf = +-Inf, 0 * Inf =
   // NaN, NaN propagates.
-  for (Dim i = 0; i < p.n; ++i) {
-    p.out[i] = alpha * p.x[i];
-  }
+  raw::scale(p.x, alpha, p.out, p.n);
 }
 
 void swiglu(const Tensor& gate, const Tensor& up, Tensor& out) {
@@ -96,3 +91,25 @@ void swiglu(const Tensor& gate, const Tensor& up, Tensor& out) {
 }
 
 }  // namespace forge::ops
+
+namespace forge::raw {
+
+void add(const float* a, const float* b, float* out, Dim n) noexcept {
+  for (Dim i = 0; i < n; ++i) {
+    out[i] = a[i] + b[i];
+  }
+}
+
+void mul(const float* a, const float* b, float* out, Dim n) noexcept {
+  for (Dim i = 0; i < n; ++i) {
+    out[i] = a[i] * b[i];
+  }
+}
+
+void scale(const float* x, float alpha, float* out, Dim n) noexcept {
+  for (Dim i = 0; i < n; ++i) {
+    out[i] = alpha * x[i];
+  }
+}
+
+}  // namespace forge::raw

@@ -35,6 +35,7 @@ struct Split {
   const float* a;
   const float* b;
   float* c;
+  Dim lda, ldb, ldc;
   Dim m, k, n;
   bool by_rows;
   Dim unit;
@@ -48,10 +49,10 @@ void run_chunk(void* ctx, int chunk) noexcept {
   const Dim end = std::min(s.units * (chunk + 1) / s.chunks * s.unit,
                            s.by_rows ? s.m : s.n);
   if (s.by_rows) {
-    s.kernel->run(s.a + begin * s.k, s.k, s.b, s.n, s.c + begin * s.n, s.n,
-                  end - begin, s.k, s.n);
+    s.kernel->run(s.a + begin * s.lda, s.lda, s.b, s.ldb, s.c + begin * s.ldc,
+                  s.ldc, end - begin, s.k, s.n);
   } else {
-    s.kernel->run(s.a, s.k, s.b + begin, s.n, s.c + begin, s.n, s.m, s.k,
+    s.kernel->run(s.a, s.lda, s.b + begin, s.ldb, s.c + begin, s.ldc, s.m, s.k,
                   end - begin);
   }
 }
@@ -66,9 +67,15 @@ std::span<const MatmulKernel> matmul_kernels() noexcept {
 void matmul_run(const MatmulKernel& kernel, const float* a, const float* b,
                 float* c, Dim m, Dim k, Dim n, int threads,
                 Dim min_parallel) noexcept {
+  matmul_run_strided(kernel, a, k, b, n, c, n, m, k, n, threads, min_parallel);
+}
+
+void matmul_run_strided(const MatmulKernel& kernel, const float* a, Dim lda,
+                        const float* b, Dim ldb, float* c, Dim ldc, Dim m,
+                        Dim k, Dim n, int threads, Dim min_parallel) noexcept {
   if (m == 0 || n == 0) return;
   if (k == 0) {
-    std::fill_n(c, m * n, 0.0f);
+    for (Dim i = 0; i < m; ++i) std::fill_n(c + i * ldc, n, 0.0f);
     return;
   }
   if (threads > 1 && kernel.threadable &&
@@ -82,6 +89,9 @@ void matmul_run(const MatmulKernel& kernel, const float* a, const float* b,
                 a,
                 b,
                 c,
+                lda,
+                ldb,
+                ldc,
                 m,
                 k,
                 n,
@@ -96,11 +106,17 @@ void matmul_run(const MatmulKernel& kernel, const float* a, const float* b,
       return;
     }
   }
-  kernel.run(a, k, b, n, c, n, m, k, n);
+  kernel.run(a, lda, b, ldb, c, ldc, m, k, n);
 }
 
 void matmul_dispatch(const float* a, const float* b, float* c, Dim m, Dim k,
                      Dim n, int threads) noexcept {
+  matmul_dispatch_strided(a, k, b, n, c, n, m, k, n, threads);
+}
+
+void matmul_dispatch_strided(const float* a, Dim lda, const float* b, Dim ldb,
+                             float* c, Dim ldc, Dim m, Dim k, Dim n,
+                             int threads) noexcept {
   const KernelList& list = kernel_list();
   const MatmulKernel* kernel = &list.items[list.size - 1];
   if (kernel->streaming &&
@@ -108,7 +124,7 @@ void matmul_dispatch(const float* a, const float* b, float* c, Dim m, Dim k,
     --kernel;  // NEON: the same bits, both fused
   }
   if (k * n < kernel->split_min_b) threads = 1;
-  matmul_run(*kernel, a, b, c, m, k, n, threads);
+  matmul_run_strided(*kernel, a, lda, b, ldb, c, ldc, m, k, n, threads);
 }
 
 }  // namespace forge::cpu

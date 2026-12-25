@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "norm_gain.hpp"
+#include "rope_tables.hpp"
+#include "same_config.hpp"
 
 namespace forge::models {
 namespace {
@@ -142,14 +144,6 @@ void require_capacity(const DecoderConfig& config, Dim capacity) {
   if (capacity <= 0 || capacity > config.max_positions) {
     fail("capacity must be in 1 .. max_positions");
   }
-}
-
-bool same_config(const DecoderConfig& a, const DecoderConfig& b) {
-  return a.vocab == b.vocab && a.d_model == b.d_model && a.layers == b.layers &&
-         a.heads == b.heads && a.kv_heads == b.kv_heads &&
-         a.d_head == b.d_head && a.ffn == b.ffn &&
-         a.max_positions == b.max_positions && a.rms_eps == b.rms_eps &&
-         a.rope_base == b.rope_base && a.tied_embeddings == b.tied_embeddings;
 }
 
 // --- weights ----------------------------------------------------------------
@@ -315,23 +309,6 @@ struct DecoderWorkspace::Impl {
                         DType::F32);
   }
 
-  // Table-generation contract (ADR 0005 §1.4): F64, then cast once.
-  void fill_rope_tables() {
-    const Dim half = config.d_head / 2;
-    float* c = at(kCos);
-    float* s = at(kSin);
-    for (Dim j = 0; j < half; ++j) {
-      const double theta =
-          std::pow(config.rope_base, -2.0 * static_cast<double>(j) /
-                                         static_cast<double>(config.d_head));
-      for (Dim pos = 0; pos < capacity; ++pos) {
-        const double angle = static_cast<double>(pos) * theta;
-        c[pos * half + j] = static_cast<float>(std::cos(angle));
-        s[pos * half + j] = static_cast<float>(std::sin(angle));
-      }
-    }
-  }
-
   void prepare(Dim s) {
     if (s == positions) return;
     positions = 0;
@@ -383,7 +360,7 @@ DecoderWorkspace::DecoderWorkspace(const DecoderConfig& config, Dim capacity,
                                       0,
                                       {},
                                       std::nullopt});
-  impl_->fill_rope_tables();
+  detail::fill_rope_tables(config, capacity, impl_->at(kCos), impl_->at(kSin));
 }
 
 DecoderWorkspace::DecoderWorkspace(DecoderWorkspace&&) noexcept = default;
@@ -418,7 +395,7 @@ void decoder_forward(const DecoderConfig& config, const DecoderWeights& weights,
   // --- checks, all before the first write -----------------------------------
   DecoderWorkspace::Impl& ws = workspace.impl();
   validate_decoder_weights(config, weights);
-  if (!same_config(config, ws.config)) {
+  if (!detail::same_config(config, ws.config)) {
     fail("config differs from the workspace's config");
   }
   if (ids.empty() || ids.size() > static_cast<std::size_t>(ws.capacity)) {

@@ -164,6 +164,10 @@ void Tokenizer::Impl::check_pipeline(const JsonValue& root) const {
     object_of(v, {"type", "add_prefix_space", "trim_offsets", "use_regex"},
               name);
     require_type(v, "ByteLevel", name);
+    for (const char* flag : {"add_prefix_space", "trim_offsets", "use_regex"}) {
+      // Any value is fine, but it has to be a boolean: as_bool throws otherwise.
+      if (const JsonValue* value = v.find(flag)) static_cast<void>(value->as_bool());
+    }
   };
   byte_level(member(root, "decoder", "the file"), "decoder");
   if (const JsonValue* post = root.find("post_processor"); !is_null(post)) {

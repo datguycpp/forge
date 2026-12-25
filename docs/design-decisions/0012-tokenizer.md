@@ -109,7 +109,7 @@ values peaked at 2.1 GB on macOS arm64 before the file was refused. The model's
 file peaks at about 50 MB.
 
 The `add_prefix_space`, `trim_offsets` and `use_regex` flags of the ByteLevel
-decoder and post-processor are accepted with any value: they concern offsets and
+decoder and post-processor are accepted with either boolean value: they concern offsets and
 pre-tokenization, not ids or decoded text. On the ByteLevel pre-tokenizer,
 `add_prefix_space` and `use_regex` must be false.
 

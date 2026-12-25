@@ -116,7 +116,8 @@ def generate():
             if NFC(chr(a) + chr(b)) == chr(c):
                 pairs[(a, b)] = c
 
-    # Code points the quick check cannot pass over: see nfc.cpp.
+    # Code points the quick check cannot pass over: see quick_check() in
+    # text/src/unicode.cpp.
     seconds = {b for _, b in pairs}
     seconds.update(range(0x1161, 0x1176))  # Hangul V
     seconds.update(range(0x11A8, 0x11C3))  # Hangul T

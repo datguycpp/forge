@@ -29,6 +29,11 @@ class Tokenizer {
   static Tokenizer from_file(const std::filesystem::path& tokenizer_json);
   static Tokenizer from_json(std::string_view text);
 
+  // Copies share the loaded tables. There is deliberately no move operation: a
+  // "move" copies, so no Tokenizer is ever left empty.
+  Tokenizer(const Tokenizer&) = default;
+  Tokenizer& operator=(const Tokenizer&) = default;
+
   // Ill-formed UTF-8 is read as U+FFFD, one per maximal subpart.
   //
   // With parse_special false, no id for which is_special() is true is ever

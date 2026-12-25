@@ -121,6 +121,19 @@ TEST(Tokenizer, SpecialTextIsOnlySpecialWhenAsked) {
   EXPECT_EQ(t.decode(ids), text);
 }
 
+TEST(Tokenizer, AMovedFromTokenizerStaysUsable) {
+  Tokenizer source = small();
+  const auto ids = source.encode("moved");
+  const Tokenizer target = std::move(source);
+  // NOLINTNEXTLINE(bugprone-use-after-move): the point of the test.
+  EXPECT_EQ(source.encode("moved"), ids);
+  EXPECT_EQ(target.encode("moved"), ids);
+  Tokenizer assigned = small();
+  Tokenizer other = small();
+  assigned = std::move(other);
+  EXPECT_EQ(other.encode("moved"), ids);
+}
+
 TEST(Tokenizer, VocabularyLookups) {
   const Tokenizer& t = small();
   const std::size_t n = t.vocab_size();
@@ -243,6 +256,13 @@ TEST(Loader, RefusesWhatItDoesNotImplement) {
       {R"("behavior":"Isolated")", R"("behavior":"Removed")"},
       {R"("invert":false)", R"("invert":true)"},
       {R"("add_prefix_space":false)", R"("add_prefix_space":true)"},
+      // Flags that are ignored still have to be booleans.
+      {R"("trim_offsets":false)", R"("trim_offsets":0)"},
+      {R"("decoder":{"type":"ByteLevel")", R"("decoder":{"type":"ByteLevel","x":1)"},
+      {R"("decoder":{"type":"ByteLevel","add_prefix_space":false)",
+       R"("decoder":{"type":"ByteLevel","add_prefix_space":"no")"},
+      {R"("post_processor":{"type":"ByteLevel","add_prefix_space":false)",
+       R"("post_processor":{"type":"ByteLevel","add_prefix_space":null)"},
       {R"("use_regex":false)", R"("use_regex":true)"},
       {R"("type":"Sequence")", R"("type":"Whitespace")"},
       {R"("decoder":{"type":"ByteLevel")", R"("decoder":{"type":"WordPiece")"},

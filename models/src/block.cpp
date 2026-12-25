@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "block_weights.hpp"
 #include "norm_gain.hpp"
 #include "slice_view.hpp"
 
@@ -56,9 +57,14 @@ void scatter_from_heads(const float* src, Dim s, Dim h, Dim d, float* dst) {
   }
 }
 
-void check_weight(const Tensor& t, Dim rows, Dim cols, const char* name) {
+void check_weight(const Tensor& t, Dim rows, Dim cols, const char* name,
+                  bool any_dtype) {
   const std::string what = std::string("weights.") + name;
-  require_f32_contiguous(t, what);
+  if (!any_dtype) require_f32_contiguous(t, what);
+  if (!t.is_contiguous()) {
+    throw std::invalid_argument("block: " + what +
+                                ": tensor is not contiguous");
+  }
   require_rank2(t, rows, cols, what);
 }
 
@@ -86,16 +92,22 @@ void validate_block_weights(const BlockWeights& weights, Dim d_model, Dim ffn) {
 
 void validate_block_weights(const BlockWeights& weights, Dim d_model,
                             Dim kv_dim, Dim ffn) {
+  detail::check_block_weights(weights, d_model, kv_dim, ffn, false);
+}
+
+void detail::check_block_weights(const BlockWeights& weights, Dim d_model,
+                                 Dim kv_dim, Dim ffn, bool any_matrix_dtype) {
+  const bool any = any_matrix_dtype;
   if (d_model <= 0 || kv_dim <= 0 || ffn <= 0) {
     throw std::invalid_argument("block: weights: geometry must be positive");
   }
-  check_weight(weights.wq, d_model, d_model, "wq");
-  check_weight(weights.wk, d_model, kv_dim, "wk");
-  check_weight(weights.wv, d_model, kv_dim, "wv");
-  check_weight(weights.wo, d_model, d_model, "wo");
-  check_weight(weights.w_gate, d_model, ffn, "w_gate");
-  check_weight(weights.w_up, d_model, ffn, "w_up");
-  check_weight(weights.w_down, ffn, d_model, "w_down");
+  check_weight(weights.wq, d_model, d_model, "wq", any);
+  check_weight(weights.wk, d_model, kv_dim, "wk", any);
+  check_weight(weights.wv, d_model, kv_dim, "wv", any);
+  check_weight(weights.wo, d_model, d_model, "wo", any);
+  check_weight(weights.w_gate, d_model, ffn, "w_gate", any);
+  check_weight(weights.w_up, d_model, ffn, "w_up", any);
+  check_weight(weights.w_down, ffn, d_model, "w_down", any);
   if (weights.bq != nullptr) check_vector(*weights.bq, d_model, "bq");
   if (weights.bk != nullptr) check_vector(*weights.bk, kv_dim, "bk");
   if (weights.bv != nullptr) check_vector(*weights.bv, kv_dim, "bv");

@@ -43,11 +43,11 @@ Commands::Commands(Context&) { throw Unavailable(kUnavailableReason); }
 
 Commands::~Commands() = default;
 
-void Commands::matmul(Ref, Ref, Ref, Dim, Dim, Dim, Ref) {
+void Commands::matmul(Ref, Weight, Ref, Dim, Dim, Dim, Ref) {
   throw Unavailable(kUnavailableReason);
 }
 
-void Commands::gather(Ref, Ref, Ref, Dim, Dim, Dim) {
+void Commands::gather(Weight, Ref, Ref, Dim, Dim, Dim) {
   throw Unavailable(kUnavailableReason);
 }
 

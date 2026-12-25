@@ -64,6 +64,14 @@ class SequenceRunner {
       std::span<const std::int32_t> ids,
       const std::atomic<bool>* cancel = nullptr) = 0;
 
+  // append() that writes the logits of every id: `logits` is
+  // [ids.size(), config().vocab]. For validation: may allocate, cannot be
+  // cancelled. Refuses as append() does, and with std::invalid_argument when
+  // the size of `logits` is wrong. A runner that does not have it throws
+  // std::logic_error, as this default does.
+  virtual void append_all_logits(std::span<const std::int32_t> ids,
+                                 std::span<float> logits);
+
   virtual RunnerStats stats() const = 0;
 
  protected:

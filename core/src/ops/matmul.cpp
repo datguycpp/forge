@@ -5,6 +5,7 @@
 #include <string>
 
 #include "../cpu/matmul_kernels.hpp"
+#include "../cpu/quant_kernels.hpp"
 #include "../cpu/thread_pool.hpp"
 #include "../raw_ops.hpp"
 #include "ops_util.hpp"
@@ -99,6 +100,32 @@ void matmul(const float* a, Dim lda, const float* b, Dim ldb, float* c, Dim ldc,
             Dim m, Dim k, Dim n) noexcept {
   cpu::matmul_dispatch_strided(a, lda, b, ldb, c, ldc, m, k, n,
                                ops::num_threads());
+}
+
+std::size_t weight_scratch_bytes(Dim m, Dim in) noexcept {
+  return cpu::quant_scratch_bytes(m, in);
+}
+
+void matmul(const float* a, Dim lda, const Weight& w, float* c, Dim ldc, Dim m,
+            std::byte* scratch) noexcept {
+  switch (w.dtype) {
+    case DType::F32:
+      cpu::matmul_dispatch_strided(a, lda, static_cast<const float*>(w.data),
+                                   w.out, c, ldc, m, w.in, w.out,
+                                   ops::num_threads());
+      return;
+    case DType::BF16:
+      cpu::matmul_dispatch_strided(
+          a, lda, static_cast<const std::uint16_t*>(w.data), w.out, c, ldc, m,
+          w.in, w.out, ops::num_threads());
+      return;
+    case DType::Q8:
+    case DType::Q4:
+      cpu::quant_matmul_dispatch(w.dtype, a, lda,
+                                 static_cast<const std::byte*>(w.data), c, ldc,
+                                 m, w.in, w.out, ops::num_threads(), scratch);
+      return;
+  }
 }
 
 void reserve_threads() noexcept { cpu::reserve_workers(ops::num_threads()); }

@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "block_weights.hpp"
 #include "norm_gain.hpp"
 #include "rope_tables.hpp"
 #include "same_config.hpp"
@@ -151,7 +152,9 @@ void require_capacity(const DecoderConfig& config, Dim capacity) {
 void check_shape(const Tensor& t, const std::vector<Dim>& want,
                  const char* name) {
   const std::string what = std::string("weights.") + name;
-  if (t.dtype() != DType::F32) fail(what + ": dtype is not F32");
+  if (want.size() == 1 && t.dtype() != DType::F32) {
+    fail(what + ": dtype is not F32");
+  }
   if (!t.is_contiguous()) fail(what + ": tensor is not contiguous");
   const auto sizes = t.sizes();
   if (!std::equal(sizes.begin(), sizes.end(), want.begin(), want.end())) {
@@ -231,7 +234,28 @@ void require_weights_disjoint(const DecoderWeights& weights,
   }
 }
 
+void require_f32(const Tensor& t, const std::string& name) {
+  if (t.dtype() != DType::F32) {
+    fail(name + ": decoder_forward takes F32 weights only");
+  }
+}
+
 }  // namespace
+
+std::size_t weight_bytes(const DecoderWeights& w) {
+  std::size_t total = w.embedding.byte_size() + w.final_gain.byte_size();
+  if (w.head) total += w.head->byte_size();
+  for (const DecoderLayerWeights& l : w.layers) {
+    for (const Tensor* t : {&l.wq, &l.wk, &l.wv, &l.wo, &l.w_gate, &l.w_up,
+                            &l.w_down, &l.g1, &l.g2}) {
+      total += t->byte_size();
+    }
+    for (const auto* t : {&l.bq, &l.bk, &l.bv}) {
+      if (*t) total += (*t)->byte_size();
+    }
+  }
+  return total;
+}
 
 void validate_decoder_config(const DecoderConfig& c) {
   if (c.vocab <= 0 || c.d_model <= 0 || c.layers <= 0 || c.heads <= 0 ||
@@ -278,8 +302,9 @@ void validate_decoder_weights(const DecoderConfig& config,
   }
   for (std::size_t l = 0; l < weights.layers.size(); ++l) {
     try {
-      validate_block_weights(block_weights(weights.layers[l]), d,
-                             config.kv_heads * config.d_head, config.ffn);
+      detail::check_block_weights(block_weights(weights.layers[l]), d,
+                                  config.kv_heads * config.d_head, config.ffn,
+                                  /*any_matrix_dtype=*/true);
     } catch (const std::invalid_argument& e) {
       fail("layers[" + std::to_string(l) + "]: " + e.what());
     }
@@ -395,6 +420,15 @@ void decoder_forward(const DecoderConfig& config, const DecoderWeights& weights,
   // --- checks, all before the first write -----------------------------------
   DecoderWorkspace::Impl& ws = workspace.impl();
   validate_decoder_weights(config, weights);
+  require_f32(weights.embedding, "weights.embedding");
+  if (weights.head) require_f32(*weights.head, "weights.head");
+  for (std::size_t l = 0; l < weights.layers.size(); ++l) {
+    const DecoderLayerWeights& w = weights.layers[l];
+    for (const Tensor* t :
+         {&w.wq, &w.wk, &w.wv, &w.wo, &w.w_gate, &w.w_up, &w.w_down}) {
+      require_f32(*t, "layers[" + std::to_string(l) + "]");
+    }
+  }
   if (!detail::same_config(config, ws.config)) {
     fail("config differs from the workspace's config");
   }

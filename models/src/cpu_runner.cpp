@@ -1,12 +1,12 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <forge/dtype.hpp>
 #include <forge/models/cached_decoder.hpp>
 #include <forge/models/kv_cache.hpp>
 #include <forge/models/sequence_runner.hpp>
 #include <memory>
 #include <span>
+#include <stdexcept>
 
 namespace forge::models {
 namespace {
@@ -16,25 +16,6 @@ CachedDecoderOptions decoder_options(const RunnerOptions& options) {
   out.capacity = options.capacity;
   if (options.max_chunk != 0) out.max_chunk = options.max_chunk;
   return out;
-}
-
-std::size_t tensor_bytes(const Tensor& t) {
-  return static_cast<std::size_t>(t.numel()) * dtype_size(t.dtype());
-}
-
-std::size_t weight_bytes(const DecoderWeights& w) {
-  std::size_t total = tensor_bytes(w.embedding) + tensor_bytes(w.final_gain);
-  if (w.head) total += tensor_bytes(*w.head);
-  for (const DecoderLayerWeights& l : w.layers) {
-    for (const Tensor* t : {&l.wq, &l.wk, &l.wv, &l.wo, &l.w_gate, &l.w_up,
-                            &l.w_down, &l.g1, &l.g2}) {
-      total += tensor_bytes(*t);
-    }
-    for (const auto* t : {&l.bq, &l.bk, &l.bv}) {
-      if (*t) total += tensor_bytes(**t);
-    }
-  }
-  return total;
 }
 
 class CpuRunner final : public SequenceRunner {
@@ -61,6 +42,11 @@ class CpuRunner final : public SequenceRunner {
     return decoder_.prefill(cache_, ids, cancel);
   }
 
+  void append_all_logits(std::span<const std::int32_t> ids,
+                         std::span<float> logits) override {
+    decoder_.prefill_all_logits(cache_, ids, logits);
+  }
+
   RunnerStats stats() const override { return stats_; }
 
  private:
@@ -71,6 +57,11 @@ class CpuRunner final : public SequenceRunner {
 };
 
 }  // namespace
+
+void SequenceRunner::append_all_logits(std::span<const std::int32_t>,
+                                       std::span<float>) {
+  throw std::logic_error("this runner has no append_all_logits");
+}
 
 std::unique_ptr<SequenceRunner> make_cpu_runner(const DecoderConfig& config,
                                                 const DecoderWeights& weights,

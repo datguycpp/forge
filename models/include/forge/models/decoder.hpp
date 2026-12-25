@@ -44,7 +44,8 @@ struct DecoderConfig {
 void validate_decoder_config(const DecoderConfig& config);
 
 // One layer's weights, shapes as in BlockWeights: matrices [in, out], vectors
-// rank 1. A Tensor is a handle: it may own its buffer or view a caller's (for
+// rank 1. A matrix may have any DType (ADR 0018), each its own; vectors are
+// F32. A Tensor is a handle: it may own its buffer or view a caller's (for
 // example mapped file memory, which must then outlive the weights). The norm
 // gains are required (Qwen2 has them; a model without can pass ones, which
 // changes no bit). Each q/k/v bias is optional.
@@ -78,6 +79,10 @@ struct DecoderWeights {
 // names the layer and the weight.
 void validate_decoder_weights(const DecoderConfig& config,
                               const DecoderWeights& weights);
+
+// Memory the weights take, padding of block formats included; a tied token
+// matrix counts once.
+std::size_t weight_bytes(const DecoderWeights& weights);
 
 enum class DecoderStage {
   Embedding,  // [S, d_model], layer = -1
@@ -129,6 +134,9 @@ class DecoderWorkspace {
   std::unique_ptr<Impl> impl_;
 };
 
+// The reference path: F32 weights only (std::invalid_argument for a matrix of
+// another dtype; CachedDecoder and the Metal decoder run those).
+//
 // Runs the decoder over `ids` (1 <= S <= workspace capacity, every id in
 // [0, vocab)). `logits` is a writable contiguous F32 [n, vocab] with
 // 1 <= n <= S and receives the logits of the LAST n positions: n = 1 for

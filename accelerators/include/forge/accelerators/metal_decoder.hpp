@@ -43,13 +43,10 @@ class Decoder final : public models::SequenceRunner {
   std::span<const float> append(
       std::span<const std::int32_t> ids,
       const std::atomic<bool>* cancel = nullptr) override;
-  models::RunnerStats stats() const override;
-
-  // append() that also gives the logits of every id: `logits` is
-  // [ids.size(), vocab]. For validation; takes a buffer of
-  // max_chunk() * vocab floats while it runs.
+  // Takes a buffer of max_chunk() * vocab floats while it runs.
   void append_all_logits(std::span<const std::int32_t> ids,
-                         std::span<float> logits);
+                         std::span<float> logits) override;
+  models::RunnerStats stats() const override;
 
  private:
   struct Impl;

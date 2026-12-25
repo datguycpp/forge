@@ -78,12 +78,15 @@ Commands::~Commands() {
   }
 }
 
-void Commands::matmul(Ref a, Ref w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
+void Commands::matmul(Ref a, Weight w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
   if (impl_->ran) {
     throw std::logic_error("Commands::matmul: run() was already called");
   }
-  if (!a || !w || !out) {
+  if (!a || !w.ref || !out) {
     throw std::invalid_argument("Commands::matmul: invalid buffer reference");
+  }
+  if (w.dtype != DType::F32) {
+    throw std::invalid_argument("Commands::matmul: F32 weights only");
   }
   const std::uint32_t mu = check_dim(m, "Commands::matmul", "m");
   const std::uint32_t ku = check_dim(k, "Commands::matmul", "k");
@@ -103,7 +106,7 @@ void Commands::matmul(Ref a, Ref w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
       [enc setComputePipelineState:ctx.pipelines.matmul_tiled];
     }
     [enc setBuffer:(__bridge id<MTLBuffer>)a.buffer offset:a.offset atIndex:0];
-    [enc setBuffer:(__bridge id<MTLBuffer>)w.buffer offset:w.offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)w.ref.buffer offset:w.ref.offset atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:2];
     [enc setBuffer:(__bridge id<MTLBuffer>)bias_ref.buffer offset:bias_ref.offset atIndex:3];
     [enc setBytes:&params length:sizeof(params) atIndex:4];
@@ -123,12 +126,15 @@ void Commands::matmul(Ref a, Ref w, Ref out, Dim m, Dim k, Dim n, Ref bias) {
   }
 }
 
-void Commands::gather(Ref table, Ref ids, Ref out, Dim m, Dim d, Dim vocab) {
+void Commands::gather(Weight table, Ref ids, Ref out, Dim m, Dim d, Dim vocab) {
   if (impl_->ran) {
     throw std::logic_error("Commands::gather: run() was already called");
   }
-  if (!table || !ids || !out) {
+  if (!table.ref || !ids || !out) {
     throw std::invalid_argument("Commands::gather: invalid buffer reference");
+  }
+  if (table.dtype != DType::F32) {
+    throw std::invalid_argument("Commands::gather: F32 tables only");
   }
   const std::uint32_t mu = check_dim(m, "Commands::gather", "m");
   const std::uint32_t du = check_dim(d, "Commands::gather", "d");
@@ -139,7 +145,7 @@ void Commands::gather(Ref table, Ref ids, Ref out, Dim m, Dim d, Dim vocab) {
     id<MTLComputeCommandEncoder> enc = impl_->encoder;
     Context::Impl& ctx = impl_->context.impl();
     [enc setComputePipelineState:ctx.pipelines.gather];
-    [enc setBuffer:(__bridge id<MTLBuffer>)table.buffer offset:table.offset atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)table.ref.buffer offset:table.ref.offset atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)ids.buffer offset:ids.offset atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)out.buffer offset:out.offset atIndex:2];
     [enc setBytes:&params length:sizeof(params) atIndex:3];

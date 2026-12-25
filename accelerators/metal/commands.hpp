@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <forge/accelerators/metal.hpp>
+#include <forge/dtype.hpp>
 #include <forge/shape.hpp>
 #include <functional>
 #include <memory>
@@ -24,6 +25,15 @@ struct Ref {
   Ref floats(Dim n) const {
     return {buffer, offset + static_cast<std::size_t>(n) * sizeof(float)};
   }
+};
+
+// A weight matrix [in, out] and how it is stored (ADR 0018). F32 converts.
+struct Weight {
+  Ref ref;
+  DType dtype = DType::F32;
+
+  Weight() = default;
+  Weight(Ref r, DType d = DType::F32) : ref(r), dtype(d) {}
 };
 
 // Where `bytes` bytes at `p` live, or nullopt when any of them is outside the
@@ -48,12 +58,16 @@ class Commands {
   Commands& operator=(const Commands&) = delete;
 
   // out[m, n] = a[m, k] @ w[k, n], plus bias[n] on every row if given: the sum
-  // over k first, then one rounded addition.
-  void matmul(Ref a, Ref w, Ref out, Dim m, Dim k, Dim n, Ref bias = {});
+  // over k first, then one rounded addition. w may have any dtype; its values
+  // are exact in F32, and the result is within the same bound of the exact
+  // product. The input stays F32 (the CPU quantizes it for Q8 and Q4). Any m,
+  // k and n: padding of a block format is not read as data and its columns are
+  // not written.
+  void matmul(Ref a, Weight w, Ref out, Dim m, Dim k, Dim n, Ref bias = {});
 
   // out[i, j] = table[j, ids[i]] with table [d, vocab] and m 32-bit ids, which
-  // the caller has checked.
-  void gather(Ref table, Ref ids, Ref out, Dim m, Dim d, Dim vocab);
+  // the caller has checked. Exact for every dtype.
+  void gather(Weight table, Ref ids, Ref out, Dim m, Dim d, Dim vocab);
 
   // For each row x of [m, d]: out = x / sqrt(mean(x^2) + eps) * gain.
   void norm(Ref x, Ref gain, Ref out, Dim m, Dim d, float eps);

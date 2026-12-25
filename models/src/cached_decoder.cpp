@@ -4,6 +4,7 @@
 #include <cstring>
 #include <forge/models/cached_decoder.hpp>
 #include <forge/ops.hpp>
+#include <forge/quant.hpp>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -46,6 +47,7 @@ enum Buffer : std::size_t {
   kRope,    // [5, d_head / 2]
   kKey,     // [d_head]
   kLogits,  // [vocab]
+  kWeight,  // raw::weight_scratch_bytes: input codes for Q8 and Q4 weights
   kBufferCount
 };
 
@@ -61,15 +63,28 @@ Layout plan(const DecoderConfig& c, Dim capacity, Dim m) {
       std::numeric_limits<std::ptrdiff_t>::max() / sizeof(float);
   if (m >= kMax) fail("scratch size does not fit");
   const Dim half = c.d_head / 2;
+  const Dim widest = std::max(c.d_model, c.ffn);
+  if (m > kMax / 4 / (widest + quant::kBlockIn)) {
+    fail("scratch size does not fit");
+  }
   const std::pair<Dim, Dim> shapes[kBufferCount] = {
-      {m, c.d_model},   {m, c.d_model},
-      {m, c.d_model},   {m, c.kv_heads * c.d_head},
-      {m, c.d_model},   {m, c.d_model},
-      {m, c.ffn},       {m, c.ffn},
-      {m, c.ffn},       {m + 1, capacity},
-      {capacity, half}, {capacity, half},
-      {5, half},        {1, c.d_head},
-      {1, c.vocab}};
+      {m, c.d_model},
+      {m, c.d_model},
+      {m, c.d_model},
+      {m, c.kv_heads * c.d_head},
+      {m, c.d_model},
+      {m, c.d_model},
+      {m, c.ffn},
+      {m, c.ffn},
+      {m, c.ffn},
+      {m + 1, capacity},
+      {capacity, half},
+      {capacity, half},
+      {5, half},
+      {1, c.d_head},
+      {1, c.vocab},
+      {1,
+       static_cast<Dim>(raw::weight_scratch_bytes(m, widest) / sizeof(float))}};
   Layout layout;
   for (std::size_t b = 0; b < kBufferCount; ++b) {
     const auto [rows, cols] = shapes[b];
@@ -93,7 +108,8 @@ Dim chunk_of(const DecoderConfig& config, const CachedDecoderOptions& o) {
 }
 
 struct Layer {
-  const float *wq, *wk, *wv, *wo, *w_gate, *w_up, *w_down, *g1, *g2;
+  raw::Weight wq, wk, wv, wo, w_gate, w_up, w_down;
+  const float *g1, *g2;
   const float *bq, *bk, *bv;  // nullptr: no bias
 };
 
@@ -105,6 +121,10 @@ const float* floats(const std::optional<Tensor>& t) {
   return t ? floats(*t) : nullptr;
 }
 
+raw::Weight matrix(const Tensor& t) {
+  return {t.dtype(), t.data(), t.sizes()[0], t.sizes()[1]};
+}
+
 }  // namespace
 
 struct CachedDecoder::Impl {
@@ -114,9 +134,9 @@ struct CachedDecoder::Impl {
   Allocator* allocator = nullptr;
   float* arena = nullptr;
   std::vector<Layer> layers;
-  const float* embedding = nullptr;  // [d_model, vocab]
+  raw::Weight embedding;  // [d_model, vocab]
   const float* final_gain = nullptr;
-  const float* head = nullptr;  // [d_model, vocab]
+  raw::Weight head;  // [d_model, vocab]
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -127,17 +147,20 @@ struct CachedDecoder::Impl {
     }
   }
 
+  // Everything prefill() refuses.
+  void check(const KvCache::Impl& c, std::span<const std::int32_t> ids) const;
+
   std::size_t bytes() const {
     return static_cast<std::size_t>(layout.floats) * sizeof(float);
   }
   float* at(Buffer b) const { return arena + layout.offset[b]; }
 
-  // out[m, n] = a[m, d_model] @ w[d_model, n], then the bias.
-  void project(const float* a, const float* w, const float* bias, float* out,
-               Dim m, Dim n) const {
-    const Dim d = config.d_model;
-    raw::matmul(a, d, w, n, out, n, m, d, n);
-    if (bias != nullptr) detail::add_bias_rows(out, m, n, bias);
+  // out[m, w.out] = a[m, w.in] @ w, then the bias.
+  void project(const float* a, const raw::Weight& w, const float* bias,
+               float* out, Dim m) const {
+    raw::matmul(a, w.in, w, out, w.out, m,
+                reinterpret_cast<std::byte*>(at(kWeight)));
+    if (bias != nullptr) detail::add_bias_rows(out, m, w.out, bias);
   }
 
   // rmsnorm of each row of x into out, times the gain.
@@ -167,7 +190,7 @@ struct CachedDecoder::Impl {
     const float* x = at(kNorm);
 
     float* q = at(kQ);
-    project(x, w.wq, w.bq, q, m, h * dh);
+    project(x, w.wq, w.bq, q, m);
     const float alpha = 1.0f / std::sqrt(static_cast<float>(dh));
     for (Dim i = 0; i < m; ++i) {
       for (Dim head = 0; head < h; ++head) {
@@ -179,7 +202,7 @@ struct CachedDecoder::Impl {
 
     float* proj = at(kKv);
     float* key = at(kKey);
-    project(x, w.wk, w.bk, proj, m, kv * dh);
+    project(x, w.wk, w.bk, proj, m);
     for (Dim i = 0; i < m; ++i) {
       for (Dim g = 0; g < kv; ++g) {
         rope(proj + (i * kv + g) * dh, past + i, key);
@@ -189,7 +212,7 @@ struct CachedDecoder::Impl {
       }
     }
 
-    project(x, w.wv, w.bv, proj, m, kv * dh);
+    project(x, w.wv, w.bv, proj, m);
     for (Dim i = 0; i < m; ++i) {
       for (Dim g = 0; g < kv; ++g) {
         std::memcpy(cache.values(layer, g) + (past + i) * dh,
@@ -244,32 +267,32 @@ struct CachedDecoder::Impl {
     norm(x, n, m, w.g1);
     queries_keys_values(w, cache, layer, past, m);
     attend(cache, layer, past, m);
-    project(at(kAttn), w.wo, nullptr, proj, m, d);
+    project(at(kAttn), w.wo, nullptr, proj, m);
     raw::add(x, proj, x, m * d);
 
     norm(x, n, m, w.g2);
-    project(n, w.w_gate, nullptr, at(kGate), m, ffn);
-    project(n, w.w_up, nullptr, at(kUp), m, ffn);
+    project(n, w.w_gate, nullptr, at(kGate), m);
+    project(n, w.w_up, nullptr, at(kUp), m);
     raw::swiglu(at(kGate), at(kUp), at(kAct), m * ffn);
-    raw::matmul(at(kAct), ffn, w.w_down, d, proj, d, m, ffn, d);
+    project(at(kAct), w.w_down, nullptr, proj, m);
     raw::add(x, proj, x, m * d);
   }
 
   // Runs ids as the positions from cache.length, and commits them. False, with
-  // the length unchanged, when cancelled. `last` also computes the logits.
+  // the length unchanged, when cancelled. The logits of the last `rows` ids go
+  // to `logits`; rows may be 0.
   bool chunk(KvCache::Impl& cache, std::span<const std::int32_t> ids,
-             const std::atomic<bool>* cancel, bool last) const {
+             const std::atomic<bool>* cancel, float* logits, Dim rows) const {
     const auto cancelled = [cancel] {
       return cancel != nullptr && cancel->load();
     };
     const Dim d = config.d_model;
-    const Dim vocab = config.vocab;
     const Dim m = static_cast<Dim>(ids.size());
     const Dim past = cache.length;
     float* x = at(kX);
     for (Dim i = 0; i < m; ++i) {
-      const Dim id = ids[static_cast<std::size_t>(i)];
-      for (Dim j = 0; j < d; ++j) x[i * d + j] = embedding[j * vocab + id];
+      quant::read_column(embedding.dtype, embedding.data, d, config.vocab,
+                         ids[static_cast<std::size_t>(i)], x + i * d);
     }
     for (Dim layer = 0; layer < config.layers; ++layer) {
       if (cancelled()) return false;
@@ -279,11 +302,11 @@ struct CachedDecoder::Impl {
       }
     }
     if (cancelled()) return false;
-    if (last) {
-      // Only the last row: every row's norm is its own.
+    if (rows > 0) {
+      // Not the rows before them: every row's norm is its own.
       float* n = at(kNorm);
-      norm(x + (m - 1) * d, n, 1, final_gain);
-      raw::matmul(n, d, head, vocab, at(kLogits), vocab, 1, d, vocab);
+      norm(x + (m - rows) * d, n, rows, final_gain);
+      project(n, head, nullptr, logits, rows);
     }
     cache.length = past + m;
     return true;
@@ -311,14 +334,14 @@ CachedDecoder::CachedDecoder(const DecoderConfig& config,
   s.layout = layout;
   s.layers.reserve(weights.layers.size());
   for (const DecoderLayerWeights& w : weights.layers) {
-    s.layers.push_back(Layer{floats(w.wq), floats(w.wk), floats(w.wv),
-                             floats(w.wo), floats(w.w_gate), floats(w.w_up),
-                             floats(w.w_down), floats(w.g1), floats(w.g2),
+    s.layers.push_back(Layer{matrix(w.wq), matrix(w.wk), matrix(w.wv),
+                             matrix(w.wo), matrix(w.w_gate), matrix(w.w_up),
+                             matrix(w.w_down), floats(w.g1), floats(w.g2),
                              floats(w.bq), floats(w.bk), floats(w.bv)});
   }
-  s.embedding = floats(weights.embedding);
+  s.embedding = matrix(weights.embedding);
   s.final_gain = floats(weights.final_gain);
-  s.head = weights.head ? floats(*weights.head) : s.embedding;
+  s.head = weights.head ? matrix(*weights.head) : s.embedding;
   s.allocator = options.allocator != nullptr ? options.allocator
                                              : &default_cpu_allocator();
   s.arena =
@@ -344,11 +367,9 @@ const DecoderConfig& CachedDecoder::config() const { return impl().config; }
 Dim CachedDecoder::capacity() const { return impl().options.capacity; }
 Dim CachedDecoder::max_chunk() const { return impl().options.max_chunk; }
 
-std::span<const float> CachedDecoder::prefill(KvCache& cache,
-                                              std::span<const std::int32_t> ids,
-                                              const std::atomic<bool>* cancel) {
-  const Impl& s = impl();
-  KvCache::Impl& c = cache.impl();
+void CachedDecoder::Impl::check(const KvCache::Impl& c,
+                                std::span<const std::int32_t> ids) const {
+  const Impl& s = *this;
   if (!detail::same_config(s.config, c.config)) {
     fail("the cache was made for another config");
   }
@@ -367,14 +388,41 @@ std::span<const float> CachedDecoder::prefill(KvCache& cache,
            " is outside [0, vocab)");
     }
   }
+}
+
+std::span<const float> CachedDecoder::prefill(KvCache& cache,
+                                              std::span<const std::int32_t> ids,
+                                              const std::atomic<bool>* cancel) {
+  const Impl& s = impl();
+  KvCache::Impl& c = cache.impl();
+  s.check(c, ids);
   const auto step = static_cast<std::size_t>(s.options.max_chunk);
   for (std::size_t first = 0; first < ids.size(); first += step) {
     const std::size_t n = std::min(step, ids.size() - first);
-    if (!s.chunk(c, ids.subspan(first, n), cancel, first + n == ids.size())) {
+    if (!s.chunk(c, ids.subspan(first, n), cancel, s.at(kLogits),
+                 first + n == ids.size() ? 1 : 0)) {
       return {};
     }
   }
   return {s.at(kLogits), static_cast<std::size_t>(s.config.vocab)};
+}
+
+void CachedDecoder::prefill_all_logits(KvCache& cache,
+                                       std::span<const std::int32_t> ids,
+                                       std::span<float> logits) {
+  const Impl& s = impl();
+  KvCache::Impl& c = cache.impl();
+  s.check(c, ids);
+  const auto vocab = static_cast<std::size_t>(s.config.vocab);
+  if (logits.size() % vocab != 0 || logits.size() / vocab != ids.size()) {
+    fail("logits size does not match ids.size() * vocab");
+  }
+  const auto step = static_cast<std::size_t>(s.options.max_chunk);
+  for (std::size_t first = 0; first < ids.size(); first += step) {
+    const std::size_t n = std::min(step, ids.size() - first);
+    s.chunk(c, ids.subspan(first, n), nullptr, logits.data() + first * vocab,
+            static_cast<Dim>(n));
+  }
 }
 
 std::span<const float> CachedDecoder::decode(KvCache& cache, std::int32_t id,

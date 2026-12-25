@@ -72,7 +72,8 @@ perplexity 16.295):
 - Q8 leaves out -128: `PMADDUBSW` would saturate on 2 x 128 x 128.
 
 Rounding, ties, subnormals, the error bound and padding are specified in the
-header. NaN and infinity are refused, as the loader already does.
+header. NaN and infinity are refused, as the loader already does, and so are
+magnitudes above 2^127, for which code x scale could overflow.
 
 ## 3. Which matrices
 
@@ -164,10 +165,13 @@ memory.
 
 ## 7. Selection
 
-`auto` (the default) keeps what the files hold: BF16 for a model stored as BF16,
-F32 otherwise. It changes no result on the CPU. `int8` and `int4` change the
-output and are only ever used when asked for: `--weights` in the command line, a
-parameter of `forge_model_load`, `ModelOptions::weights` in Rust.
+`auto` keeps what the files hold: BF16 for a model stored as BF16, F32
+otherwise. It changes no result on the CPU and is the default of the command
+line, the C interface and Rust. `LoadOptions` itself defaults to F32, which the
+uncached reference decoder needs. `int8` and `int4` change the output and are
+only ever used when asked for: `--weights` in the command line, a parameter of
+`forge_model_load`, `Model::load_with` in Rust.
+
 `forge_model_load` gets the parameter instead of a second function because the
 interface is at its limit of 20 (ADR 0017); nothing outside this repository uses
 it yet.

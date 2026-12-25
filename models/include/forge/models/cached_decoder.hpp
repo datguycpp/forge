@@ -12,12 +12,16 @@
 
 // The decoder with a KV cache (F-22, ADR 0016).
 //
+// Weight matrices may have any DType. With F32 or BF16 ones holding the same
+// values the bits are the same; Q8 and Q4 give other results (ADR 0018).
+//
 // Bit identity. Let `seq` be the ids already in the cache followed by the ids
 // of the call. The returned logits are bit for bit those decoder_forward()
-// gives for the last position of `seq`, however `seq` was divided into calls
-// and whatever ops::num_threads() is. The stored keys and values do not depend
-// on the division either. This assumes that the same machine, floating-point
-// rounding mode (round-to-nearest) and weights are used throughout, and that no
+// (for Q8 and Q4, which it does not take: one call with every id) gives for the
+// last position of `seq`, however `seq` was divided into calls and whatever
+// ops::num_threads() is. The stored keys and values do not depend on the
+// division either. This assumes that the same machine, floating-point rounding
+// mode (round-to-nearest) and weights are used throughout, and that no
 // intermediate value of decoder_forward() is non-finite or underflows; ADR
 // 0016 states these exceptions.
 
@@ -115,6 +119,10 @@ class CachedDecoder {
   std::span<const float> prefill(KvCache& cache,
                                  std::span<const std::int32_t> ids,
                                  const std::atomic<bool>* cancel = nullptr);
+  // prefill() that writes the logits of every id: `logits` is [ids.size(),
+  // vocab], else std::invalid_argument. The last row has prefill()'s bits.
+  void prefill_all_logits(KvCache& cache, std::span<const std::int32_t> ids,
+                          std::span<float> logits);
   // prefill() with the one id.
   std::span<const float> decode(KvCache& cache, std::int32_t id,
                                 const std::atomic<bool>* cancel = nullptr);

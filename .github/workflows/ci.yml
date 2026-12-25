@@ -12,7 +12,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -42,7 +42,7 @@ jobs:
     # (handles, loan generations, view validation) is exercised under ASan.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure (sanitized)
         run: cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug -DFORGE_ENABLE_SANITIZERS=ON
       - name: Build (sanitized)
@@ -70,7 +70,7 @@ jobs:
     # F-15: the matmul thread pool under ThreadSanitizer (ADR 0009).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # TSan's fixed shadow layout does not fit the runner's default ASLR
       # entropy ("unexpected memory mapping").
       - name: Lower ASLR entropy for TSan
@@ -88,7 +88,7 @@ jobs:
     # and libforge_core.a from FORGE_CORE_LIB_DIR (ADR 0007 §6).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build C++ core + FFI layer
@@ -113,7 +113,7 @@ jobs:
     # the toolchain comes from rust-toolchain.toml (rustup honors it).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install pinned clang-format
         run: python3 -m pip install clang-format==23.1.8
       - name: Check formatting

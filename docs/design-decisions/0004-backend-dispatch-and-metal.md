@@ -42,7 +42,9 @@ happens, a shared description of the layer is worth its cost; today it is not.
 
 `cpu` and `metal` are explicit: a request that cannot be met is an error that
 says why. Only `auto` may choose, and the program says what it chose and, after
-a fallback, why. Nothing falls back in the middle of a sequence.
+a fallback, why. That includes a model the GPU decoder cannot run (a head
+dimension above 256), which is known once the model is read. Nothing falls back
+in the middle of a sequence.
 
 ## 3. Memory
 
@@ -148,7 +150,7 @@ use the first kernel.
 
 Both read the cache once. The softmax keeps the largest score so far and scales
 down what it has summed when a larger one comes, so no `exp` of a score itself is
-taken and nothing overflows.
+taken and no weight overflows.
 
 Chunks of 256 positions were faster than 128 or 512 at every prompt length above
 226, and two SIMD-groups per block of eight rows faster than 1, 4 or 8 at 3,151.

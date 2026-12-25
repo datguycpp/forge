@@ -390,6 +390,17 @@ void run_checked(const Options& options, Io& io, const Settings& settings) {
     die(io, "the tokenizer in " + shown(tokenizer_path) +
                 " has more ids than the model's vocabulary");
   }
+  if (opened.fallback_reason.empty()) {
+    try {
+      accelerators::settle_engine(opened, choice, model.config);
+    } catch (const metal::Unavailable& e) {
+      die(io, "--backend metal: " + message_of(e));
+    }
+    if (!opened.fallback_reason.empty()) {
+      say(io, "forge: Metal cannot run this model (" +
+                  message_of(opened.fallback_reason) + "); using the CPU");
+    }
+  }
   for (const auto* keys :
        {&model.model_config.ignored_keys,
         model.generation ? &model.generation->ignored_keys : nullptr}) {

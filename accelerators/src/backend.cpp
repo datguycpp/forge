@@ -3,6 +3,7 @@
 #include <forge/accelerators/metal_decoder.hpp>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -12,6 +13,10 @@ namespace {
 
 class CpuEngine final : public Engine {
  public:
+  // `weights_owner`: the engine whose allocator the weights came from, if any.
+  explicit CpuEngine(std::shared_ptr<Engine> weights_owner = nullptr)
+      : weights_owner_(std::move(weights_owner)) {}
+
   Backend backend() const override { return Backend::Cpu; }
   std::string device_name() const override { return ""; }
   Allocator* weight_allocator() override { return nullptr; }
@@ -28,6 +33,9 @@ class CpuEngine final : public Engine {
       const models::RunnerOptions& options) const override {
     return models::cpu_runner_bytes(config, options);
   }
+
+ private:
+  std::shared_ptr<Engine> weights_owner_;
 };
 
 class MetalEngine final : public Engine {
@@ -50,6 +58,15 @@ class MetalEngine final : public Engine {
       const models::DecoderConfig& config,
       const models::RunnerOptions& options) const override {
     return metal::Decoder::bytes_required(config, options);
+  }
+
+  std::string refuses(const models::DecoderConfig& config) const override {
+    try {
+      metal::Decoder::bytes_required(config, {1, 1});
+    } catch (const std::invalid_argument& e) {
+      return e.what();
+    }
+    return {};
   }
 
  private:
@@ -90,6 +107,14 @@ OpenedEngine open_engine(BackendChoice choice) {
   } catch (const metal::ShaderError& e) {
     return {std::make_shared<CpuEngine>(), e.what()};
   }
+}
+
+void settle_engine(OpenedEngine& opened, BackendChoice choice,
+                   const models::DecoderConfig& config) {
+  std::string why = opened.engine->refuses(config);
+  if (why.empty()) return;
+  if (choice != BackendChoice::Auto) throw metal::Unavailable(why);
+  opened = {std::make_shared<CpuEngine>(opened.engine), std::move(why)};
 }
 
 }  // namespace forge::accelerators

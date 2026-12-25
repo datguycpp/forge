@@ -76,7 +76,7 @@ kernel void attention_causal(const device float* q [[buffer(0)]],
 
   // One pass over the cache: weights are relative to the largest score so far,
   // and what was summed is scaled down when a larger one appears. No exp() of a
-  // score itself, so nothing overflows.
+  // score itself, so no weight overflows.
   float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   float local_max = -INFINITY;
   float local_sum = 0.0f;

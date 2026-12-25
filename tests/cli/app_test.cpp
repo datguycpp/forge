@@ -1018,6 +1018,55 @@ TEST_F(Tiny, BackendFallbackReportsToStderrAndLeavesStdoutClean) {
       << fb_io.err;
 }
 
+TEST_F(Tiny, ModelTheGpuCannotRun) {
+  struct Refusing final : accelerators::Engine {
+    accelerators::Backend backend() const override {
+      return accelerators::Backend::Metal;
+    }
+    std::string device_name() const override { return "Small GPU"; }
+    Allocator* weight_allocator() override { return nullptr; }
+    std::unique_ptr<models::SequenceRunner> make_runner(
+        const models::DecoderConfig&, const models::DecoderWeights&,
+        const models::RunnerOptions&) override {
+      throw std::logic_error("a refused engine was used");
+    }
+    std::size_t runner_bytes(const models::DecoderConfig&,
+                             const models::RunnerOptions&) const override {
+      throw std::logic_error("a refused engine was used");
+    }
+    std::string refuses(const models::DecoderConfig&) const override {
+      return "heads too wide";
+    }
+  };
+  cli::Settings settings;
+  settings.open_engine = [](accelerators::BackendChoice) {
+    return accelerators::OpenedEngine{std::make_shared<Refusing>(), {}};
+  };
+  cli::Options o = options_for(dir.path);
+  o.prompt = "Hello";
+  o.max_tokens = 4;
+  o.greedy = true;
+  FakeIo cpu_io;
+  ASSERT_EQ(cli::run(o, cpu_io), 0) << cpu_io.err;
+
+  o.backend = accelerators::BackendChoice::Auto;
+  FakeIo auto_io;
+  ASSERT_EQ(cli::run(o, auto_io, settings), 0) << auto_io.err;
+  EXPECT_EQ(auto_io.out, cpu_io.out);
+  EXPECT_NE(auto_io.err.find("forge: Metal cannot run this model (heads too "
+                             "wide); using the CPU"),
+            std::string::npos)
+      << auto_io.err;
+
+  o.backend = accelerators::BackendChoice::Metal;
+  FakeIo metal_io;
+  EXPECT_EQ(cli::run(o, metal_io, settings), 1);
+  EXPECT_TRUE(metal_io.out.empty());
+  EXPECT_NE(metal_io.err.find("forge: error: --backend metal: heads too wide"),
+            std::string::npos)
+      << metal_io.err;
+}
+
 TEST_F(Tiny, UnavailableMetalFailsBeforeReadingModelDir) {
   cli::Options o = options_for(dir.path / "does-not-exist");
   o.backend = accelerators::BackendChoice::Metal;

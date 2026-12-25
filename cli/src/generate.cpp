@@ -94,8 +94,9 @@ std::span<const float> DecoderSource::next(std::span<const std::int32_t> ids,
         "DecoderSource: the number of ids must be in 1 .. capacity");
   }
   // A stored position depends only on the ids up to it, so the common prefix
-  // is what a fresh run would have computed. The last id always runs: its
-  // logits are not stored.
+  // is what a fresh run would have computed (on the GPU up to rounding: the
+  // chunks may be divided differently). The last id always runs: its logits are
+  // not stored.
   std::size_t keep = 0;
   const std::size_t most = std::min(s.cached.size(), ids.size() - 1);
   while (keep < most && s.cached[keep] == ids[keep]) ++keep;

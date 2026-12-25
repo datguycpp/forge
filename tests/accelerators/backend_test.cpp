@@ -64,5 +64,52 @@ TEST(Backend, AutoNeverThrowsAndSetsReasonExactlyOnCpu) {
   }
 }
 
+models::DecoderConfig wide_head_config() {
+  return {/*vocab=*/8,
+          /*d_model=*/258,
+          /*layers=*/1,
+          /*heads=*/1,
+          /*kv_heads=*/1,
+          /*d_head=*/258,
+          /*ffn=*/4,
+          /*max_positions=*/8,
+          /*rms_eps=*/1e-6f,
+          /*rope_base=*/10000.0,
+          /*tied_embeddings=*/true};
+}
+
+TEST(Backend, SettleEngineLeavesTheCpuAlone) {
+  OpenedEngine opened = accelerators::open_engine(BackendChoice::Cpu);
+  const auto* before = opened.engine.get();
+  accelerators::settle_engine(opened, BackendChoice::Cpu, wide_head_config());
+  EXPECT_EQ(opened.engine.get(), before);
+  EXPECT_TRUE(opened.fallback_reason.empty());
+}
+
+TEST(Backend, SettleEngineOnAModelMetalCannotRun) {
+  if (!metal::availability().usable) {
+    GTEST_SKIP() << metal::availability().reason;
+  }
+  models::DecoderConfig fits = wide_head_config();
+  fits.d_model = fits.d_head = 256;
+  OpenedEngine opened = accelerators::open_engine(BackendChoice::Auto);
+  accelerators::settle_engine(opened, BackendChoice::Auto, fits);
+  EXPECT_EQ(opened.engine->backend(), Backend::Metal);
+
+  EXPECT_THROW(accelerators::settle_engine(opened, BackendChoice::Metal,
+                                           wide_head_config()),
+               metal::Unavailable);
+  EXPECT_EQ(opened.engine->backend(), Backend::Metal);
+
+  // Memory from the refused engine stays usable.
+  Allocator* weights = opened.engine->weight_allocator();
+  void* p = weights->allocate(64, kTensorAlignment);
+  accelerators::settle_engine(opened, BackendChoice::Auto, wide_head_config());
+  EXPECT_EQ(opened.engine->backend(), Backend::Cpu);
+  EXPECT_NE(opened.fallback_reason.find("256"), std::string::npos)
+      << opened.fallback_reason;
+  weights->deallocate(p, 64, kTensorAlignment);
+}
+
 }  // namespace
 }  // namespace forge::testing

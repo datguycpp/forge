@@ -139,8 +139,8 @@ at the prompt exits.
   --seed N                 sampling seed (default: random)
   --threads N              compute threads, 1 to 1024
   --backend NAME           auto (default), cpu or metal
-  --no-cache               recompute the whole sequence at every step (slow;
-                           same output, for comparison)
+  --no-cache               recompute the whole sequence at every step (slow,
+                           on the CPU; same output as --backend cpu)
   --stats                  report timing, memory and seed on standard error
   --print-ids              report token ids on standard error
   --version                print the version

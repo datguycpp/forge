@@ -3,7 +3,8 @@
 //
 // The forward pass sits behind LogitsSource. DecoderSource runs the decoder
 // with a KV cache (ADR 0016); UncachedDecoderSource runs it over the whole
-// sequence at every step, for comparison (--no-cache). Both give the same bits.
+// sequence at every step, for comparison (--no-cache). On the CPU both give the
+// same bits.
 #pragma once
 
 #include <atomic>
@@ -70,8 +71,9 @@ class DecoderSource final : public LogitsSource {
   std::int64_t max_positions() const override;
   // The KV cache and the decoder's scratch.
   std::size_t bytes_required(std::int64_t positions) const override;
-  // Takes the whole context when that fits the limit, so that later, longer
-  // sequences keep the cache; else `capacity`. Growing drops the cache.
+  // Takes more than `capacity` when that fits the limit, so that later, longer
+  // sequences keep the cache: the whole context on the CPU, a power of two, at
+  // least 4,096 positions, on the GPU. Growing drops the cache.
   void reserve(std::int64_t capacity, std::size_t memory_limit) override;
   std::span<const float> next(std::span<const std::int32_t> ids,
                               const std::atomic<bool>* cancel) override;

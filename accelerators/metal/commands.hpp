@@ -70,7 +70,8 @@ class Commands {
   // [positions, kv_heads, d_head]. For row i and head h, with g = h / (heads /
   // kv_heads):
   //   out[i, h] = softmax(q[i, h] . keys[0 .. past + i, g]) @ values[.., g]
-  // d_head <= 256. The maximum is taken before the first exp, as on the CPU.
+  // d_head <= 256. Weights are relative to the largest score so far, so no exp
+  // overflows.
   void attention(Ref q, Ref keys, Ref values, Ref out, Dim m, Dim past,
                  Dim heads, Dim kv_heads, Dim d_head);
 

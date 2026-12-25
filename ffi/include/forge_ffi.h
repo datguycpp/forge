@@ -225,7 +225,8 @@ forge_status forge_session_sample(forge_session_t* session, forge_loan_t loan,
                                   int32_t* out_id);
 
 // --- cancellation ------------------------------------------------------------
-// A flag that prefill and decode look at while they run (before every layer). A
+// A flag that prefill and decode look at while they run: before every layer on
+// the CPU, before and after every chunk of max_chunk ids on the GPU. A
 // handle of its own, so that a thread that cancels never touches a session. It
 // starts clear and stays as set: a cancellation that arrives just before a call
 // stops that call. It must outlive the calls it is passed to and may serve

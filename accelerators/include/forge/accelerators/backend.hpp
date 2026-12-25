@@ -41,6 +41,10 @@ class Engine {
   virtual std::size_t runner_bytes(
       const models::DecoderConfig& config,
       const models::RunnerOptions& options) const = 0;
+  // Why this backend cannot run such a model, or "".
+  virtual std::string refuses(const models::DecoderConfig& /*config*/) const {
+    return {};
+  }
 
  protected:
   Engine() = default;
@@ -48,7 +52,7 @@ class Engine {
 
 struct OpenedEngine {
   std::shared_ptr<Engine> engine;
-  // Only after Auto fell back to the CPU: why Metal could not be used.
+  // Only after Auto fell back to the CPU: why Metal is not used.
   std::string fallback_reason;
 };
 
@@ -56,5 +60,12 @@ struct OpenedEngine {
 // std::bad_alloc and never gives a CPU engine. Auto takes Metal when it can be
 // opened and the CPU otherwise.
 OpenedEngine open_engine(BackendChoice choice);
+
+// To be called once the model is known, with the choice given to open_engine.
+// If the engine refuses the model, Auto goes on with the CPU (the new engine
+// keeps the old one, and with it its weight_allocator(), alive) and Metal
+// throws metal::Unavailable.
+void settle_engine(OpenedEngine& opened, BackendChoice choice,
+                   const models::DecoderConfig& config);
 
 }  // namespace forge::accelerators

@@ -400,6 +400,8 @@ forge_status forge_model_load(const char* dir, uint32_t backend,
     // Opened before any file is read so an unusable Metal request fails at
     // once; declared before loaded so it outlives the weights on error too.
     accelerators::OpenedEngine opened = accelerators::open_engine(choice);
+    // Stays while `opened` is moved from: the weights need their allocator.
+    const std::shared_ptr<accelerators::Engine> weights_owner = opened.engine;
     // An empty path would read the current directory.
     if (*dir == '\0') {
       return refuse(FORGE_BAD_MODEL, where, "no model directory given");
@@ -410,6 +412,7 @@ forge_status forge_model_load(const char* dir, uint32_t backend,
       load.allocator = opened.engine->weight_allocator();
       models::LoadedModel loaded =
           models::load_model(std::filesystem::path(dir), load);
+      accelerators::settle_engine(opened, choice, loaded.config);
       handle->state = std::make_shared<const ModelState>(std::move(opened),
                                                          std::move(loaded));
     } catch (const std::invalid_argument& e) {

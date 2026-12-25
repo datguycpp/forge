@@ -511,7 +511,7 @@ TEST(SamplingTransformers, CommittedFixture) {
       ASSERT_NEAR(got[id], want, 1e-10 * want + 1e-300) << "id " << id;
     }
   }
-  EXPECT_EQ(cases, 48);
+  EXPECT_EQ(cases, 49);
 }
 
 }  // namespace

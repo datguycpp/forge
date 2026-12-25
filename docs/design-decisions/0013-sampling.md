@@ -128,6 +128,17 @@ for tests and tools and allocates.
 | `+Inf` logit | softmax gives NaN | uniform over the `+Inf` tokens |
 | History id `>= V` | ignored | error |
 | Precision | `generate()` casts the scores to F32 | F64 |
+| Parameters | F64 | F32 (the interface), widened to F64 |
+
+**Parameters.** `0.7`, `0.8` and `1.1` reach transformers as doubles and FORGE
+as the nearest floats, so the two filtered distributions differ by more than the
+agreement in §7. Measured on F64 scores, 3024 random cases all using
+temperature 0.7, top-k 20, top-p 0.8 and penalty 1.1
+(`compare_sampling.py --double-params`): largest difference 2.01e-6 relative,
+5.04e-7 absolute, no unexplained case. Comparing transformers with itself on the
+same cases, doubles against their float roundings changed the token set in 5,
+all with quantised (heavily tied) logits. This does not include `generate()`'s
+F32 scores, which were not measured.
 
 **Top-p boundary.** transformers sorts ascending, takes the cumulative softmax
 and removes tokens with `cumulative <= 1 - p`, keeping at least the largest.
@@ -139,7 +150,10 @@ differently, so a mass within rounding of `p` can fall either way.
 ## 7. Validation
 
 `tools/compare_sampling.py` runs transformers' processor classes on F64 scores
-and compares with FORGE (through `forge_sampling_dump`). Measured with
+and compares with FORGE (through `forge_sampling_dump`). The reference gets the
+parameters rounded to F32, as FORGE does, so this measures the arithmetic and
+not the difference from `generate()` called with decimal parameters (§6).
+Measured with
 transformers 5.27.1, torch 2.16.0, numpy 2.5.5, seed 1: 3024 random cases,
 vocabularies 1 to 151936 (24 of them at 151936), logit scales 0.01 to 1e4,
 about a fifth quantised to force ties.
@@ -156,9 +170,10 @@ broken by id, after which the sets matched. Largest probability difference:
 3.35e-12 relative (over probabilities above 1e-300), 2.22e-15 absolute. The
 script fails above 1e-10 relative or on any unexplained case.
 
-CI needs no transformers: `tests/data/sampling/transformers_cases.txt` holds 48
-cases without ties, half with the target's parameters, and their expected
-probabilities. The test requires the same token set and
+CI needs no transformers: `tests/data/sampling/transformers_cases.txt` holds 49
+cases without a tie at a cut and their expected probabilities: 24 with the
+target's parameters, one greedy case where the penalty decides the token, and 24
+random ones. The test requires the same token set and
 `|got - want| <= 1e-10 * want + 1e-300`.
 
 Sources of the F64 differences: transformers computes `y / T - max(y / T)`,

@@ -220,6 +220,11 @@ def write_fixture(path, dump):
             continue  # ties and boundaries are not fixture material
         order = ids[np.lexsort((ids, -want[ids]))]
         records.append(case.text([(int(i), float(want[i])) for i in order]))
+    # Greedy where the penalty decides: unpenalised, token 1 would win.
+    greedy = Case(np.array([1.0, 3.0, 2.9, -1.0]), 1.0, 0, 1.0, 1.1, True, [1, 1])
+    want = reference(greedy)
+    assert want[2] == 1.0 and run_dump(dump, [greedy])[0] == {2: 1.0}
+    records.append(greedy.text([(2, 1.0)]))
     header = f"transformers {transformers.__version__}, torch {torch.__version__}"
     pathlib.Path(path).write_text("".join(records))
     print(f"wrote {len(records)} cases to {path} ({header})")
@@ -232,6 +237,12 @@ def main():
     parser.add_argument("--large", type=int, default=24, help="cases at vocab 151936")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--write-fixture")
+    parser.add_argument(
+        "--double-params",
+        action="store_true",
+        help="every case uses temperature 0.7, top-k 20, top-p 0.8 and penalty 1.1; the reference "
+        "gets them as doubles, FORGE as floats; differences are reported, not bounded",
+    )
     args = parser.parse_args()
     if args.write_fixture:
         write_fixture(args.write_fixture, args.dump)
@@ -244,6 +255,10 @@ def main():
     vocabs = [int(v) for v in rng.choice(sizes, args.cases, p=weights)] + [151936] * args.large
     for start in range(0, len(vocabs), 50):
         cases = [random_case(rng, v) for v in vocabs[start : start + 50]]
+        if args.double_params:
+            for case in cases:
+                case.temperature, case.top_k, case.top_p, case.penalty = 0.7, 20, 0.8, 1.1
+                case.greedy = False
         for case, got in zip(cases, run_dump(args.dump, cases)):
             report.compare(case, got)
 
@@ -257,7 +272,7 @@ def main():
     print(f"unexplained: {len(report.unexplained)}")
     for line in report.unexplained[:20]:
         print("  " + line)
-    ok = not report.unexplained and report.max_relative <= 1e-10
+    ok = not report.unexplained and (args.double_params or report.max_relative <= 1e-10)
     return 0 if ok else 1
 
 

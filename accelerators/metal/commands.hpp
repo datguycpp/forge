@@ -50,6 +50,35 @@ class Commands {
   // over k first, then one rounded addition.
   void matmul(Ref a, Ref w, Ref out, Dim m, Dim k, Dim n, Ref bias = {});
 
+  // out[i, j] = table[j, ids[i]] with table [d, vocab] and m 32-bit ids, which
+  // the caller has checked.
+  void gather(Ref table, Ref ids, Ref out, Dim m, Dim d, Dim vocab);
+
+  // For each row x of [m, d]: out = x / sqrt(mean(x^2) + eps) * gain.
+  void norm(Ref x, Ref gain, Ref out, Dim m, Dim d, float eps);
+
+  // In place on x [m, heads, 2 * half]: the half-split rotation of ADR 0005 of
+  // row i with table rows first + i of cos and sin [positions, half], then
+  // times `scale`.
+  //   x1' = (x1 cos - x2 sin) scale,  x2' = (x2 cos + x1 sin) scale
+  void rope(Ref x, Ref cos, Ref sin, Dim m, Dim heads, Dim half, Dim first,
+            float scale);
+
+  // Causal attention of m new positions whose keys and values are already in
+  // the cache. q and out are [m, heads, d_head]; keys and values are
+  // [positions, kv_heads, d_head]. For row i and head h, with g = h / (heads /
+  // kv_heads):
+  //   out[i, h] = softmax(q[i, h] . keys[0 .. past + i, g]) @ values[.., g]
+  // d_head <= 256. The maximum is taken before the first exp, as on the CPU.
+  void attention(Ref q, Ref keys, Ref values, Ref out, Dim m, Dim past,
+                 Dim heads, Dim kv_heads, Dim d_head);
+
+  // out[i] = gate[i] * (1 / (1 + exp(-gate[i]))) * up[i]
+  void swiglu(Ref gate, Ref up, Ref out, Dim n);
+
+  // a[i] += b[i]
+  void add(Ref a, Ref b, Dim n);
+
   // Commits, waits until the GPU is done, and adds to `counters`. Throws
   // DeviceError when the command buffer did not complete; `counters` is then
   // unchanged. Call once.

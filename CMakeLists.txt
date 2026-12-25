@@ -508,6 +508,7 @@ if(FORGE_BUILD_TESTS)
     tests/metal/context_test.cpp
     tests/metal/matmul_test.cpp
     tests/metal/quant_matmul_test.cpp
+    tests/metal/tiled_race_test.cpp
     tests/metal/kernels_test.cpp
     tests/metal/attention_test.cpp
     tests/metal/decoder_test.cpp
@@ -516,7 +517,8 @@ if(FORGE_BUILD_TESTS)
   target_link_libraries(forge_metal_tests PRIVATE forge::accelerators GTest::gtest_main)
   target_include_directories(forge_metal_tests PRIVATE tests accelerators/metal)
   target_compile_definitions(forge_metal_tests
-    PRIVATE FORGE_TINY_MODEL_DIR="${CMAKE_SOURCE_DIR}/tests/data/tiny_model")
+    PRIVATE FORGE_TINY_MODEL_DIR="${CMAKE_SOURCE_DIR}/tests/data/tiny_model"
+            FORGE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
   # A hanging GPU must not hold up a run; the opt-in check takes two minutes.
   gtest_discover_tests(forge_metal_tests PROPERTIES TIMEOUT 600)
 endif()

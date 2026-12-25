@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <initializer_list>
+#include <map>
 #include <stdexcept>
-#include <unordered_map>
 #include <utility>
 
 #include "bpe.hpp"
@@ -107,18 +107,28 @@ struct Tokenizer::Impl {
   ByteAlphabet alphabet;
   std::vector<std::string> bytes;  // by id: what the token decodes to
   std::vector<bool> special;       // by id
-  std::unordered_map<std::string, TokenId> vocab;  // model vocabulary, by bytes
-  std::unordered_map<std::string, TokenId> added;  // added tokens, by content
+  // Every lookup keyed on text from the file is by comparison, not by hash: a
+  // file can make keys collide.
+  std::vector<std::pair<std::string, TokenId>> vocab;  // model vocabulary, sorted by bytes
+  std::map<std::string, TokenId> added;                // added tokens, by content
   detail::Merges merges;
 
   // Trie over the added tokens: state 0 is the root.
-  std::unordered_map<std::uint64_t, std::uint32_t> edges;
+  std::map<std::uint64_t, std::uint32_t> edges;
   std::vector<std::optional<AddedEntry>> terminal{std::nullopt};
   std::array<bool, 256> first_byte{};
 
   static std::uint64_t edge(std::uint32_t state, char byte) {
     return (static_cast<std::uint64_t>(state) << 8) |
            static_cast<unsigned char>(byte);
+  }
+
+  std::optional<TokenId> vocab_id(const std::string& b) const {
+    const auto it = std::lower_bound(
+        vocab.begin(), vocab.end(), b,
+        [](const std::pair<std::string, TokenId>& e, const std::string& v) { return e.first < v; });
+    if (it == vocab.end() || it->first != b) return std::nullopt;
+    return it->second;
   }
 
   void load(const JsonValue& root);
@@ -200,20 +210,25 @@ void Tokenizer::Impl::load_vocab(const JsonValue& model) {
       fail("vocabulary entry outside the byte-level alphabet: " + token);
     if (!bytes[id].empty()) fail("duplicate vocabulary id");
     bytes[id] = *b;
-    if (!vocab.emplace(std::move(*b), static_cast<TokenId>(id)).second) {
-      fail("duplicate vocabulary entry: " + token);
-    }
+    vocab.emplace_back(std::move(*b), static_cast<TokenId>(id));
+  }
+  std::sort(vocab.begin(), vocab.end());
+  if (std::adjacent_find(vocab.begin(), vocab.end(), [](const auto& a, const auto& b) {
+        return a.first == b.first;
+      }) != vocab.end()) {
+    fail("duplicate vocabulary entry");
   }
   for (int b = 0; b < 256; ++b) {
-    const auto it = vocab.find(std::string(1, static_cast<char>(b)));
-    if (it == vocab.end()) fail("the vocabulary lacks a single-byte token");
-    merges.byte_ids[b] = it->second;
+    const std::optional<TokenId> id = vocab_id(std::string(1, static_cast<char>(b)));
+    if (!id) fail("the vocabulary lacks a single-byte token");
+    merges.byte_ids[b] = *id;
   }
 }
 
 void Tokenizer::Impl::load_merges(const JsonValue& model) {
   const auto& rules = member(model, "merges", "model").as_array();
-  merges.rules.reserve(rules.size());
+  std::vector<detail::MergeRule> list;
+  list.reserve(rules.size());
   std::uint32_t rank = 0;
   for (const JsonValue& rule : rules) {
     // "left right" (older files) or ["left", "right"].
@@ -231,23 +246,18 @@ void Tokenizer::Impl::load_merges(const JsonValue& model) {
       right = pair[1].as_string();
     }
     const auto find = [&](const std::string& b) {
-      const auto it = vocab.find(b);
-      if (it == vocab.end())
-        fail("merge of a token that is not in the vocabulary");
-      return it->second;
+      const std::optional<TokenId> id = vocab_id(b);
+      if (!id) fail("merge of a token that is not in the vocabulary");
+      return *id;
     };
     const std::optional<std::string> a = alphabet.bytes_of(left),
                                      b = alphabet.bytes_of(right);
     if (!a || !b) fail("merge outside the byte-level alphabet");
     const std::int32_t a_id = find(*a), b_id = find(*b), ab_id = find(*a + *b);
-    if (!merges.rules
-             .emplace(detail::Merges::key(a_id, b_id),
-                      detail::MergeRule{rank, ab_id})
-             .second) {
-      fail("duplicate merge");
-    }
+    list.push_back({a_id, b_id, ab_id, rank});
     ++rank;
   }
+  if (!merges.build(std::move(list), bytes.size())) fail("duplicate merge");
 }
 
 void Tokenizer::Impl::load_added(const JsonValue& tokens) {
@@ -274,16 +284,15 @@ void Tokenizer::Impl::load_added(const JsonValue& tokens) {
 
     // The reference assigns ids itself: the vocabulary's if the content is in
     // it, the next free one otherwise. A file that says anything else is wrong.
-    const auto known = vocab.find(content);
-    const std::int64_t expected = known != vocab.end()
-                                      ? known->second
-                                      : static_cast<std::int64_t>(bytes.size());
+    const std::optional<TokenId> known = vocab_id(content);
+    const std::int64_t expected =
+        known ? *known : static_cast<std::int64_t>(bytes.size());
     if (id != expected)
       fail("added token " + content + " has an unexpected id");
     if (!added.emplace(content, static_cast<TokenId>(id)).second) {
       fail("duplicate added token " + content);
     }
-    if (known == vocab.end()) {
+    if (!known) {
       bytes.push_back(content);
       special.push_back(false);
     }
@@ -421,8 +430,7 @@ std::optional<TokenId> Tokenizer::token_to_id(std::string_view content) const {
     return it->second;
   }
   if (const auto bytes = impl_->alphabet.bytes_of(content)) {
-    if (const auto it = impl_->vocab.find(*bytes); it != impl_->vocab.end())
-      return it->second;
+    return impl_->vocab_id(*bytes);
   }
   return std::nullopt;
 }

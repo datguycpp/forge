@@ -28,6 +28,12 @@ In order:
    There is no word cache and no mutable state after loading, so const members
    are thread-safe.
 
+No lookup keyed on data from the file uses a hash table. A file can make keys
+collide: with the merges in a `std::unordered_map`, a crafted 8 MB file of
+200,000 merges took 28 s to load against 0.29 s for an ordinary one. Merges are
+indexed by their left id and searched by their right one; the vocabulary, added
+tokens and their trie are ordered containers.
+
 ## Unicode versions
 
 The reference mixes two Unicode versions, neither of them Python's (15.1). FORGE

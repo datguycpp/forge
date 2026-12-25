@@ -59,6 +59,28 @@ Per-op non-finite and regime declarations (populating the row fields):
 
 Authority split: the constexpr row table in `tests/fixtures.hpp` (§5) is canonical for *enforcement*; this ADR carries the schema and the derivation above. Every row cites its criterion revision; a revision bump forces a regeneration review (§4). The post-F-5 addendum (FORGE's own measured matmul margin) has been folded above; the derivation ends on in-tree kernel numbers, measured and independently reproduced.
 
+**Whole-decoder row (amendment, F-16, ADR 0010).** One added row; no existing row changes, so the criterion revision stays 1 (ADR 0005 §5).
+
+| Row | Compares | Reduction class | `atol_scale` | Worst error observed | Worst margin |
+|---|---|---|---|---|---|
+| decoder_e2e | the composed F32 decoder's logits, against an F64 run of the whole decoder from the token ids | deep | 2e-5 | 1.65e-06 | 15.7x |
+
+Every other row is applied to one stage fed exact input bits, so none of them sees accumulated error; this one does. The F64 reference takes the F32 weight bits, RoPE table bits, alpha and eps, and does all arithmetic in F64. `rtol` is 1e-5, the policy undeclared.
+
+Regime (validated): random weights with matrices N(0,1)/sqrt(fan_in), token matrix N(0,1), gains 1 + N(0,1)/4, biases N(0,1)/2; at most 24 layers, d_model ≤ 896, S ≤ 256. Trained weights were not measured: a model whose activations are far larger or more ill-conditioned than these needs its own measurement before this row is used for it.
+
+Measured with `tests/models/decoder_e2e_test.cpp` (`FORGE_DECODER_E2E_SEEDS`, `_WIDE`, `_REPORT`) on an Apple M4, with the machine's kernels (NEON and SME2 matmul, fused exp) and again with `matmul_naive` multiply-then-add plus the portable exp kernel, which is the arithmetic of a machine without FMA. error = max |d| / max |ref|; margin = smallest bound / |d|, the worse of the two roundings:
+
+| geometry (S, d, layers, ffn, vocab) | seeds | error | margin |
+|---|---|---|---|
+| 7, 24, 3, 10, 31 (grouped, biases) | 64 | 4.95e-07 | 42x |
+| 7, 12, 2, 14, 23 (untied, ungrouped) | 64 | 9.58e-07 | 22x |
+| 24, 128, 6, 256, 200 | 64 | 6.56e-07 | 36x |
+| 16, 64, 24, 128, 100 | 64 | 1.30e-06 | 18.9x |
+| 256, 64, 4, 128, 128 | 8 | 4.04e-07 | 60x |
+| 32, 896, 4, 4864, 512 | 8 | 1.13e-06 | 25x |
+| 16, 896, 24, 4864, 512 | 8 | 1.65e-06 | 15.7x |
+
 ## 3. Criterion
 
 Per-element classification runs before any tolerance math. Both implementations (C++ helper, Python generator) compute identically, in F64:

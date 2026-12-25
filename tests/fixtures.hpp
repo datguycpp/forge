@@ -94,6 +94,13 @@ inline constexpr ToleranceRow kToleranceRows[] = {
     // measured in the generator's certification run.
     {"rope", 1e-6, 1e-5, ReductionClass::None, NonFinitePolicy::Undeclared,
      "benign N(0,1) inputs; position-flat (rotation-only boundary)"},
+    // The whole decoder, composed, against an F64 run from the ids (ADR 0003
+    // §2 amendment, ADR 0010): error accumulated over every stage, so only
+    // the final logits are scored by it.
+    {"decoder_e2e", 2e-5, 1e-5, ReductionClass::Deep,
+     NonFinitePolicy::Undeclared,
+     "random weights N(0,1)/sqrt(fan_in), N(0,1) token matrix, gains near 1; "
+     "layers <= 24, d <= 896, S <= 256"},
 };
 
 // Unknown row tuple is a hard error (ADR 0003 §4 reader step 1/5).

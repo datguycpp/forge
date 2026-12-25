@@ -180,6 +180,8 @@ if(FORGE_BUILD_TESTS)
     tests/models/block_vectors_test.cpp
     # F-16: assembled decoder.
     tests/models/decoder_test.cpp
+    tests/models/decoder_e2e_test.cpp
+    tests/models/decoder_vectors_test.cpp
   )
   target_link_libraries(forge_models_tests PRIVATE forge::models GTest::gtest_main)
   # core/src: the decoder tests' reference picks exp kernels (ADR 0010).
@@ -187,6 +189,9 @@ if(FORGE_BUILD_TESTS)
   # The decoder's reference repeats the kernels' arithmetic in the test files.
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(tests/models/decoder_test.cpp
+      tests/models/decoder_e2e_test.cpp
+      tests/models/decoder_vectors_test.cpp
+      tests/models/block_vectors_test.cpp
       PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
   endif()
   # Block vector runner (F-13): drives models::block() against the batch.

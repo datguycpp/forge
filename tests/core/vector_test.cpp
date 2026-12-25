@@ -33,10 +33,11 @@ const std::filesystem::path kVectorsDir = FORGE_VECTORS_DIR;
 
 // Ops whose vector files are executed by a models-layer runner instead:
 // forge_core_tests does not link forge::models, so a block pipeline cannot run
-// here. Every entry must be run by tests/models/block_vectors_test.cpp, which
+// here. Every entry must be run by a tests/models/*_vectors_test.cpp, which
 // also fails if an expected file is missing. An op absent from this list and
 // from run_op's dispatch still fails below.
-constexpr std::string_view kModelsRunnerOps[] = {"block_pipeline"};
+constexpr std::string_view kModelsRunnerOps[] = {"block_pipeline",
+                                                 "decoder_pipeline"};
 
 // Deterministic finite garbage: an op that leaves an element unwritten
 // fails the criterion by magnitude; Tensor::empty never zero-initializes.
@@ -316,7 +317,7 @@ TEST(VectorFiles, AllHermeticVectorsPassTheirRows) {
     if (std::find(std::begin(kModelsRunnerOps), std::end(kModelsRunnerOps),
                   std::string_view(vf.op_name())) !=
         std::end(kModelsRunnerOps)) {
-      continue;  // run by forge_models_tests (block_vectors_test.cpp)
+      continue;  // run by forge_models_tests (*_vectors_test.cpp)
     }
     if (vf.op_name() == "attention_pipeline") {
       run_attention_pipeline(vf, ins);

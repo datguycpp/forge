@@ -50,6 +50,7 @@ ROWS = {
     "swiglu": dict(atol_scale=1e-6, rtol=1e-5, policy="declared"),
     "embed": dict(atol_scale=1e-6, rtol=1e-5, policy="undeclared"),
     "rope": dict(atol_scale=1e-6, rtol=1e-5, policy="undeclared"),
+    "decoder_e2e": dict(atol_scale=2e-5, rtol=1e-5, policy="undeclared"),
 }
 
 # Kernel op-order notes the mirrors must honour (ops.hpp, in-tree):
@@ -699,6 +700,161 @@ def _from_heads(a):
     return np.ascontiguousarray(a.transpose(1, 0, 2).reshape(s_len, heads * dh))
 
 
+class _Stages:
+    """References and carried stage inputs of a staged pipeline file."""
+
+    def __init__(self, op, ins, eps32):
+        self.op = op
+        self.ins = ins
+        self.eps32 = eps32
+        self.refs = []     # (name, ref64), in emission order
+        self.carried = []  # (name, f32 array): stage-fed inputs, in order
+
+    def emit(self, name, row, m32, ref64):
+        certify(f"{self.op}.{name}", m32, ref64, row)
+        self.refs.append((name, ref64))
+        return m32
+
+    def carry(self, name, a32):
+        self.carried.append((name, np.ascontiguousarray(a32, np.float32)))
+        return a32
+
+    def gained_norm(self, name, raw_name, gain_key, x32):
+        """RMSNorm, then the gain if the file has one (ADR 0010). The gain is
+        its own stage, fed the carried un-gained bits."""
+        x64 = np.asarray(x32, np.float64)
+        raw = m32_rmsnorm(x32, self.eps32)
+        ref = ref_rmsnorm(x64, np.float64(self.eps32))
+        if gain_key not in self.ins:
+            return self.emit(name, "rmsnorm", raw, ref)
+        self.emit(name + "_raw", "rmsnorm", raw, ref)
+        prefix = name[:name.rfind(".") + 1]
+        self.carry(prefix + "s." + raw_name, raw)
+        gain = self.ins[gain_key]
+        return self.emit(name, "elementwise", m32_mul(raw, gain),
+                         ref_mul(np.asarray(raw, np.float64),
+                                 np.asarray(gain, np.float64)))
+
+
+def _emit_layer(st, p, x32, cfg):
+    """Every stage of layer `p` ("l0.") on the input x32; returns its mirror
+    out."""
+    ins, emit, carry = st.ins, st.emit, st.carry
+    S, H, KV, dh = cfg["S"], cfg["H"], cfg["KV"], cfg["dh"]
+    eps32 = st.eps32
+    alpha32 = np.float32(1.0) / np.sqrt(np.float32(dh))
+    alpha64 = np.float64(alpha32)
+    cos, sin, mask = ins["cos"], ins["sin"], ins["mask"]
+    group = H // KV
+
+    def f64(a):
+        return np.asarray(a, np.float64)
+
+    wq, wk, wv, wo = ins[p + "wq"], ins[p + "wk"], ins[p + "wv"], ins[p + "wo"]
+    w_gate, w_up, w_down = ins[p + "w_gate"], ins[p + "w_up"], ins[p + "w_down"]
+
+    carry(p + "s.x", x32)
+    n1 = st.gained_norm(p + "norm1", "n1_raw", p + "g1", x32)
+    carry(p + "s.n1", n1)
+
+    def project(tag, w32, bias_key, heads_n):
+        pre32 = m32_matmul(n1, w32)
+        pre64 = ref_matmul(f64(n1), f64(w32))
+        if p + bias_key in ins:
+            emit(p + tag + "_pre", "matmul", pre32, pre64)
+            carry(p + "s." + tag + "_pre", pre32)
+            b32 = ins[p + bias_key]
+            post32 = m32_add(pre32, b32)  # F32 row add after the matmul
+            post64 = ref_add(f64(pre32), f64(b32))
+        else:
+            post32, post64 = pre32, pre64
+        # Biased projections are scored by the bias add's own row (the
+        # post-bias op, ADR 0008 §3); unbiased ones by the matmul row.
+        row = "elementwise" if p + bias_key in ins else "matmul"
+        post_h = _to_heads(post32, heads_n)
+        carry(p + "s." + tag, post_h)
+        return emit(p + tag, row, post_h, _to_heads(post64, heads_n))
+
+    qh = project("q", wq, "bq", H)
+    kh = project("k", wk, "bk", KV)
+    vh = project("v", wv, "bv", KV)
+
+    qr32 = m32_rope(qh, cos, sin)
+    emit(p + "q_rope", "rope", qr32, ref_rope(f64(qh), f64(cos), f64(sin)))
+    kr32 = m32_rope(kh, cos, sin)
+    emit(p + "k_rope", "rope", kr32, ref_rope(f64(kh), f64(cos), f64(sin)))
+    carry(p + "s.k_rope", kr32)
+
+    qs32 = np.empty((H, S, dh), np.float32)
+    qs64 = np.empty((H, S, dh), np.float64)
+    sc32 = np.empty((H, S, S), np.float32)
+    sc64 = np.empty((H, S, S), np.float64)
+    ms32 = np.empty((H, S, S), np.float32)
+    ms64 = np.empty((H, S, S), np.float64)
+    p32 = np.empty((H, S, S), np.float32)
+    p64 = np.empty((H, S, S), np.float64)
+    ao32 = np.empty((H, S, dh), np.float32)
+    ao64 = np.empty((H, S, dh), np.float64)
+    for h in range(H):
+        kv = h // group  # query head h reads KV head h / group (ADR 0008 §2)
+        qs32[h] = m32_scale(qr32[h], alpha32)
+        qs64[h] = ref_scale(f64(qr32[h]), alpha64)
+        kt32 = np.ascontiguousarray(kr32[kv].T)  # exact copy
+        sc32[h] = m32_matmul(qs32[h], kt32)
+        sc64[h] = ref_matmul(f64(qs32[h]), f64(kt32))
+        ms32[h] = m32_add(sc32[h], mask)
+        ms64[h] = ref_add(f64(sc32[h]), f64(mask))
+        p32[h] = m32_softmax(ms32[h])
+        p64[h] = ref_softmax(f64(ms32[h]))
+        ao32[h] = m32_matmul(p32[h], vh[kv])
+        ao64[h] = ref_matmul(f64(p32[h]), f64(vh[kv]))
+    carry(p + "s.q_rope", qr32)
+    carry(p + "s.q_s", qs32)
+    emit(p + "q_s", "elementwise", qs32, qs64)
+    carry(p + "s.scores", sc32)
+    emit(p + "scores", "matmul", sc32, sc64)
+    carry(p + "s.masked", ms32)
+    emit(p + "masked", "mask_stage", ms32, ms64)
+    carry(p + "s.p", p32)
+    emit(p + "p", "masked_softmax", p32, p64)
+    emit(p + "attn_out", "matmul", ao32, ao64)
+
+    carry(p + "s.attn_out", ao32)
+    am32 = _from_heads(ao32)
+    # An exact copy: the reference is the F64 image of the same bits, so
+    # its error is zero by construction (ADR 0006 §2).
+    emit(p + "attn_merge", "elementwise", am32, f64(am32))
+    carry(p + "s.attn_merge", am32)
+    o32 = m32_matmul(am32, wo)
+    emit(p + "o_proj", "matmul", o32, ref_matmul(f64(am32), f64(wo)))
+    carry(p + "s.o_proj", o32)
+    xr32 = m32_add(x32, o32)
+    emit(p + "x_resid", "elementwise", xr32, ref_add(f64(x32), f64(o32)))
+    carry(p + "s.x_resid", xr32)
+
+    n2 = st.gained_norm(p + "norm2", "norm2_raw", p + "g2", xr32)
+    carry(p + "s.norm2", n2)
+    g32 = m32_matmul(n2, w_gate)
+    emit(p + "mlp_gate", "matmul", g32, ref_matmul(f64(n2), f64(w_gate)))
+    u32 = m32_matmul(n2, w_up)
+    emit(p + "mlp_up", "matmul", u32, ref_matmul(f64(n2), f64(w_up)))
+    carry(p + "s.mlp_gate", g32)
+    carry(p + "s.mlp_up", u32)
+    # swiglu's value comparison is regime-bound through silu (ADR 0003).
+    g64 = f64(g32)
+    assert np.all(-g64[np.isfinite(g64)] < 88.72), (
+        "block case violates the swiglu regime bound -gate < 88.72")
+    a32 = m32_swiglu(g32, u32)
+    emit(p + "mlp_act", "swiglu", a32, ref_swiglu(g64, f64(u32)))
+    carry(p + "s.mlp_act", a32)
+    d32 = m32_matmul(a32, w_down)
+    emit(p + "mlp_down", "matmul", d32, ref_matmul(f64(a32), f64(w_down)))
+    carry(p + "s.mlp_down", d32)
+    out32 = m32_add(xr32, d32)
+    emit(p + "out", "elementwise", out32, ref_add(f64(xr32), f64(d32)))
+    return out32
+
+
 def _generate_block_pipeline(spec):
     """Stage-fed protocol (ADR 0008 §5, ADR 0006 §2). Every stage's F32 input
     bits are carried in the file as "l{L}.s.<stage>" inputs; the reference for
@@ -709,140 +865,15 @@ def _generate_block_pipeline(spec):
     rng = np.random.default_rng(spec["seed"])
     cfg = spec["build"](rng)
     ins = {n: np.asarray(a, np.float32) for n, a in cfg["inputs"]}
-    S, H, KV, dh = cfg["S"], cfg["H"], cfg["KV"], cfg["dh"]
-    eps32 = np.float32(ins["eps"].item())
-    eps64 = np.float64(eps32)
-    alpha32 = np.float32(1.0) / np.sqrt(np.float32(dh))
-    alpha64 = np.float64(alpha32)
-    cos, sin, mask = ins["cos"], ins["sin"], ins["mask"]
-    group = H // KV
-
-    def f64(a):
-        return np.asarray(a, np.float64)
-
-    refs = []     # (name, ref64), in emission order
-    carried = []  # (name, f32 array): stage-fed inputs, in emission order
-
-    def emit(name, row, m32, ref64):
-        certify(f"{spec['op']}.{name}", m32, ref64, row)
-        refs.append((name, ref64))
-        return m32
-
-    def carry(name, a32):
-        carried.append((name, np.ascontiguousarray(a32, np.float32)))
-        return a32
+    st = _Stages(spec["op"], ins, np.float32(ins["eps"].item()))
 
     x32 = ins["x"]
     for layer in range(cfg["layers"]):
-        p = f"l{layer}."
-        wq, wk, wv, wo = ins[p + "wq"], ins[p + "wk"], ins[p + "wv"], ins[p + "wo"]
-        w_gate, w_up, w_down = ins[p + "w_gate"], ins[p + "w_up"], ins[p + "w_down"]
-
-        carry(p + "s.x", x32)
-        n1 = emit(p + "norm1", "rmsnorm", m32_rmsnorm(x32, eps32),
-                  ref_rmsnorm(f64(x32), eps64))
-        carry(p + "s.n1", n1)
-
-        def project(tag, w32, bias_key, heads_n):
-            pre32 = m32_matmul(n1, w32)
-            pre64 = ref_matmul(f64(n1), f64(w32))
-            if p + bias_key in ins:
-                emit(p + tag + "_pre", "matmul", pre32, pre64)
-                carry(p + "s." + tag + "_pre", pre32)
-                b32 = ins[p + bias_key]
-                post32 = m32_add(pre32, b32)  # F32 row add after the matmul
-                post64 = ref_add(f64(pre32), f64(b32))
-            else:
-                post32, post64 = pre32, pre64
-            # Biased projections are scored by the bias add's own row (the
-            # post-bias op, ADR 0008 §3); unbiased ones by the matmul row.
-            row = "elementwise" if p + bias_key in ins else "matmul"
-            post_h = _to_heads(post32, heads_n)
-            carry(p + "s." + tag, post_h)
-            return emit(p + tag, row, post_h, _to_heads(post64, heads_n))
-
-        qh = project("q", wq, "bq", H)
-        kh = project("k", wk, "bk", KV)
-        vh = project("v", wv, "bv", KV)
-
-        qr32 = m32_rope(qh, cos, sin)
-        emit(p + "q_rope", "rope", qr32, ref_rope(f64(qh), f64(cos), f64(sin)))
-        kr32 = m32_rope(kh, cos, sin)
-        emit(p + "k_rope", "rope", kr32, ref_rope(f64(kh), f64(cos), f64(sin)))
-        carry(p + "s.k_rope", kr32)
-
-        qs32 = np.empty((H, S, dh), np.float32)
-        qs64 = np.empty((H, S, dh), np.float64)
-        sc32 = np.empty((H, S, S), np.float32)
-        sc64 = np.empty((H, S, S), np.float64)
-        ms32 = np.empty((H, S, S), np.float32)
-        ms64 = np.empty((H, S, S), np.float64)
-        p32 = np.empty((H, S, S), np.float32)
-        p64 = np.empty((H, S, S), np.float64)
-        ao32 = np.empty((H, S, dh), np.float32)
-        ao64 = np.empty((H, S, dh), np.float64)
-        for h in range(H):
-            kv = h // group  # query head h reads KV head h / group (ADR 0008 §2)
-            qs32[h] = m32_scale(qr32[h], alpha32)
-            qs64[h] = ref_scale(f64(qr32[h]), alpha64)
-            kt32 = np.ascontiguousarray(kr32[kv].T)  # exact copy
-            sc32[h] = m32_matmul(qs32[h], kt32)
-            sc64[h] = ref_matmul(f64(qs32[h]), f64(kt32))
-            ms32[h] = m32_add(sc32[h], mask)
-            ms64[h] = ref_add(f64(sc32[h]), f64(mask))
-            p32[h] = m32_softmax(ms32[h])
-            p64[h] = ref_softmax(f64(ms32[h]))
-            ao32[h] = m32_matmul(p32[h], vh[kv])
-            ao64[h] = ref_matmul(f64(p32[h]), f64(vh[kv]))
-        carry(p + "s.q_rope", qr32)
-        carry(p + "s.q_s", qs32)
-        emit(p + "q_s", "elementwise", qs32, qs64)
-        carry(p + "s.scores", sc32)
-        emit(p + "scores", "matmul", sc32, sc64)
-        carry(p + "s.masked", ms32)
-        emit(p + "masked", "mask_stage", ms32, ms64)
-        carry(p + "s.p", p32)
-        emit(p + "p", "masked_softmax", p32, p64)
-        emit(p + "attn_out", "matmul", ao32, ao64)
-
-        carry(p + "s.attn_out", ao32)
-        am32 = _from_heads(ao32)
-        # An exact copy: the reference is the F64 image of the same bits, so
-        # its error is zero by construction (ADR 0006 §2).
-        emit(p + "attn_merge", "elementwise", am32, f64(am32))
-        carry(p + "s.attn_merge", am32)
-        o32 = m32_matmul(am32, wo)
-        emit(p + "o_proj", "matmul", o32, ref_matmul(f64(am32), f64(wo)))
-        carry(p + "s.o_proj", o32)
-        xr32 = m32_add(x32, o32)
-        emit(p + "x_resid", "elementwise", xr32, ref_add(f64(x32), f64(o32)))
-        carry(p + "s.x_resid", xr32)
-
-        n2 = emit(p + "norm2", "rmsnorm", m32_rmsnorm(xr32, eps32),
-                  ref_rmsnorm(f64(xr32), eps64))
-        carry(p + "s.norm2", n2)
-        g32 = m32_matmul(n2, w_gate)
-        emit(p + "mlp_gate", "matmul", g32, ref_matmul(f64(n2), f64(w_gate)))
-        u32 = m32_matmul(n2, w_up)
-        emit(p + "mlp_up", "matmul", u32, ref_matmul(f64(n2), f64(w_up)))
-        carry(p + "s.mlp_gate", g32)
-        carry(p + "s.mlp_up", u32)
-        # swiglu's value comparison is regime-bound through silu (ADR 0003).
-        g64 = f64(g32)
-        assert np.all(-g64[np.isfinite(g64)] < 88.72), (
-            "block case violates the swiglu regime bound -gate < 88.72")
-        a32 = m32_swiglu(g32, u32)
-        emit(p + "mlp_act", "swiglu", a32, ref_swiglu(g64, f64(u32)))
-        carry(p + "s.mlp_act", a32)
-        d32 = m32_matmul(a32, w_down)
-        emit(p + "mlp_down", "matmul", d32, ref_matmul(f64(a32), f64(w_down)))
-        carry(p + "s.mlp_down", d32)
-        out32 = m32_add(xr32, d32)
-        emit(p + "out", "elementwise", out32, ref_add(f64(xr32), f64(d32)))
-        x32 = out32  # the next layer's stage-fed x is this layer's mirror out
+        x32 = _emit_layer(st, f"l{layer}.", x32, cfg)  # next layer's input
 
     return build_file(spec["op"], spec["row"], spec["seed"],
-                      list(cfg["inputs"]) + carried, refs, spec["reduction"])
+                      list(cfg["inputs"]) + st.carried, st.refs,
+                      spec["reduction"])
 
 
 case("block_pipeline_small", BLOCK_OP, "elementwise", 150, 2,
@@ -858,6 +889,140 @@ case("block_pipeline_small", BLOCK_OP, "elementwise", 150, 2,
 case("block_pipeline_qwen_like", BLOCK_OP, "elementwise", 151, 2,
      _block_config(S=5, H=6, KV=3, dh=4, ffn=10, layers=2, eps=1e-6,
                    base=1e6, bias=True))
+
+
+# --- F-16 decoder pipeline (ADR 0010; protocol of ADR 0008 §5) ---------------
+#
+# The block protocol, plus: the token ids and the [d_model, vocab] token matrix
+# (reference "embed": exact), the gains of both norms of every layer, the final
+# norm and its gain ("final_norm_raw", "final_norm"), the logits from the
+# carried final-norm bits ("logits"), and "e2e_logits": the whole decoder in F64
+# from the ids, which only the composed F32 run is compared with (row
+# decoder_e2e).
+
+DECODER_OP = "decoder_pipeline"
+
+
+def _decoder_config(vocab, S, H, KV, dh, ffn, layers, eps, base, bias, tied):
+    assert H % KV == 0 and dh % 2 == 0
+    d = H * dh
+    if KV != H:
+        assert len({vocab, S, d, H, KV, dh, ffn, H // KV}) == 8, (
+            "vocab, S, d_model, heads, kv_heads, d_head, ffn and "
+            "heads/kv_heads must be pairwise distinct")
+
+    def build(rng):
+        kvd, half = KV * dh, dh // 2
+
+        def wdraw(shape, fan_in):
+            return (drawn(rng, shape) * np.float32(1.0 / np.sqrt(fan_in))
+                    ).astype(np.float32)
+
+        def bdraw(width):
+            return (drawn(rng, (width,)) * np.float32(0.5)).astype(np.float32)
+
+        def gdraw():
+            return (np.float32(1.0) + drawn(rng, (d,)) * np.float32(0.25)
+                    ).astype(np.float32)
+
+        cos, sin = rope_tables(np.arange(S), half, base=base)
+        ids = rng.integers(0, vocab, S).astype(np.float32)
+        inputs = [("ids", ids), ("cos", cos), ("sin", sin),
+                  ("mask", causal_mask(S)),
+                  ("eps", np.array(np.float32(eps))),
+                  ("rope_base", np.array(np.float32(base))),
+                  ("geom", np.array([H, KV, dh], np.float32)),
+                  ("embedding", drawn(rng, (d, vocab)))]
+        if not tied:
+            inputs.append(("head", drawn(rng, (d, vocab))))
+        for layer in range(layers):
+            ws = [("wq", wdraw((d, d), d)), ("wk", wdraw((d, kvd), d)),
+                  ("wv", wdraw((d, kvd), d)), ("wo", wdraw((d, d), d)),
+                  ("w_gate", wdraw((d, ffn), d)), ("w_up", wdraw((d, ffn), d)),
+                  ("w_down", wdraw((ffn, d), ffn)),
+                  ("g1", gdraw()), ("g2", gdraw())]
+            if bias:
+                ws += [("bq", bdraw(d)), ("bk", bdraw(kvd)),
+                       ("bv", bdraw(kvd))]
+            inputs += [(f"l{layer}.{n}", a) for n, a in ws]
+        inputs.append(("final_gain", gdraw()))
+        return dict(inputs=inputs, S=S, H=H, KV=KV, dh=dh, ffn=ffn,
+                    layers=layers, vocab=vocab)
+
+    return build
+
+
+def ref_decoder(ins, cfg):
+    """The whole decoder in F64 from the ids. The tables, alpha and eps are the
+    F32 bits the kernels get (they are inputs of the arithmetic)."""
+    S, H, KV, dh = cfg["S"], cfg["H"], cfg["KV"], cfg["dh"]
+    f = {n: np.asarray(a, np.float64) for n, a in ins.items()}
+    eps = np.float64(np.float32(ins["eps"].item()))
+    alpha = np.float64(np.float32(1.0) / np.sqrt(np.float32(dh)))
+    ids = ins["ids"].astype(np.int64)
+    x = f["embedding"][:, ids].T
+    for layer in range(cfg["layers"]):
+        p = f"l{layer}."
+        n1 = ref_rmsnorm(x, eps) * f[p + "g1"]
+        proj = {}
+        for tag, heads in (("q", H), ("k", KV), ("v", KV)):
+            m = n1 @ f[p + "w" + tag]
+            if p + "b" + tag in f:
+                m = m + f[p + "b" + tag]
+            proj[tag] = _to_heads(m, heads)
+        out = np.empty((H, S, dh))
+        for h in range(H):
+            kv = h // (H // KV)
+            q = ref_rope(proj["q"][h], f["cos"], f["sin"]) * alpha
+            k = ref_rope(proj["k"][kv], f["cos"], f["sin"])
+            out[h] = ref_softmax(q @ k.T + f["mask"]) @ proj["v"][kv]
+        resid = x + _from_heads(out) @ f[p + "wo"]
+        n2 = ref_rmsnorm(resid, eps) * f[p + "g2"]
+        act = ref_swiglu(n2 @ f[p + "w_gate"], n2 @ f[p + "w_up"])
+        x = resid + act @ f[p + "w_down"]
+    final = ref_rmsnorm(x, eps) * f["final_gain"]
+    return final @ f.get("head", f["embedding"])
+
+
+def _generate_decoder_pipeline(spec):
+    rng = np.random.default_rng(spec["seed"])
+    cfg = spec["build"](rng)
+    ins = {n: np.asarray(a, np.float32) for n, a in cfg["inputs"]}
+    st = _Stages(spec["op"], ins, np.float32(ins["eps"].item()))
+    table = ins["embedding"]
+    ids = ins["ids"].astype(np.int64)
+
+    x32 = np.ascontiguousarray(table[:, ids].T)
+    st.emit("embed", "embed", x32, table.astype(np.float64)[:, ids].T)
+    for layer in range(cfg["layers"]):
+        p = f"l{layer}."
+        x32 = _emit_layer(st, p, x32, cfg)
+
+    st.carry("s.final_in", x32)
+    final32 = st.gained_norm("final_norm", "final_raw", "final_gain", x32)
+    st.carry("s.final_norm", final32)
+    head = ins.get("head", table)
+    logits32 = m32_matmul(final32, head)
+    st.emit("logits", "matmul", logits32,
+            ref_matmul(final32.astype(np.float64), head.astype(np.float64)))
+    # The mirror chain stands in for the composed kernels, as everywhere.
+    st.emit("e2e_logits", "decoder_e2e", logits32, ref_decoder(ins, cfg))
+
+    return build_file(spec["op"], spec["row"], spec["seed"],
+                      list(cfg["inputs"]) + st.carried, st.refs,
+                      spec["reduction"])
+
+
+# Qwen-like: tied token matrix, grouped K/V (6 heads over 3), q/k/v biases,
+# gains, eps 1e-6, RoPE base 1e6. vocab, S, d_model, heads, kv, d_head, ffn and
+# heads/kv (17, 5, 24, 6, 3, 4, 10, 2) are pairwise distinct.
+case("decoder_pipeline_tied", DECODER_OP, "elementwise", 160, 2,
+     _decoder_config(vocab=17, S=5, H=6, KV=3, dh=4, ffn=10, layers=2,
+                     eps=1e-6, base=1e6, bias=True, tied=True))
+# Untied, ungrouped, no biases.
+case("decoder_pipeline_untied", DECODER_OP, "elementwise", 161, 2,
+     _decoder_config(vocab=11, S=4, H=2, KV=2, dh=6, ffn=14, layers=2,
+                     eps=1e-2, base=10000.0, bias=False, tied=False))
 
 
 REFS = {
@@ -935,6 +1100,8 @@ def generate(spec):
         return _generate_pipeline(spec)
     if spec["op"] == BLOCK_OP:
         return _generate_block_pipeline(spec)
+    if spec["op"] == DECODER_OP:
+        return _generate_decoder_pipeline(spec)
     rng = np.random.default_rng(spec["seed"])
     built = spec["build"](rng)
     inputs = [(n, np.asarray(a, dtype=np.float32)) for n, a in built["inputs"]]

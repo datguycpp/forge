@@ -50,6 +50,15 @@ against an F64 reference, `|got − ref| ≤ 1e-10 · ref + 1e-300`, with the sa
 set of tokens required. Largest relative difference measured: 3.35e-12.
 Existing rows are unchanged.
 
+**Trained-model rows (amendment, F-19, ADR 0014).** Two added rows; no existing row changes, so the criterion revision stays 1. Both apply to one position's vector at a time.
+
+| Row | Compares | Reduction class | `atol_scale` | Largest `atol_scale` needed | Margin |
+|---|---|---|---|---|---|
+| model_hidden | one position's hidden state at every layer and after the final norm, whole and without its 16 largest \|ref\| channels, against F64 | deep | 5e-4 | 1.26e-4 | 4.0x |
+| model_logits | one position's logits against F64 | deep | 2e-4 | 4.32e-5 | 4.6x |
+
+`rtol` is 1e-5, the policy undeclared. Regime (validated): Qwen2.5-0.5B-Instruct, nine prompts of 1 to 2048 tokens (3317 positions), Apple M4 only. The reference is `tools/reference_qwen2.py`. Trained weights need their own rows: what `decoder_e2e` measured on random weights does not carry over, and per-position scaling with a trimmed second pass is there because a few channels are hundreds of times larger than the rest. ADR 0014 §4 lists what these rows were seen to catch.
+
 Per-op non-finite and regime declarations (populating the row fields):
 
 - **silu — declared.** `silu(+Inf) = +Inf` (identity-comparable in F32 and F64), `silu(−Inf) = NaN` (the −Inf/Inf indeterminate; the F64 reference produces the same NaN), `silu(NaN) = NaN`. The row declares actual naive-kernel behaviour rather than forcing a saturation branch for inputs inference never feeds. Value comparison is regime-bound: valid only while `−x < 88.72` (the F32 `exp` overflow boundary, ln(F32max)). Below it the F32 kernel correctly saturates to −0 while the F64 reference keeps a tiny finite value (at x=−100: kernel −0, ref −3.72e-42, a ~9e4x row failure); the positive extreme is safe (at x=+100 both precisions return exactly x). The regime bound governs **value** comparison only: declared non-finite inputs compare by kind+position identity and are exempt from the bound, while finite inputs beyond the bound remain forbidden — the two row fields interact, not contradict (`ops.hpp` states the same rule; `silu_nonfinite.frgv` is the in-tree witness).

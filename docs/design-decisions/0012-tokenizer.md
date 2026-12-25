@@ -116,8 +116,10 @@ pre-tokenization, not ids or decoded text. On the ByteLevel pre-tokenizer,
 ## Validation
 
 `tools/compare_tokenizer.py` compares ids and decoded text with
-`tokenizers.Tokenizer.from_file` and with transformers' `AutoTokenizer` (5.27.1,
-which rebuilds the tokenizer from `vocab.json` and `merges.txt`):
+`tokenizers.Tokenizer.from_file` and with transformers' `AutoTokenizer` (5.27.1).
+For this model `AutoTokenizer` reads the vocabulary and merges from the same
+`tokenizer.json` and builds the rest of the pipeline from its own code, so it is
+a check of the pipeline settings and **not** an independent check of the data.
 
     python -I tools/compare_tokenizer.py --model $FORGE_MODEL_DIR \
         --runner <build>/forge_tokenizer_cases --work <scratch>

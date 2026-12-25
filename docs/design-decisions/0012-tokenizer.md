@@ -58,8 +58,18 @@ user cannot produce `<|im_start|>` or `<|im_end|>`. Matching still runs over
 all added tokens first, and a special match only loses its cut, which is what
 the reference does.
 
-Added tokens that are not special (`<tool_call>`, `</tool_call>`, the FIM,
-repository and file markers) are recognised either way, as in the reference with
+**The guarantee is the code's, not the file's:** with `parse_special = false`,
+`encode` never returns a special id, for any input and any file that loads. A
+special added token whose text is in the base vocabulary is refused. Such a
+token takes the vocabulary's id, which BPE can produce from ordinary text (an
+`ab` special with a merge `a b`, or a single-byte special `x`). The reference
+**accepts** those files and returns the special id for that text; FORGE differs
+on purpose. All other special tokens get ids above the vocabulary, which only
+the added-token match can emit. F-21 relies on this as the boundary against
+chat-marker injection.
+
+**Added tokens that are not special are still recognised** (`<tool_call>`,
+`</tool_call>`, the FIM, repository and file markers), as in the reference with
 `split_special_tokens=True`. A caller that must keep user text from producing
 those has to filter them itself.
 

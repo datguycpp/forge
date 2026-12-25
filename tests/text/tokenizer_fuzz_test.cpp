@@ -56,6 +56,10 @@ void exercise(const Tokenizer& t, std::mt19937_64& rng) {
     for (const TokenId id : t.encode(text, parse_special)) {
       ASSERT_GE(id, 0);
       ASSERT_LT(static_cast<std::size_t>(id), t.vocab_size());
+      // The injection boundary holds for every file that loads.
+      if (!parse_special) {
+        ASSERT_FALSE(t.is_special(id)) << text;
+      }
     }
   }
   t.decode(t.encode(text), false);

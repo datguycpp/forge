@@ -301,6 +301,33 @@ TEST(Loader, LimitsTheAddedTokens) {
   EXPECT_THROW(Tokenizer::from_json(with_added_tokens(4097, 256)), ParseError);
 }
 
+// A special token that BPE could also produce would let ordinary text yield its
+// id under parse_special = false. The reference loads such files; this refuses.
+TEST(Loader, RefusesASpecialTokenTheVocabularyCanSpell) {
+  const std::string file = data_file("tokenizer.json");
+  const JsonValue root = forge::formats::parse_json(file);
+  const auto* vocab = root.find("model")->find("vocab");
+  // "ab" is a merge result ("a b" is in the fixture), "x" a single byte.
+  ASSERT_NE(vocab->find("ab"), nullptr);
+  ASSERT_NE(vocab->find("x"), nullptr);
+  const std::size_t size = vocab->as_object().size();
+  for (const char* content : {"ab", "x"}) {
+    const auto with = [&](bool is_special) {
+      // The id the reference gives an added token that the vocabulary has.
+      const std::string token = R"({"id":)" + std::to_string(vocab->find(content)->as_int()) +
+                                R"(,"content":")" + content +
+                                R"(","single_word":false,"lstrip":false,"rstrip":false,)"
+                                R"("normalized":false,"special":)" +
+                                (is_special ? "true" : "false") + "},";
+      return replaced(file, R"("added_tokens":[)", R"("added_tokens":[)" + token);
+    };
+    EXPECT_THROW(Tokenizer::from_json(with(true)), ParseError) << content;
+    // Not special, it is harmless and loads; no new id appears.
+    const Tokenizer t = Tokenizer::from_json(with(false));
+    EXPECT_EQ(t.vocab_size(), size + 22) << content;
+  }
+}
+
 TEST(Loader, AcceptsBothSpellingsOfAMerge) {
   const std::string file = data_file("tokenizer.json");
   const JsonValue root = forge::formats::parse_json(file);

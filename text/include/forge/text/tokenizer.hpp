@@ -29,9 +29,18 @@ class Tokenizer {
   static Tokenizer from_file(const std::filesystem::path& tokenizer_json);
   static Tokenizer from_json(std::string_view text);
 
-  // Ill-formed UTF-8 is read as U+FFFD, one per maximal subpart. With
-  // parse_special false, the text of a special token is ordinary text; added
-  // tokens that are not special are recognised either way.
+  // Ill-formed UTF-8 is read as U+FFFD, one per maximal subpart.
+  //
+  // With parse_special false, no id for which is_special() is true is ever
+  // returned, for any text and any file that loads: the text of a special token
+  // is ordinary text. This is the boundary that keeps untrusted text from
+  // forging chat markers such as <|im_start|>.
+  //
+  // It covers SPECIAL tokens only. Added tokens that are NOT special
+  // (<tool_call>, </tool_call> and others in Qwen2.5) are still recognised in
+  // the text and returned as their ids, with either value of parse_special. A
+  // caller that must keep untrusted text from producing them has to filter the
+  // text or the ids itself.
   std::vector<TokenId> encode(std::string_view utf8,
                               bool parse_special = true) const;
 

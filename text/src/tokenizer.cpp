@@ -294,6 +294,13 @@ void Tokenizer::Impl::load_added(const JsonValue& tokens) {
     // The reference assigns ids itself: the vocabulary's if the content is in
     // it, the next free one otherwise. A file that says anything else is wrong.
     const std::optional<TokenId> known = vocab_id(content);
+    // encode(text, false) must never yield a special id, whatever the file says.
+    // BPE only produces vocabulary ids, so a special token outside the
+    // vocabulary cannot come out of it. The reference accepts such a file and
+    // would then emit the id for ordinary text.
+    if (is_special && known) {
+      fail("special added token " + content + " is also in the base vocabulary");
+    }
     const std::int64_t expected =
         known ? *known : static_cast<std::int64_t>(bytes.size());
     if (id != expected)

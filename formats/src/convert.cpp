@@ -4,6 +4,7 @@
 #include <forge/formats/convert.hpp>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 namespace forge::formats {
 namespace {

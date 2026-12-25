@@ -6,6 +6,9 @@
 #include <arm_neon.h>
 
 #include <cmath>
+#include <cstdint>
+#include <forge/quant.hpp>
+#include <type_traits>
 
 namespace forge::cpu {
 namespace {
@@ -24,6 +27,9 @@ inline constexpr Dim kPackRows = 0;
 
 inline Vec vzero() noexcept { return vdupq_n_f32(0.0f); }
 inline Vec vload(const float* p) noexcept { return vld1q_f32(p); }
+inline Vec vload(const std::uint16_t* p) noexcept {
+  return vreinterpretq_f32_u32(vshll_n_u16(vld1_u16(p), 16));
+}
 inline void vstore(float* p, Vec v) noexcept { vst1q_f32(p, v); }
 inline Vec vdup(float x) noexcept { return vdupq_n_f32(x); }
 inline Vec vmadd(Vec acc, Vec b, Vec x) noexcept {
@@ -40,8 +46,9 @@ inline float smadd(float acc, float b, float x) noexcept {
 }  // namespace
 
 void add_neon_kernels(KernelList& list) noexcept {
-  list.add({"neon", ops::MatmulRounding::Fused, true, &neon::kernel, neon::kKC,
-            neon::kMR, neon::kNR, neon::kRowsPath, neon::kPackRows});
+  list.add({"neon", ops::MatmulRounding::Fused, true, &neon::kernel<float>,
+            neon::kKC, neon::kMR, neon::kNR, neon::kRowsPath, neon::kPackRows,
+            false, 0, &neon::kernel<std::uint16_t>});
 }
 
 }  // namespace forge::cpu

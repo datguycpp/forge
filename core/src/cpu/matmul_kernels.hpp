@@ -5,6 +5,7 @@
 // only the one ops::matmul would pick (ADR 0009). This is kernel selection
 // inside the CPU backend, not the ADR 0004 backend boundary.
 
+#include <cstdint>
 #include <forge/ops.hpp>
 #include <forge/shape.hpp>
 #include <span>
@@ -18,6 +19,9 @@ namespace forge::cpu {
 // the k terms in ascending order.
 using MatmulFn = void (*)(const float* a, Dim lda, const float* b, Dim ldb,
                           float* c, Dim ldc, Dim m, Dim k, Dim n) noexcept;
+using MatmulBf16Fn = void (*)(const float* a, Dim lda, const std::uint16_t* b,
+                              Dim ldb, float* c, Dim ldc, Dim m, Dim k,
+                              Dim n) noexcept;
 
 struct MatmulKernel {
   const char* name;
@@ -33,6 +37,8 @@ struct MatmulKernel {
   // What matmul_dispatch needs beyond the above.
   bool streaming = false;  // SME: has an entry cost, NEON serves tiny shapes
   Dim split_min_b = 0;     // dispatch splits only if b has k * n >= this
+  // Placed last so aggregate initializers omitting it keep working.
+  MatmulBf16Fn run_bf16 = nullptr;
 };
 
 // The kernels this binary holds and this machine can execute, in order of
@@ -58,6 +64,13 @@ void matmul_run_strided(const MatmulKernel& kernel, const float* a, Dim lda,
                         Dim min_parallel = kMinParallelWork) noexcept;
 void matmul_dispatch_strided(const float* a, Dim lda, const float* b, Dim ldb,
                              float* c, Dim ldc, Dim m, Dim k, Dim n,
+                             int threads) noexcept;
+void matmul_run_strided(const MatmulKernel& kernel, const float* a, Dim lda,
+                        const std::uint16_t* b, Dim ldb, float* c, Dim ldc,
+                        Dim m, Dim k, Dim n, int threads,
+                        Dim min_parallel = kMinParallelWork) noexcept;
+void matmul_dispatch_strided(const float* a, Dim lda, const std::uint16_t* b,
+                             Dim ldb, float* c, Dim ldc, Dim m, Dim k, Dim n,
                              int threads) noexcept;
 
 // Per-architecture factories. Each appends what it can run here.

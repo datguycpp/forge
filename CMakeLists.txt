@@ -98,6 +98,9 @@ else()
                                svld1rq_s8(svptrue_b8(), x), 0);
       svmopa_za32_s8_m(0, svptrue_b8(), svptrue_b8(),
                        svld1_s8(svptrue_b8(), x), svget2(lu, 0));
+      const svuint16x2_t z =
+          svzip_u16_x2(svcreate2(svdup_n_u16(0), svdup_n_u16(0)));
+      svst1_f32(svptrue_b32(), q, svreinterpret_f32(svget2(z, 0)));
     }
     int main() {
       float a[256] = {};
@@ -196,6 +199,7 @@ if(FORGE_BUILD_TESTS)
     tests/core/ops_swiglu_test.cpp
     tests/core/ops_matmul_test.cpp
     tests/core/ops_matmul_kernels_test.cpp
+    tests/core/ops_matmul_bf16_test.cpp
     tests/core/ops_rope_test.cpp
     tests/core/ops_softmax_rmsnorm_test.cpp
     tests/core/ops_special_values_test.cpp

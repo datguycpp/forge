@@ -1,6 +1,7 @@
 // Kernel list, kernel choice and the threaded split (ADR 0009).
 
 #include <algorithm>
+#include <type_traits>
 
 #include "matmul_kernels.hpp"
 #include "thread_pool.hpp"
@@ -30,10 +31,11 @@ double work(Dim m, Dim k, Dim n) noexcept {
          static_cast<double>(n);
 }
 
+template <typename B>
 struct Split {
   const MatmulKernel* kernel;
   const float* a;
-  const float* b;
+  const B* b;
   float* c;
   Dim lda, ldb, ldc;
   Dim m, k, n;
@@ -43,18 +45,85 @@ struct Split {
   int chunks;
 };
 
+template <typename B>
+void invoke_kernel(const MatmulKernel& kernel, const float* a, Dim lda,
+                   const B* b, Dim ldb, float* c, Dim ldc, Dim m, Dim k,
+                   Dim n) noexcept {
+  if constexpr (std::is_same_v<B, float>) {
+    kernel.run(a, lda, b, ldb, c, ldc, m, k, n);
+  } else {
+    kernel.run_bf16(a, lda, b, ldb, c, ldc, m, k, n);
+  }
+}
+
+template <typename B>
 void run_chunk(void* ctx, int chunk) noexcept {
-  const Split& s = *static_cast<const Split*>(ctx);
+  const Split<B>& s = *static_cast<const Split<B>*>(ctx);
   const Dim begin = s.units * chunk / s.chunks * s.unit;
   const Dim end = std::min(s.units * (chunk + 1) / s.chunks * s.unit,
                            s.by_rows ? s.m : s.n);
   if (s.by_rows) {
-    s.kernel->run(s.a + begin * s.lda, s.lda, s.b, s.ldb, s.c + begin * s.ldc,
-                  s.ldc, end - begin, s.k, s.n);
+    invoke_kernel(*s.kernel, s.a + begin * s.lda, s.lda, s.b, s.ldb,
+                  s.c + begin * s.ldc, s.ldc, end - begin, s.k, s.n);
   } else {
-    s.kernel->run(s.a, s.lda, s.b + begin, s.ldb, s.c + begin, s.ldc, s.m, s.k,
-                  end - begin);
+    invoke_kernel(*s.kernel, s.a, s.lda, s.b + begin, s.ldb, s.c + begin, s.ldc,
+                  s.m, s.k, end - begin);
   }
+}
+
+template <typename B>
+void run_strided_impl(const MatmulKernel& kernel, const float* a, Dim lda,
+                      const B* b, Dim ldb, float* c, Dim ldc, Dim m, Dim k,
+                      Dim n, int threads, Dim min_parallel) noexcept {
+  if (m == 0 || n == 0) return;
+  if (k == 0) {
+    for (Dim i = 0; i < m; ++i) std::fill_n(c + i * ldc, n, 0.0f);
+    return;
+  }
+  if (threads > 1 && kernel.threadable &&
+      work(m, k, n) >= static_cast<double>(min_parallel)) {
+    // Each thread computes a rectangle of c from the whole of k, so the split
+    // cannot change a bit. Rows when there are enough of them, else columns.
+    const Dim row_units = (m + kernel.row_tile - 1) / kernel.row_tile;
+    const Dim col_units = (n + kernel.col_tile - 1) / kernel.col_tile;
+    const bool by_rows = row_units >= 2 * threads || row_units >= col_units;
+    Split<B> split{&kernel,
+                   a,
+                   b,
+                   c,
+                   lda,
+                   ldb,
+                   ldc,
+                   m,
+                   k,
+                   n,
+                   by_rows,
+                   by_rows ? kernel.row_tile : kernel.col_tile,
+                   by_rows ? row_units : col_units,
+                   0};
+    // Twice as many chunks as threads lets fast cores take more of them.
+    split.chunks = static_cast<int>(std::min<Dim>(split.units, 2 * threads));
+    if (split.chunks > 1) {
+      parallel_chunks(threads, split.chunks, &run_chunk<B>, &split);
+      return;
+    }
+  }
+  invoke_kernel(kernel, a, lda, b, ldb, c, ldc, m, k, n);
+}
+
+template <typename B>
+void dispatch_strided_impl(const float* a, Dim lda, const B* b, Dim ldb,
+                           float* c, Dim ldc, Dim m, Dim k, Dim n,
+                           int threads) noexcept {
+  const KernelList& list = kernel_list();
+  const MatmulKernel* kernel = &list.items[list.size - 1];
+  if (kernel->streaming &&
+      (n < kernel->col_tile || work(m, k, n) < kSmeMinWork)) {
+    --kernel;  // NEON: the same bits, both fused
+  }
+  if (k * n < kernel->split_min_b) threads = 1;
+  run_strided_impl(*kernel, a, lda, b, ldb, c, ldc, m, k, n, threads,
+                   kMinParallelWork);
 }
 
 }  // namespace
@@ -73,40 +142,16 @@ void matmul_run(const MatmulKernel& kernel, const float* a, const float* b,
 void matmul_run_strided(const MatmulKernel& kernel, const float* a, Dim lda,
                         const float* b, Dim ldb, float* c, Dim ldc, Dim m,
                         Dim k, Dim n, int threads, Dim min_parallel) noexcept {
-  if (m == 0 || n == 0) return;
-  if (k == 0) {
-    for (Dim i = 0; i < m; ++i) std::fill_n(c + i * ldc, n, 0.0f);
-    return;
-  }
-  if (threads > 1 && kernel.threadable &&
-      work(m, k, n) >= static_cast<double>(min_parallel)) {
-    // Each thread computes a rectangle of c from the whole of k, so the split
-    // cannot change a bit. Rows when there are enough of them, else columns.
-    const Dim row_units = (m + kernel.row_tile - 1) / kernel.row_tile;
-    const Dim col_units = (n + kernel.col_tile - 1) / kernel.col_tile;
-    const bool by_rows = row_units >= 2 * threads || row_units >= col_units;
-    Split split{&kernel,
-                a,
-                b,
-                c,
-                lda,
-                ldb,
-                ldc,
-                m,
-                k,
-                n,
-                by_rows,
-                by_rows ? kernel.row_tile : kernel.col_tile,
-                by_rows ? row_units : col_units,
-                0};
-    // Twice as many chunks as threads lets fast cores take more of them.
-    split.chunks = static_cast<int>(std::min<Dim>(split.units, 2 * threads));
-    if (split.chunks > 1) {
-      parallel_chunks(threads, split.chunks, &run_chunk, &split);
-      return;
-    }
-  }
-  kernel.run(a, lda, b, ldb, c, ldc, m, k, n);
+  run_strided_impl(kernel, a, lda, b, ldb, c, ldc, m, k, n, threads,
+                   min_parallel);
+}
+
+void matmul_run_strided(const MatmulKernel& kernel, const float* a, Dim lda,
+                        const std::uint16_t* b, Dim ldb, float* c, Dim ldc,
+                        Dim m, Dim k, Dim n, int threads,
+                        Dim min_parallel) noexcept {
+  run_strided_impl(kernel, a, lda, b, ldb, c, ldc, m, k, n, threads,
+                   min_parallel);
 }
 
 void matmul_dispatch(const float* a, const float* b, float* c, Dim m, Dim k,
@@ -117,14 +162,13 @@ void matmul_dispatch(const float* a, const float* b, float* c, Dim m, Dim k,
 void matmul_dispatch_strided(const float* a, Dim lda, const float* b, Dim ldb,
                              float* c, Dim ldc, Dim m, Dim k, Dim n,
                              int threads) noexcept {
-  const KernelList& list = kernel_list();
-  const MatmulKernel* kernel = &list.items[list.size - 1];
-  if (kernel->streaming &&
-      (n < kernel->col_tile || work(m, k, n) < kSmeMinWork)) {
-    --kernel;  // NEON: the same bits, both fused
-  }
-  if (k * n < kernel->split_min_b) threads = 1;
-  matmul_run_strided(*kernel, a, lda, b, ldb, c, ldc, m, k, n, threads);
+  dispatch_strided_impl(a, lda, b, ldb, c, ldc, m, k, n, threads);
+}
+
+void matmul_dispatch_strided(const float* a, Dim lda, const std::uint16_t* b,
+                             Dim ldb, float* c, Dim ldc, Dim m, Dim k, Dim n,
+                             int threads) noexcept {
+  dispatch_strided_impl(a, lda, b, ldb, c, ldc, m, k, n, threads);
 }
 
 }  // namespace forge::cpu

@@ -9,6 +9,9 @@
 #include <immintrin.h>
 
 #include <cmath>
+#include <cstdint>
+#include <forge/quant.hpp>
+#include <type_traits>
 
 namespace forge::cpu {
 namespace {
@@ -25,6 +28,11 @@ inline constexpr Dim kPackRows = 4;
 
 inline Vec vzero() noexcept { return _mm_setzero_ps(); }
 inline Vec vload(const float* p) noexcept { return _mm_loadu_ps(p); }
+inline Vec vload(const std::uint16_t* p) noexcept {
+  // Load only 4 uint16 values (8 bytes) so we never read past the row end.
+  const __m128i x = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(p));
+  return _mm_castsi128_ps(_mm_unpacklo_epi16(_mm_setzero_si128(), x));
+}
 inline void vstore(float* p, Vec v) noexcept { _mm_storeu_ps(p, v); }
 inline Vec vdup(float x) noexcept { return _mm_set1_ps(x); }
 // Two roundings. This file is built with -ffp-contract=off, so the compiler
@@ -53,6 +61,10 @@ inline constexpr Dim kPackRows = 6;
 FORGE_TARGET inline Vec vzero() noexcept { return _mm256_setzero_ps(); }
 FORGE_TARGET inline Vec vload(const float* p) noexcept {
   return _mm256_loadu_ps(p);
+}
+FORGE_TARGET inline Vec vload(const std::uint16_t* p) noexcept {
+  const __m128i h = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+  return _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(h), 16));
 }
 FORGE_TARGET inline void vstore(float* p, Vec v) noexcept {
   _mm256_storeu_ps(p, v);
@@ -91,12 +103,13 @@ bool cpu_has_avx2_fma() noexcept {
 }
 
 void add_x86_kernels(KernelList& list) noexcept {
-  list.add({"sse2", ops::MatmulRounding::MulThenAdd, true, &sse2::kernel,
-            sse2::kKC, sse2::kMR, sse2::kNR, sse2::kRowsPath, sse2::kPackRows});
+  list.add({"sse2", ops::MatmulRounding::MulThenAdd, true, &sse2::kernel<float>,
+            sse2::kKC, sse2::kMR, sse2::kNR, sse2::kRowsPath, sse2::kPackRows,
+            false, 0, &sse2::kernel<std::uint16_t>});
   if (cpu_has_avx2_fma()) {
-    list.add({"avx2", ops::MatmulRounding::Fused, true, &avx2::kernel,
-              avx2::kKC, avx2::kMR, avx2::kNR, avx2::kRowsPath,
-              avx2::kPackRows});
+    list.add({"avx2", ops::MatmulRounding::Fused, true, &avx2::kernel<float>,
+              avx2::kKC, avx2::kMR, avx2::kNR, avx2::kRowsPath, avx2::kPackRows,
+              false, 0, &avx2::kernel<std::uint16_t>});
   }
 }
 

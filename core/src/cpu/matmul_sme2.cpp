@@ -33,6 +33,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace forge::cpu {
 namespace {
@@ -108,36 +109,60 @@ void transpose_panel(const float* a, Dim lda, Dim rows, Dim kc, Dim width,
 
 // The k loop for one block of columns. TwoRows/TwoCols drop the tiles that
 // would be empty, since an all-false FMOPA still costs a slot.
-template <bool TwoRows, bool TwoCols>
+template <bool TwoRows, bool TwoCols, typename B>
 __attribute__((target("sme2"))) inline void accumulate(
-    Dim v, Dim m, Dim cols, Dim kc, const float* ap, const float* b,
+    Dim v, Dim m, Dim cols, Dim kc, const float* ap, const B* b,
     Dim ldb) __arm_streaming __arm_inout("za") {
   const svbool_t p0 = svwhilelt_b32(std::int64_t{0}, m);
   const svbool_t p1 = svwhilelt_b32(v, m);
   const svbool_t q0 = svwhilelt_b32(std::int64_t{0}, cols);
   const svbool_t q1 = svwhilelt_b32(v, cols);
   const svcount_t all = svptrue_c32();
-  const svcount_t cn = svwhilelt_c32(std::int64_t{0}, cols, 2);
   const Dim width = 2 * v;
-  for (Dim p = 0; p < kc; ++p) {
-    const svfloat32x2_t x = svld1_f32_x2(all, ap + p * width);
-    const svfloat32x2_t y = svld1_f32_x2(cn, b + p * ldb);
-    svmopa_za32_f32_m(0, p0, q0, svget2(x, 0), svget2(y, 0));
-    if constexpr (TwoCols) {
-      svmopa_za32_f32_m(1, p0, q1, svget2(x, 0), svget2(y, 1));
+  if constexpr (std::is_same_v<B, float>) {
+    const svcount_t cn = svwhilelt_c32(std::int64_t{0}, cols, 2);
+    for (Dim p = 0; p < kc; ++p) {
+      const svfloat32x2_t x = svld1_f32_x2(all, ap + p * width);
+      const svfloat32x2_t y = svld1_f32_x2(cn, b + p * ldb);
+      svmopa_za32_f32_m(0, p0, q0, svget2(x, 0), svget2(y, 0));
+      if constexpr (TwoCols) {
+        svmopa_za32_f32_m(1, p0, q1, svget2(x, 0), svget2(y, 1));
+      }
+      if constexpr (TwoRows) {
+        svmopa_za32_f32_m(2, p1, q0, svget2(x, 1), svget2(y, 0));
+      }
+      if constexpr (TwoRows && TwoCols) {
+        svmopa_za32_f32_m(3, p1, q1, svget2(x, 1), svget2(y, 1));
+      }
     }
-    if constexpr (TwoRows) {
-      svmopa_za32_f32_m(2, p1, q0, svget2(x, 1), svget2(y, 0));
-    }
-    if constexpr (TwoRows && TwoCols) {
-      svmopa_za32_f32_m(3, p1, q1, svget2(x, 1), svget2(y, 1));
+  } else {
+    const svbool_t ph = svwhilelt_b16(std::int64_t{0}, cols);
+    const svuint16_t zero = svdup_n_u16(0);
+    for (Dim p = 0; p < kc; ++p) {
+      const svfloat32x2_t x = svld1_f32_x2(all, ap + p * width);
+      const svuint16_t h = svld1_u16(ph, b + p * ldb);
+      const svuint16x2_t z = svzip_u16_x2(svcreate2(zero, h));
+      const svfloat32_t y0 = svreinterpret_f32(svget2(z, 0));
+      svmopa_za32_f32_m(0, p0, q0, svget2(x, 0), y0);
+      if constexpr (TwoCols) {
+        const svfloat32_t y1 = svreinterpret_f32(svget2(z, 1));
+        svmopa_za32_f32_m(1, p0, q1, svget2(x, 0), y1);
+      }
+      if constexpr (TwoRows) {
+        svmopa_za32_f32_m(2, p1, q0, svget2(x, 1), y0);
+      }
+      if constexpr (TwoRows && TwoCols) {
+        const svfloat32_t y1 = svreinterpret_f32(svget2(z, 1));
+        svmopa_za32_f32_m(3, p1, q1, svget2(x, 1), y1);
+      }
     }
   }
 }
 
 // m <= 2V rows of c, all n columns, kc steps.
+template <typename B>
 __arm_locally_streaming __attribute__((target("sme2"))) void panel(
-    const float* ap, const float* b, Dim ldb, float* c, Dim ldc, Dim m, Dim kc,
+    const float* ap, const B* b, Dim ldb, float* c, Dim ldc, Dim m, Dim kc,
     Dim n, bool first) noexcept __arm_inout("za") {
   const Dim v = static_cast<Dim>(svcntw());
   const Dim width = 2 * v;
@@ -160,7 +185,7 @@ __arm_locally_streaming __attribute__((target("sme2"))) void panel(
         }
       }
     }
-    const float* bj = b + j;
+    const B* bj = b + j;
     if (m > v) {
       if (cols > v) {
         accumulate<true, true>(v, m, cols, kc, ap, bj, ldb);
@@ -188,8 +213,9 @@ __arm_locally_streaming __attribute__((target("sme2"))) void panel(
 
 // m <= V rows: the four tiles side by side as V x 4V, so that few rows still
 // feed all four. ap holds V rows per step.
+template <typename B>
 __arm_locally_streaming __attribute__((target("sme2"))) void wide(
-    const float* ap, const float* b, Dim ldb, float* c, Dim ldc, Dim m, Dim kc,
+    const float* ap, const B* b, Dim ldb, float* c, Dim ldc, Dim m, Dim kc,
     Dim n, bool first) noexcept __arm_inout("za") {
   const Dim v = static_cast<Dim>(svcntw());
   const Dim width = 4 * v;
@@ -200,7 +226,6 @@ __arm_locally_streaming __attribute__((target("sme2"))) void wide(
     const svbool_t q1 = svwhilelt_b32(v, cols);
     const svbool_t q2 = svwhilelt_b32(2 * v, cols);
     const svbool_t q3 = svwhilelt_b32(3 * v, cols);
-    const svcount_t cn = svwhilelt_c32(std::int64_t{0}, cols, 4);
     svzero_za();
     if (!first) {
       for (Dim r = 0; r < m; ++r) {
@@ -212,13 +237,32 @@ __arm_locally_streaming __attribute__((target("sme2"))) void wide(
         if (cols > 3 * v) svld1_hor_za32(3, slice, q3, src + 3 * v);
       }
     }
-    for (Dim p = 0; p < kc; ++p) {
-      const svfloat32_t x = svld1_f32(p0, ap + p * v);
-      const svfloat32x4_t y = svld1_f32_x4(cn, b + p * ldb + j);
-      svmopa_za32_f32_m(0, p0, q0, x, svget4(y, 0));
-      svmopa_za32_f32_m(1, p0, q1, x, svget4(y, 1));
-      svmopa_za32_f32_m(2, p0, q2, x, svget4(y, 2));
-      svmopa_za32_f32_m(3, p0, q3, x, svget4(y, 3));
+    if constexpr (std::is_same_v<B, float>) {
+      const svcount_t cn = svwhilelt_c32(std::int64_t{0}, cols, 4);
+      for (Dim p = 0; p < kc; ++p) {
+        const svfloat32_t x = svld1_f32(p0, ap + p * v);
+        const svfloat32x4_t y = svld1_f32_x4(cn, b + p * ldb + j);
+        svmopa_za32_f32_m(0, p0, q0, x, svget4(y, 0));
+        svmopa_za32_f32_m(1, p0, q1, x, svget4(y, 1));
+        svmopa_za32_f32_m(2, p0, q2, x, svget4(y, 2));
+        svmopa_za32_f32_m(3, p0, q3, x, svget4(y, 3));
+      }
+    } else {
+      const svcount_t ph = svwhilelt_c16(std::int64_t{0}, cols, 2);
+      const svuint16_t zero = svdup_n_u16(0);
+      for (Dim p = 0; p < kc; ++p) {
+        const svfloat32_t x = svld1_f32(p0, ap + p * v);
+        const svuint16x2_t h = svld1_u16_x2(ph, b + p * ldb + j);
+        const svuint16x2_t lo = svzip_u16_x2(svcreate2(zero, svget2(h, 0)));
+        const svuint16x2_t hi = svzip_u16_x2(svcreate2(zero, svget2(h, 1)));
+        const svfloat32x4_t y = svcreate4(
+            svreinterpret_f32(svget2(lo, 0)), svreinterpret_f32(svget2(lo, 1)),
+            svreinterpret_f32(svget2(hi, 0)), svreinterpret_f32(svget2(hi, 1)));
+        svmopa_za32_f32_m(0, p0, q0, x, svget4(y, 0));
+        svmopa_za32_f32_m(1, p0, q1, x, svget4(y, 1));
+        svmopa_za32_f32_m(2, p0, q2, x, svget4(y, 2));
+        svmopa_za32_f32_m(3, p0, q3, x, svget4(y, 3));
+      }
     }
     for (Dim r = 0; r < m; ++r) {
       const std::uint32_t slice = static_cast<std::uint32_t>(r);
@@ -233,8 +277,9 @@ __arm_locally_streaming __attribute__((target("sme2"))) void wide(
 
 // One row of c. ZA holds 4V array vectors; a vg1x4 group takes four of them,
 // so V groups cover 4V * V columns per pass over k.
+template <typename B>
 __arm_locally_streaming __attribute__((target("sme2"))) void one_row(
-    const float* a, const float* b, Dim ldb, float* c, Dim k, Dim n) noexcept
+    const float* a, const B* b, Dim ldb, float* c, Dim k, Dim n) noexcept
     __arm_inout("za") {
   const Dim v = static_cast<Dim>(svcntw());
   const Dim chunk = 4 * v;
@@ -243,13 +288,34 @@ __arm_locally_streaming __attribute__((target("sme2"))) void one_row(
     const Dim cols = n - j0 < span ? n - j0 : span;
     const Dim groups = (cols + chunk - 1) / chunk;
     svzero_za();
-    for (Dim p = 0; p < k; ++p) {
-      const svfloat32_t x = svdup_n_f32(a[p]);
-      const float* row = b + p * ldb + j0;
-      for (Dim g = 0; g < groups; ++g) {
-        const svcount_t pn = svwhilelt_c32(g * chunk, cols, 4);
-        svmla_single_za32_f32_vg1x4(static_cast<std::uint32_t>(g),
-                                    svld1_f32_x4(pn, row + g * chunk), x);
+    if constexpr (std::is_same_v<B, float>) {
+      for (Dim p = 0; p < k; ++p) {
+        const svfloat32_t x = svdup_n_f32(a[p]);
+        const B* row = b + p * ldb + j0;
+        for (Dim g = 0; g < groups; ++g) {
+          const svcount_t pn = svwhilelt_c32(g * chunk, cols, 4);
+          svmla_single_za32_f32_vg1x4(static_cast<std::uint32_t>(g),
+                                      svld1_f32_x4(pn, row + g * chunk), x);
+        }
+      }
+    } else {
+      const svuint16_t zero = svdup_n_u16(0);
+      for (Dim p = 0; p < k; ++p) {
+        const svfloat32_t x = svdup_n_f32(a[p]);
+        const B* row = b + p * ldb + j0;
+        for (Dim g = 0; g < groups; ++g) {
+          const svcount_t ph = svwhilelt_c16(g * chunk, cols, 2);
+          const svuint16x2_t h = svld1_u16_x2(ph, row + g * chunk);
+          const svuint16x2_t lo = svzip_u16_x2(svcreate2(zero, svget2(h, 0)));
+          const svuint16x2_t hi = svzip_u16_x2(svcreate2(zero, svget2(h, 1)));
+          svmla_single_za32_f32_vg1x4(
+              static_cast<std::uint32_t>(g),
+              svcreate4(svreinterpret_f32(svget2(lo, 0)),
+                        svreinterpret_f32(svget2(lo, 1)),
+                        svreinterpret_f32(svget2(hi, 0)),
+                        svreinterpret_f32(svget2(hi, 1))),
+              x);
+        }
       }
     }
     for (Dim g = 0; g < groups; ++g) {
@@ -278,27 +344,34 @@ __attribute__((target("sme"))) void za_off() noexcept {
 
 // The ZA-sharing kernels, seen as ordinary functions: valid only between
 // za_on() and za_off().
-using PanelFn = void (*)(const float*, const float*, Dim, float*, Dim, Dim, Dim,
+template <typename B>
+using PanelFn = void (*)(const float*, const B*, Dim, float*, Dim, Dim, Dim,
                          Dim, bool) noexcept;
-using RowFn = void (*)(const float*, const float*, Dim, float*, Dim,
-                       Dim) noexcept;
+template <typename B>
+using RowFn = void (*)(const float*, const B*, Dim, float*, Dim, Dim) noexcept;
 
-void neon_instead(const float* a, Dim lda, const float* b, Dim ldb, float* c,
+template <typename B>
+void neon_instead(const float* a, Dim lda, const B* b, Dim ldb, float* c,
                   Dim ldc, Dim m, Dim k, Dim n) noexcept {
   KernelList neon;
   add_neon_kernels(neon);
-  neon.items[0].run(a, lda, b, ldb, c, ldc, m, k, n);
+  if constexpr (std::is_same_v<B, float>) {
+    neon.items[0].run(a, lda, b, ldb, c, ldc, m, k, n);
+  } else {
+    neon.items[0].run_bf16(a, lda, b, ldb, c, ldc, m, k, n);
+  }
 }
 
-void kernel(const float* a, Dim lda, const float* b, Dim ldb, float* c, Dim ldc,
+template <typename B>
+void kernel(const float* a, Dim lda, const B* b, Dim ldb, float* c, Dim ldc,
             Dim m, Dim k, Dim n) noexcept {
   if (!za_is_free()) {
     neon_instead(a, lda, b, ldb, c, ldc, m, k, n);
     return;
   }
-  const RowFn row = reinterpret_cast<RowFn>(&one_row);
-  const PanelFn block = reinterpret_cast<PanelFn>(&panel);
-  const PanelFn short_block = reinterpret_cast<PanelFn>(&wide);
+  const RowFn<B> row = reinterpret_cast<RowFn<B>>(&one_row<B>);
+  const PanelFn<B> block = reinterpret_cast<PanelFn<B>>(&panel<B>);
+  const PanelFn<B> short_block = reinterpret_cast<PanelFn<B>>(&wide<B>);
   const Dim width = 2 * streaming_vl_floats();
   if (m == 1 || (m <= kRowsPath && n <= width * width)) {
     za_on();
@@ -330,9 +403,9 @@ void kernel(const float* a, Dim lda, const float* b, Dim ldb, float* c, Dim ldc,
 void add_sme2_kernels(KernelList& list) noexcept {
   if (!has_sme2()) return;
   const Dim width = 2 * streaming_vl_floats();
-  list.add({"sme2", ops::MatmulRounding::Fused, true, &kernel,
-            kPanelFloats / width, width, width, kRowsPath, 0, true,
-            kSplitMinB});
+  list.add({"sme2", ops::MatmulRounding::Fused, true, &kernel<float>,
+            kPanelFloats / width, width, width, kRowsPath, 0, true, kSplitMinB,
+            &kernel<std::uint16_t>});
 }
 
 }  // namespace forge::cpu

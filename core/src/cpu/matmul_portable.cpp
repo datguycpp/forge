@@ -2,6 +2,10 @@
 // multiply then add. Built on every target so that it is compiled and tested
 // even where it is never selected.
 
+#include <cstdint>
+#include <forge/quant.hpp>
+#include <type_traits>
+
 #include "matmul_kernels.hpp"
 
 namespace forge::cpu {
@@ -19,6 +23,9 @@ inline constexpr Dim kPackRows = 4;
 
 inline Vec vzero() noexcept { return 0.0f; }
 inline Vec vload(const float* p) noexcept { return *p; }
+inline Vec vload(const std::uint16_t* p) noexcept {
+  return quant::bf16_to_f32(*p);
+}
 inline void vstore(float* p, Vec v) noexcept { *p = v; }
 inline Vec vdup(float x) noexcept { return x; }
 inline Vec vmadd(Vec acc, Vec b, Vec x) noexcept { return acc + b * x; }
@@ -32,8 +39,9 @@ inline float smadd(float acc, float b, float x) noexcept { return acc + b * x; }
 
 void add_portable_kernels(KernelList& list) noexcept {
   list.add({"portable", ops::MatmulRounding::MulThenAdd, true,
-            &portable::kernel, portable::kKC, portable::kMR, portable::kNR,
-            portable::kRowsPath, portable::kPackRows});
+            &portable::kernel<float>, portable::kKC, portable::kMR,
+            portable::kNR, portable::kRowsPath, portable::kPackRows, false, 0,
+            &portable::kernel<std::uint16_t>});
 }
 
 }  // namespace forge::cpu

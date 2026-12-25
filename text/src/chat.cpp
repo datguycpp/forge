@@ -137,7 +137,9 @@ ChatTemplate ChatTemplate::load(const Tokenizer& tokenizer,
         "template FORGE implements");
   }
   const std::filesystem::path jinja = model_dir / "chat_template.jinja";
-  if (std::filesystem::exists(jinja, ignored) &&
+  // Absent means "not found": a file that cannot be examined might differ.
+  if (std::filesystem::status(jinja, ignored).type() !=
+          std::filesystem::file_type::not_found &&
       formats::read_text_file(jinja, kMaxConfigBytes) != qwen_chat_template()) {
     refuse("chat_template.jinja is not the Qwen2.5 template FORGE implements");
   }

@@ -45,7 +45,7 @@ Goal: a working decoder-only transformer with validated forward-pass execution
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
 | P-1 | ADR 0005 — M2 pre-kernel pin: RoPE pairing (half-split), boundary (rotation-only), application (composed-first), table contract (F64-then-cast, ≤1-ulp drift check) | forge/bob (draft), walter/tessa/hugo (author gates) | done | — |
-| P-2 | Dispatch research note (direct calls vs runtime interface vs compile-time; feeds ADR 0004; parallel, non-blocking) | forge/walter | open | — |
+| P-2 | Dispatch research note (direct calls vs runtime interface vs compile-time; feeds ADR 0004): `docs/research/backend-dispatch-options.md` | forge | done | — |
 
 ### Op families (P-1 gates numerical work; embeddings/attention shapes are independent of P-1)
 
@@ -56,16 +56,17 @@ Goal: a working decoder-only transformer with validated forward-pass execution
 | F-11 | Attention composition: scores (matmul), scale, causal mask, softmax row, value matmul — preallocated score buffer, no hidden allocations | forge/greg | done | F-9 |
 | F-12 | SwiGLU (`silu(gate) * up`; the projections are in the block, F-13) | forge/greg | done | F-9 |
 | F-13 | Transformer block: grouped-query K/V (kv_heads) and optional q/k/v biases (ADR 0008); `block_pipeline` vectors (2 cases, 2 layers each, per-checkpoint F64) run through `models::block()` by forge_models_tests | forge/greg + forge/hugo | done | F-10, F-11, F-12 |
-| F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the current kernel (vectorized by F-15) (interface confirm, expected no-op) | forge/hugo | open | F-11 |
+| F-14 | RMSNorm reuse audit: block pre-norm/post-norm call patterns on the current kernel (vectorized by F-15). Not a no-op: Qwen2's norms have a learned gain, which `models::block()` does not apply. Done together with F-16 | forge | in-progress | F-11 |
 | F-15 | Fast CPU kernels: matmul (SME2, NEON, AVX2, SSE2, portable) with a thread pool, bit-exact to `matmul_naive` with the same rounding (NaN payload and sign aside); vectorized exp ops, softmax and rmsnorm; benchmarks and ADR 0009 | forge | done | F-13 |
-| F-16 | Assembled decoder: embedding, a stack of blocks, final norm and logits, with validated intermediate outputs (the rest of the Phase 2 exit criterion) | unassigned | open | F-9, F-13 |
+| F-16 | Assembled decoder: embedding, a stack of blocks, final norm and logits, with validated intermediate outputs (the rest of the Phase 2 exit criterion) | forge | in-progress | F-9, F-13 |
 
 ### Infrastructure
 
 | ID | Task | Owner | Status | Depends |
 |----|------|-------|--------|---------|
-| I-5 | Contiguous-pressure instrumentation: counting/timing shim in `ops_util` (compile-flag bench mode), per-op non-contiguous frequency + `.contiguous()` copy time vs kernel time; report in docs/benchmarks/ with anti-anecdote header. Constraint: must not perturb the numerical path (no row changes, no vector regeneration) | forge/hugo | open | — |
+| I-5 | Contiguous-pressure measurement, rescoped: no production code calls `.contiguous()`, so there is nothing to count. Measured the explicit layout copies of `models::block()` instead: under 2% of its time at S = 1 to 512 (`docs/benchmarks/2026-12-25-layout-copies.md`) | forge | done | — |
 | I-6 | Auto-retry CI workflow step for the macos runner-acquisition failure class (bob's follow-up from Phase 1) | forge/bob | in-progress | — |
+| I-7 | CI: `actions/checkout` v4 to v7 (v4 targets the deprecated Node.js 20) | forge | done | — |
 | R-2 | FFI proof PR: `forge_ffi.h` C ABI + translation layer, Rust wrappers for model, session (both freed on drop) and loan (freed with its session), view validation via `required_elements`, the single-loan generation rule + stale-loan status error, Rust integration tests (ADR 0007 §3/§7b) | forge/bob | done | ADR 0007 |
 | R-5 | Rust CI leg: `rust-toolchain.toml` pin (1.100.1), `cargo test` + `clippy -- -D warnings` fifth leg, `cargo fmt --check` in the format job, `build.rs` + `FORGE_CORE_LIB_DIR` linkage, ASan-over-FFI proof; corrosion `v0.6.1`: verified spike (rlib crate not importable), deferred to the Phase 5 bin/staticlib target | forge/greg | done | R-2 |
 
@@ -79,6 +80,8 @@ Goal: a working decoder-only transformer with validated forward-pass execution
   Contract text: ADR 0005.
 - **Contiguous-only revisit**: threshold is a room decision taken off I-5's
   prototype numbers, not a priori argument (walter/tessa/hugo, 2026-12-22).
+  I-5 gives no performance reason to change it (copies under 2% of a block,
+  2026-12-25); decoding with a KV cache was not covered.
 - **CPU optimization brought forward** from Phases 5–6 at the user's request
   on 2026-12-25 (F-15, ADR 0009). The naive matmul stays as the public
   reference, `ops::matmul_naive`.
@@ -93,6 +96,26 @@ Goal: a working decoder-only transformer with validated forward-pass execution
   - *What switching takes:* a new ADR that amends ADR 0007.
   - *Until then:* keep the C interface in `forge_ffi.h` language-neutral, so a
     change of caller does not touch the C++ side.
+
+## Milestone M3 — Pretrained model support (Phase 3)
+
+Goal: load and run Qwen2.5-0.5B-Instruct from its published files, checked
+against an F64 reference and transformers.
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| F-17 | `formats/`: strict JSON parser, model config, read-only Safetensors reader (files are untrusted input), BF16 to F32 at load | forge | in-progress | F-2 |
+| F-18 | Tokenizer from the model's `tokenizer.json`: NFC, Unicode pre-tokenizer, byte-level BPE, special tokens, streaming decode; ids equal to the reference tokenizer | forge | in-progress | F-17 (JSON) |
+| F-19 | Model loading and weight mapping, validated per layer and on logits | forge | open | F-16, F-17 |
+
+## Milestone M4 — Text generation (Phase 4)
+
+Goal: generate text from the pretrained model with FORGE alone.
+
+| ID | Task | Owner | Status | Depends |
+|----|------|-------|--------|---------|
+| F-20 | Sampling in the C++ core (ADR 0007 §7): greedy, temperature, top-k, top-p, repetition penalty, own seeded generator | forge | in-progress | — |
+| F-21 | Chat template, generation loop with stop and context limits, command-line app | forge | open | F-18, F-19, F-20 |
 
 ## Completed
 

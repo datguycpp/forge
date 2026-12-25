@@ -103,7 +103,8 @@ through backend interfaces, never called directly by model logic.
 - ADR 0003 — Numerical validation harness and tolerance criterion,
   criterion revision 1 (accepted; implemented in `tests/` + `tools/`)
 - ADR 0004 — Backend dispatch design (planned; deferred until a second
-  backend exists)
+  backend exists; the options are compared in
+  `docs/research/backend-dispatch-options.md`)
 - ADR 0005 — RoPE layout, boundary and table contract (accepted; implemented as
   `ops::rope`)
 - ADR 0006 — Attention composition (accepted; implemented in `models/`)

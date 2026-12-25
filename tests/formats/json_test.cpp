@@ -301,6 +301,9 @@ TEST(Json, SizeLimit) {
   limits.max_bytes = 4;
   EXPECT_NO_THROW(parse_json("1234", limits));
   EXPECT_THROW(parse_json("12345", limits), ParseError);
+  const std::string at_default = "1" + std::string((16u << 20) - 1, ' ');
+  EXPECT_NO_THROW(parse_json(at_default));
+  EXPECT_THROW(parse_json(at_default + " "), ParseError);
 }
 
 // The vocabulary of a real tokenizer.json is one object of this size. A

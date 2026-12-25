@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -163,6 +166,9 @@ TEST(Safetensors, RejectsBadHeaders) {
        "rank too high"},
       {"negative_dim", one("F32", "[-1]", "[0,4]"), 4, "negative"},
       {"fraction_dim", one("F32", "[1.0]", "[0,4]"), 4, "not an integer"},
+      {"minus_zero_dim", one("F32", "[-0]", "[0,0]"), 0, "negative"},
+      {"minus_zero_begin", one("F32", "[1]", "[-0,4]"), 4, "negative"},
+      {"minus_zero_end", one("F32", "[0]", "[0,-0]"), 0, "negative"},
       {"huge_dim", one("F32", "[18446744073709551616]", "[0,4]"), 4,
        "not an integer"},
       // 2^32 * 2^32 wraps to 0, which would match [0,0].
@@ -223,8 +229,13 @@ TEST(Safetensors, RejectsBadLengthsAndTruncation) {
   expect_error(make_file(3, "{}", 0), "beyond", "beyond the file");
   expect_error(make_file(~0ULL, "{}", 0), "all_ones", "exceeds the limit");
   expect_error(make_file(~0ULL - 6, "{}", 0), "wraps", "exceeds the limit");
-  expect_error(make_file(100'000'001, "{}", 0), "over", "exceeds the limit");
-  expect_error(make_file(100'000'000, "{}", 0), "at", "beyond the file");
+  constexpr std::uint64_t kDefault = 4u << 20;
+  expect_error(make_file(kDefault + 1, "{}", 0), "over", "exceeds the limit");
+  expect_error(make_file(kDefault, "{}", 0), "at", "beyond the file");
+  SafetensorsLimits wide;
+  wide.max_header_bytes = kDefault + 1;
+  expect_error(make_file(kDefault + 1, "{}", 0), "raised", "beyond the file",
+               wide);
   SafetensorsLimits tight;
   tight.max_header_bytes = 1;
   expect_error(make_file("{}", 0), "limit", "exceeds the limit", tight);
@@ -273,6 +284,34 @@ TEST(SafetensorsFile, MapsAndMoves) {
   EXPECT_EQ(other.find("a")->data[5], std::byte{5});
   static_assert(!std::is_copy_constructible_v<SafetensorsFile>);
   static_assert(!std::is_copy_assignable_v<SafetensorsFile>);
+}
+
+// msync fails with ENOMEM exactly when the page is not mapped.
+bool is_mapped(const std::byte* p) {
+  const auto page = static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
+  auto* start = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(p) /
+                                        page * page);
+  if (::msync(start, 1, MS_ASYNC) == 0) return true;
+  EXPECT_EQ(errno, ENOMEM);
+  return false;
+}
+
+TEST(SafetensorsFile, AssignmentAndDestructionUnmap) {
+  const TempDir dir;
+  const fs::path path = dir.write("good", make_file(kGood, 15));
+  const std::byte* replaced = nullptr;
+  const std::byte* kept = nullptr;
+  {
+    SafetensorsFile target = SafetensorsFile::open(path);
+    SafetensorsFile source = SafetensorsFile::open(path);
+    replaced = target.find("a")->data.data();
+    kept = source.find("a")->data.data();
+    ASSERT_TRUE(is_mapped(replaced));
+    target = std::move(source);
+    EXPECT_FALSE(is_mapped(replaced));  // checked before anything can reuse it
+    EXPECT_TRUE(is_mapped(kept));
+  }
+  EXPECT_FALSE(is_mapped(kept));
 }
 
 TEST(SafetensorsFile, RejectsWhatIsNotAGoodFile) {

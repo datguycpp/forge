@@ -28,7 +28,7 @@ struct JsonLimits {
   // Nesting of arrays and objects. Values above kMaxJsonDepth are a caller
   // error: copying and destroying a JsonValue recurses once per level.
   std::size_t max_depth = 64;
-  std::size_t max_bytes = 64u << 20;
+  std::size_t max_bytes = 16u << 20;
 };
 
 inline constexpr std::size_t kMaxJsonDepth = 256;
@@ -77,7 +77,9 @@ class JsonValue {
 // ParseError, with the byte offset in the message, on anything else, and
 // std::invalid_argument when limits.max_depth exceeds kMaxJsonDepth.
 //
-// Memory: at most one JsonValue per two input bytes, plus string contents.
+// Memory: the tree is much larger than the text. Peak use measured up to 47
+// times the input size (an array of one-digit numbers; arm64, Apple libc++),
+// so max_bytes is what bounds memory.
 JsonValue parse_json(std::string_view text, const JsonLimits& limits = {});
 
 // Reads a whole regular file. Throws ParseError when the path cannot be

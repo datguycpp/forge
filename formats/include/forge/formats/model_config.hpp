@@ -32,6 +32,7 @@ struct ModelConfig {
   std::optional<std::int64_t> bos_token_id;
   std::vector<std::int64_t> eos_token_ids;  // empty when absent
   // Keys FORGE does not know. They had no effect; show them to the user.
+  // Raw file text: pass each through printable() (formats/printable.hpp).
   std::vector<std::string> ignored_keys;
 };
 
@@ -45,7 +46,7 @@ struct GenerationConfig {
   std::optional<std::int64_t> top_k;         // [0, 2^31), 0 is off
   std::optional<double> repetition_penalty;  // (0, 100]
   std::optional<bool> do_sample;
-  std::vector<std::string> ignored_keys;
+  std::vector<std::string> ignored_keys;  // raw file text, see above
 };
 
 // All throw ParseError.

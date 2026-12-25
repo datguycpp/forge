@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <bit>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
+#include <forge/formats/printable.hpp>
 #include <forge/formats/safetensors.hpp>
 #include <limits>
 #include <numeric>
@@ -46,14 +48,15 @@ std::uint64_t non_negative(const JsonValue& v, const std::string& what) {
   } catch (const ParseError&) {
     fail(what + " is not an integer");
   }
-  if (n < 0) fail(what + " is negative");
+  // "-0" too: the reference implementation reads an unsigned integer.
+  if (std::signbit(v.as_double())) fail(what + " is negative");
   return static_cast<std::uint64_t>(n);
 }
 
 // Fills `info` (all but the data span) and returns the offsets.
 Entry read_entry(const JsonValue& v, const SafetensorsLimits& limits,
                  std::uint64_t data_size, TensorInfo& info) {
-  const std::string where = "tensor '" + info.name + "': ";
+  const std::string where = "tensor '" + printable(info.name) + "': ";
   if (v.kind() != JsonValue::Kind::Object) fail(where + "not an object");
   const JsonValue* dtype = v.find("dtype");
   const JsonValue* shape = v.find("shape");
@@ -70,7 +73,7 @@ Entry read_entry(const JsonValue& v, const SafetensorsLimits& limits,
       std::begin(kDTypes), std::end(kDTypes),
       [&](const DTypeRow& r) { return dtype->as_string() == r.name; });
   if (row == std::end(kDTypes)) {
-    fail(where + "unknown dtype '" + dtype->as_string() + "'");
+    fail(where + "unknown dtype '" + printable(dtype->as_string()) + "'");
   }
   info.dtype = static_cast<StoredDType>(row - std::begin(kDTypes));
 
@@ -163,7 +166,8 @@ SafetensorsIndex parse_safetensors(std::span<const std::byte> file,
       }
       for (const auto& [key, text] : value.as_object()) {
         if (text.kind() != JsonValue::Kind::String) {
-          fail("__metadata__ value of '" + key + "' is not a string");
+          fail("__metadata__ value of '" + printable(key) +
+               "' is not a string");
         }
         index.metadata.emplace_back(key, text.as_string());
       }
@@ -186,12 +190,12 @@ SafetensorsIndex parse_safetensors(std::span<const std::byte> file,
   std::uint64_t covered = 0;
   for (const Entry& e : entries) {
     if (e.begin < covered) {
-      fail("tensor '" + index.tensors[e.tensor].name +
+      fail("tensor '" + printable(index.tensors[e.tensor].name) +
            "' overlaps another tensor");
     }
     if (e.begin > covered) {
-      fail("hole in the data before tensor '" + index.tensors[e.tensor].name +
-           "'");
+      fail("hole in the data before tensor '" +
+           printable(index.tensors[e.tensor].name) + "'");
     }
     covered = e.end;
   }
@@ -211,14 +215,16 @@ SafetensorsFile SafetensorsFile::open(const std::filesystem::path& path,
                                       const SafetensorsLimits& limits) {
   const detail::RegularFile file(path);
   if (file.size() < 8) {
-    fail("'" + path.string() + "' is shorter than the 8-byte header length");
+    fail("'" + printable(path.string(), detail::kPathBytes) +
+         "' is shorter than the 8-byte header length");
   }
   SafetensorsFile result;
   void* map =
       ::mmap(nullptr, file.size(), PROT_READ, MAP_PRIVATE, file.fd(), 0);
   if (map == MAP_FAILED) {
-    fail("cannot map '" + path.string() +
-         "': " + std::generic_category().message(errno));
+    const int error = errno;
+    fail("cannot map '" + printable(path.string(), detail::kPathBytes) +
+         "': " + std::generic_category().message(error));
   }
   result.map_ = map;  // from here on the destructor unmaps
   result.map_size_ = file.size();

@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <forge/formats/json.hpp>
+#include <forge/formats/printable.hpp>
 #include <limits>
 #include <string>
 #include <system_error>
@@ -17,8 +18,9 @@ namespace detail {
 RegularFile::RegularFile(const std::filesystem::path& path) {
   fd_ = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   if (fd_ < 0) {
-    throw ParseError("cannot open '" + path.string() +
-                     "': " + std::generic_category().message(errno));
+    const int error = errno;
+    throw ParseError("cannot open '" + printable(path.string(), kPathBytes) +
+                     "': " + std::generic_category().message(error));
   }
   struct stat st{};
   const char* why = nullptr;
@@ -33,7 +35,7 @@ RegularFile::RegularFile(const std::filesystem::path& path) {
   }
   if (why != nullptr) {
     ::close(fd_);
-    throw ParseError("'" + path.string() + "': " + why);
+    throw ParseError("'" + printable(path.string(), kPathBytes) + "': " + why);
   }
   size_ = static_cast<std::size_t>(st.st_size);
 }
@@ -46,7 +48,8 @@ std::string read_text_file(const std::filesystem::path& path,
                            std::size_t max_bytes) {
   const detail::RegularFile file(path);
   if (file.size() > max_bytes) {
-    throw ParseError("'" + path.string() + "': " + std::to_string(file.size()) +
+    throw ParseError("'" + printable(path.string(), detail::kPathBytes) +
+                     "': " + std::to_string(file.size()) +
                      " bytes exceeds the limit of " +
                      std::to_string(max_bytes));
   }
@@ -57,7 +60,8 @@ std::string read_text_file(const std::filesystem::path& path,
         ::read(file.fd(), text.data() + done, text.size() - done);
     if (got < 0 && errno == EINTR) continue;
     if (got <= 0) {
-      throw ParseError("'" + path.string() + "': read failed or file shrank");
+      throw ParseError("'" + printable(path.string(), detail::kPathBytes) +
+                       "': read failed or file shrank");
     }
     done += static_cast<std::size_t>(got);
   }

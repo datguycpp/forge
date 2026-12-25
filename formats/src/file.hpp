@@ -7,6 +7,9 @@
 
 namespace forge::formats::detail {
 
+// How much of a path an error message shows.
+inline constexpr std::size_t kPathBytes = 512;
+
 // A descriptor of a regular file. The type and size are taken from the open
 // descriptor, so they describe the file that is then read or mapped.
 class RegularFile {

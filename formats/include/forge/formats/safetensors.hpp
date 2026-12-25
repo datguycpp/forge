@@ -38,8 +38,10 @@ std::size_t stored_dtype_size(StoredDType dtype);
 const char* stored_dtype_name(StoredDType dtype);
 
 struct SafetensorsLimits {
-  // The format's reference implementation uses the same header limit.
-  std::size_t max_header_bytes = 100'000'000;
+  // Far below the reference implementation's 100,000,000: parsing a header
+  // costs tens of bytes of memory per byte. Qwen2.5-0.5B's header is 32 KB
+  // for 290 tensors. Raise it for a file that needs more.
+  std::size_t max_header_bytes = 4u << 20;
   std::size_t max_rank = 8;
 };
 

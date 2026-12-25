@@ -238,6 +238,7 @@ add_library(forge_formats STATIC
   formats/src/file.cpp
   formats/src/json.cpp
   formats/src/model_config.cpp
+  formats/src/printable.cpp
   formats/src/safetensors.cpp
 )
 target_include_directories(forge_formats PUBLIC formats/include)
@@ -250,6 +251,7 @@ if(FORGE_BUILD_TESTS)
     tests/formats/convert_test.cpp
     tests/formats/json_test.cpp
     tests/formats/model_config_test.cpp
+    tests/formats/printable_test.cpp
     tests/formats/real_model_test.cpp
     tests/formats/safetensors_test.cpp
   )

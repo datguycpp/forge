@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <forge/formats/model_config.hpp>
+#include <forge/formats/printable.hpp>
 #include <limits>
 
 namespace forge::formats {
@@ -40,10 +41,8 @@ std::string show(const JsonValue& v) {
       } catch (const ParseError&) {
         return "a number out of range";
       }
-    case Kind::String: {
-      const std::string& s = v.as_string();
-      return "\"" + (s.size() > 64 ? s.substr(0, 64) + "..." : s) + "\"";
-    }
+    case Kind::String:
+      return "\"" + printable(v.as_string()) + "\"";
     case Kind::Array: {
       const auto& a = v.as_array();
       std::string out = "[";
@@ -72,7 +71,8 @@ class Reader {
 
   [[noreturn]] void reject(std::string_view key, const JsonValue& v,
                            const std::string& why) const {
-    throw ParseError(std::string(file_) + ": " + std::string(key) + " = " +
+    // A key can hold a name from the file (rope_scaling.<name>).
+    throw ParseError(std::string(file_) + ": " + printable(key) + " = " +
                      show(v) + ": " + why);
   }
 
@@ -237,6 +237,13 @@ ModelConfig parse_model_config(std::string_view json) {
   c.rms_norm_eps = static_cast<float>(r.real("rms_norm_eps", eps, 0, 1, true));
   if (!(c.rms_norm_eps > 0)) r.reject("rms_norm_eps", eps, "zero as a float");
 
+  // transformers replaces rope_parameters with a non-empty rope_scaling, so
+  // with both present, what is written in rope_parameters is not what runs.
+  if (const JsonValue* v = r.optional("rope_scaling")) {
+    if (r.optional("rope_parameters") != nullptr) {
+      r.reject("rope_scaling", *v, "given together with rope_parameters");
+    }
+  }
   const std::optional<double> scaling_theta = read_rope(r, "rope_scaling");
   const std::optional<double> parameters_theta =
       read_rope(r, "rope_parameters");
@@ -294,6 +301,31 @@ ModelConfig parse_model_config(std::string_view json) {
   if (const JsonValue* v = r.optional("quantization_config")) {
     r.reject("quantization_config", *v, "quantized weights are not supported");
   }
+  // find, not optional: transformers reads an explicit null as false here and
+  // switches to a bidirectional mask.
+  if (const JsonValue* v = root.find("is_causal")) {
+    if (v->kind() != Kind::Bool || !v->as_bool()) {
+      r.reject("is_causal", *v, "only causal attention is supported");
+    }
+  }
+  if (const JsonValue* v = r.optional("is_encoder_decoder")) {
+    if (r.boolean("is_encoder_decoder", *v)) {
+      r.reject("is_encoder_decoder", *v, "only a decoder is supported");
+    }
+  }
+  if (const JsonValue* v = r.optional("per_layer_config")) {
+    r.reject("per_layer_config", *v, "per-layer overrides are not supported");
+  }
+  if (const JsonValue* v = r.optional("transformers_weights")) {
+    r.reject("transformers_weights", *v,
+             "only model.safetensors is supported as the weights file");
+  }
+  // Nested text configs that generate() would use in place of this one.
+  for (const char* key : {"decoder", "generator", "text_config"}) {
+    if (const JsonValue* v = r.optional(key)) {
+      r.reject(key, *v, "nested model configs are not supported");
+    }
+  }
 
   if (const JsonValue* v = r.optional("bos_token_id")) {
     c.bos_token_id = r.integer("bos_token_id", *v, 0, c.vocab_size - 1);
@@ -325,11 +357,19 @@ ModelConfig parse_model_config(std::string_view json) {
        "rms_norm_eps", "rope_theta", "rope_scaling", "rope_parameters",
        "tie_word_embeddings", "use_sliding_window", "layer_types",
        "attention_bias", "qkv_bias", "mlp_bias", "quantization_config",
-       "bos_token_id", "eos_token_id",
-       // harmless:
+       "bos_token_id", "eos_token_id", "is_causal", "is_encoder_decoder",
+       "per_layer_config", "transformers_weights", "decoder", "generator",
+       "text_config",
+       // Harmless; ADR 0011 gives the reason for each.
        "pad_token_id", "sliding_window", "max_window_layers",
        "attention_dropout", "initializer_range", "use_cache", "torch_dtype",
-       "dtype", "transformers_version", "_name_or_path"});
+       "dtype", "transformers_version", "name_or_path", "_name_or_path",
+       "_commit_hash", "output_attentions", "output_hidden_states",
+       "return_dict", "tie_last_hidden_states", "chunk_size_feed_forward",
+       "attn_implementation", "_attn_implementation", "experts_implementation",
+       "_experts_implementation", "id2label", "label2id", "num_labels",
+       "problem_type", "mlp_layer_types", "partial_rotary_factor",
+       "fusion_config", "distributed_config", "gradient_checkpointing"});
   return c;
 }
 
@@ -363,7 +403,10 @@ GenerationConfig parse_generation_config(std::string_view json) {
   }
   g.ignored_keys = r.keys_not_in(
       {"bos_token_id", "pad_token_id", "eos_token_id", "temperature", "top_p",
-       "top_k", "repetition_penalty", "do_sample", "transformers_version"});
+       "top_k", "repetition_penalty", "do_sample", "transformers_version",
+       // Harmless: bookkeeping and what the Python API returns.
+       "_from_model_config", "output_attentions", "output_hidden_states",
+       "use_cache"});
   return g;
 }
 

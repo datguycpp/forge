@@ -94,6 +94,22 @@ TEST(ModelConfig, AcceptsOtherSpellings) {
   EXPECT_TRUE(c.ignored_keys.empty());
 }
 
+TEST(ModelConfig, AcceptsWhatCannotChangeTheResult) {
+  const ModelConfig c =
+      parse_model_config(config({{"is_causal", "true"},
+                                 {"is_encoder_decoder", "false"},
+                                 {"per_layer_config", "null"},
+                                 {"transformers_weights", "null"},
+                                 {"output_attentions", "false"},
+                                 {"output_hidden_states", "true"},
+                                 {"return_dict", "true"},
+                                 {"chunk_size_feed_forward", "0"},
+                                 {"attn_implementation", "\"sdpa\""},
+                                 {"id2label", "{}"},
+                                 {"name_or_path", "\"x\""}}));
+  EXPECT_TRUE(c.ignored_keys.empty());
+}
+
 TEST(ModelConfig, ListsUnrecognisedKeys) {
   const ModelConfig c = parse_model_config(
       config({{"zzz_new", "{\"a\":1}"}, {"attention_o_bias", "true"}}));
@@ -164,6 +180,22 @@ TEST(ModelConfig, RejectsAndNamesTheKey) {
       {{{"quantization_config", "{}"}}, "quantization_config"},
       {{{"bos_token_id", "151936"}}, "bos_token_id = 151936"},
       {{{"eos_token_id", "-1"}}, "eos_token_id = -1"},
+      {{{"eos_token_id", "151936"}}, "eos_token_id = 151936"},
+      {{{"eos_token_id", "[151645,151936]"}}, "eos_token_id = 151936"},
+      {{{"is_causal", "false"}}, "is_causal = false"},
+      {{{"is_causal", "null"}}, "is_causal = null"},
+      {{{"is_causal", "0"}}, "is_causal = 0"},
+      {{{"is_encoder_decoder", "true"}}, "is_encoder_decoder = true"},
+      {{{"per_layer_config", "{\"0\":{\"rms_norm_eps\":1}}"}},
+       "per_layer_config"},
+      {{{"transformers_weights", "\"other.safetensors\""}},
+       "transformers_weights = \"other.safetensors\""},
+      {{{"text_config", "{}"}}, "text_config"},
+      {{{"decoder", "{}"}}, "decoder"},
+      {{{"generator", "{}"}}, "generator"},
+      {{{"rope_scaling", "{\"rope_type\":\"default\"}"},
+        {"rope_parameters", "{\"rope_theta\":1000000.0}"}},
+       "together with rope_parameters"},
       {{{"eos_token_id", "[]"}}, "eos_token_id = []"},
       {{{"eos_token_id", "[1,[2]]"}}, "eos_token_id"},
   };
@@ -215,6 +247,10 @@ TEST(GenerationConfig, EverythingIsOptional) {
   EXPECT_FALSE(g.bos_token_id || g.pad_token_id || g.repetition_penalty);
   EXPECT_EQ(g.ignored_keys, std::vector<std::string>({"min_p"}));
   EXPECT_TRUE(parse_generation_config("{}").eos_token_ids.empty());
+  EXPECT_TRUE(parse_generation_config(
+                  "{\"_from_model_config\":true,\"output_attentions\":false,"
+                  "\"output_hidden_states\":false,\"use_cache\":true}")
+                  .ignored_keys.empty());
 }
 
 TEST(GenerationConfig, RangeChecks) {

@@ -197,10 +197,15 @@ class JsonParser {
   }
 
   std::shared_ptr<const JsonValue::Object> object(std::size_t depth) {
+    skip_space();
+    if (consume('}')) {
+      // Every empty object is this one: "{}" in a hostile file then costs no
+      // allocation.
+      static const auto empty = std::make_shared<const JsonValue::Object>();
+      return empty;
+    }
     auto o = std::make_shared<JsonValue::Object>();
     std::vector<std::size_t> key_offsets;
-    skip_space();
-    if (consume('}')) return o;
     for (;;) {
       skip_space();
       if (peek() != '"') fail("expected a string key");

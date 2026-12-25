@@ -1,0 +1,29 @@
+#pragma once
+
+// Internal: the one way formats/ opens an untrusted path.
+
+#include <cstddef>
+#include <filesystem>
+
+namespace forge::formats::detail {
+
+// A descriptor of a regular file. The type and size are taken from the open
+// descriptor, so they describe the file that is then read or mapped.
+class RegularFile {
+ public:
+  // Throws ParseError when the path cannot be opened or is not a regular
+  // file. Does not block on a FIFO.
+  explicit RegularFile(const std::filesystem::path& path);
+  ~RegularFile();
+  RegularFile(const RegularFile&) = delete;
+  RegularFile& operator=(const RegularFile&) = delete;
+
+  int fd() const { return fd_; }
+  std::size_t size() const { return size_; }  // at open time
+
+ private:
+  int fd_ = -1;
+  std::size_t size_ = 0;
+};
+
+}  // namespace forge::formats::detail

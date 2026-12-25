@@ -231,6 +231,24 @@ if(FORGE_BUILD_TESTS)
   target_link_libraries(forge_sampling_dump PRIVATE forge::core)
 endif()
 
+# --- Formats (F-17, ADR 0011) ------------------------------------------------
+# Readers for untrusted model files.
+add_library(forge_formats STATIC
+  formats/src/file.cpp
+  formats/src/json.cpp
+)
+target_include_directories(forge_formats PUBLIC formats/include)
+add_library(forge::formats ALIAS forge_formats)
+
+if(FORGE_BUILD_TESTS)
+  add_executable(forge_formats_tests
+    tests/formats/json_test.cpp
+  )
+  target_link_libraries(forge_formats_tests
+    PRIVATE forge::formats GTest::gtest_main)
+  gtest_discover_tests(forge_formats_tests)
+endif()
+
 # --- Benchmarks (I-4) --------------------------------------------------------
 # M1 baseline: the naive kernels measured as the permanent "before" for
 # Phases 5-6. No optimization claims live here (see docs/benchmarks/).

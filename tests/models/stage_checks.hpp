@@ -255,7 +255,6 @@ inline void run_stage_fed_layer(const Inputs& in, const Refs& refs,
   const Dim group = H / KV;  // query head h reads KV head h / group
   const ToleranceRow& row_elem = row_by_name("elementwise");
   const ToleranceRow& row_mm = row_by_name("matmul");
-  const ToleranceRow& row_rms = row_by_name("rmsnorm");
   const ToleranceRow& row_rope = row_by_name("rope");
   const ToleranceRow& row_mask = row_by_name("mask_stage");
   const ToleranceRow& row_msm = row_by_name("masked_softmax");

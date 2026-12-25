@@ -133,13 +133,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
-# --- FFI boundary (R-2 proof, ADR 0007) ---------------------------------------
-# The C ABI translation layer. Static, links the core, consumed by the Rust
-# crate in ffi/rust/forge-ffi (cargo-side linkage via FORGE_CORE_LIB_DIR, see
-# that crate's build.rs). CI wiring is R-5.
+# --- FFI boundary (ADR 0007, ADR 0017) ----------------------------------------
+# The C ABI translation layer. Static, consumed by the Rust crate in
+# ffi/rust/forge-ffi (cargo-side linkage via FORGE_CORE_LIB_DIR; its build.rs
+# lists this library and everything it links).
 add_library(forge_ffi STATIC ffi/forge_ffi.cpp)
 target_include_directories(forge_ffi PUBLIC ffi/include)
-target_link_libraries(forge_ffi PUBLIC forge::core)
+target_link_libraries(forge_ffi PUBLIC forge::models)
 
 # --- Tests (I-2) ------------------------------------------------------------
 if(FORGE_BUILD_TESTS)
@@ -216,9 +216,11 @@ if(FORGE_BUILD_TESTS)
     PRIVATE FORGE_VECTORS_DIR="${CMAKE_SOURCE_DIR}/tests/vectors")
   gtest_discover_tests(forge_models_tests)
 
-  # --- FFI C ABI tests (R-2, ADR 0007 §3/§7b): plain ctest and sanitizer legs
+  # --- FFI C ABI tests (ADR 0007, ADR 0017): plain ctest and sanitizer legs
   add_executable(forge_ffi_tests tests/ffi/ffi_test.cpp)
   target_link_libraries(forge_ffi_tests PRIVATE forge_ffi GTest::gtest_main)
+  target_compile_definitions(forge_ffi_tests
+    PRIVATE FORGE_TINY_MODEL_DIR="${CMAKE_SOURCE_DIR}/tests/data/tiny_model")
   gtest_discover_tests(forge_ffi_tests)
 endif()
 

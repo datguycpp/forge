@@ -1,68 +1,133 @@
-// forge_ffi.cpp — the C ABI translation layer (R-2 proof, ADR 0007 §3/§7b).
+// forge_ffi.cpp — the C ABI translation layer (ADR 0007, ADR 0017).
 //
-// Every exported function runs its body inside guard(): nothing thrown inside
-// it may unwind into the caller (UB across a C ABI). Validation happens before
-// any state change, and state changes are ordered so that nothing after the
-// first mutation can fail. The stub backend holds no inference state — Phase 5
-// replaces ModelImpl/SessionImpl internals; the boundary machinery is the
-// deliverable.
+// Every exported function that returns a status runs its body inside guard():
+// nothing thrown inside it may unwind into the caller. A call checks everything
+// it can refuse before it changes anything, and writes its out parameters only
+// when nothing can fail any more.
 #include "forge_ffi.h"
 
+#include <atomic>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <exception>
+#include <forge/formats/json.hpp>
+#include <forge/models/cached_decoder.hpp>
+#include <forge/models/generation_defaults.hpp>
+#include <forge/models/kv_cache.hpp>
+#include <forge/models/loader.hpp>
+#include <forge/sampling.hpp>
+#include <forge/shape.hpp>
+#include <limits>
 #include <memory>
 #include <new>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
-#include "forge/shape.hpp"
+// The layout both languages rely on; the Rust crate asserts the same numbers.
+static_assert(sizeof(forge_view_t) == 40);
+static_assert(offsetof(forge_view_t, data) == 0);
+static_assert(offsetof(forge_view_t, shape) == 8);
+static_assert(offsetof(forge_view_t, strides) == 16);
+static_assert(offsetof(forge_view_t, dtype_code) == 24);
+static_assert(offsetof(forge_view_t, rank) == 28);
+static_assert(offsetof(forge_view_t, byte_len) == 32);
+static_assert(sizeof(forge_loan_t) == 16);
+static_assert(offsetof(forge_loan_t, session_id) == 0);
+static_assert(offsetof(forge_loan_t, generation) == 8);
+static_assert(sizeof(forge_sampling_t) == 32);
+static_assert(offsetof(forge_sampling_t, temperature) == 0);
+static_assert(offsetof(forge_sampling_t, top_k) == 4);
+static_assert(offsetof(forge_sampling_t, top_p) == 8);
+static_assert(offsetof(forge_sampling_t, repetition_penalty) == 12);
+static_assert(offsetof(forge_sampling_t, greedy) == 16);
+static_assert(offsetof(forge_sampling_t, reserved) == 20);
+static_assert(offsetof(forge_sampling_t, seed) == 24);
+static_assert(sizeof(forge_model_info_t) == 72);
+static_assert(offsetof(forge_model_info_t, vocab_size) == 0);
+static_assert(offsetof(forge_model_info_t, max_positions) == 8);
+static_assert(offsetof(forge_model_info_t, weight_bytes) == 16);
+static_assert(offsetof(forge_model_info_t, stop_ids) == 24);
+static_assert(offsetof(forge_model_info_t, stop_id_count) == 32);
+static_assert(offsetof(forge_model_info_t, sampling) == 40);
+static_assert(sizeof(forge_session_options_t) == 48);
+static_assert(offsetof(forge_session_options_t, capacity) == 0);
+static_assert(offsetof(forge_session_options_t, max_chunk) == 8);
+static_assert(offsetof(forge_session_options_t, sampling) == 16);
 
 namespace {
 
+namespace models = forge::models;
+namespace sampling = forge::sampling;
+
 // The last-error slot is a fixed buffer, not a std::string: assigning a string
-// can allocate and throw, and the error path must never fail. Long messages
-// are truncated rather than dropped.
-constexpr std::size_t kErrorCap = 256;
+// can allocate and throw, and the error path must never fail.
+constexpr std::size_t kErrorCap = 1024;
 thread_local char g_last_error[kErrorCap] = "";
 
 void set_error(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
+// A message longer than the buffer is cut before the UTF-8 character that does
+// not fit whole.
 void set_error(const char* fmt, ...) {
   va_list args;
   va_start(args, fmt);
-  std::vsnprintf(g_last_error, sizeof(g_last_error), fmt, args);
+  const int wanted =
+      std::vsnprintf(g_last_error, sizeof(g_last_error), fmt, args);
   va_end(args);
+  if (wanted < static_cast<int>(kErrorCap)) return;
+  std::size_t lead = kErrorCap - 2;
+  while (lead > 0 &&
+         (static_cast<unsigned char>(g_last_error[lead]) & 0xC0) == 0x80) {
+    --lead;
+  }
+  const auto byte = static_cast<unsigned char>(g_last_error[lead]);
+  const std::size_t length = byte >= 0xF0   ? 4
+                             : byte >= 0xE0 ? 3
+                             : byte >= 0xC0 ? 2
+                                            : 1;
+  if (lead + length > kErrorCap - 1) g_last_error[lead] = '\0';
 }
-
-void clear_error() { g_last_error[0] = '\0'; }
 
 // The single boundary guard. Runs `body` and converts whatever it throws into a
 // status code and a last_error message; nothing escapes. The handlers format
 // into the fixed buffer, so they cannot fail in turn.
 template <typename Body>
 forge_status guard(const char* where, Body&& body) noexcept {
+  const auto report = [where](forge_status status, const char* what) {
+    set_error("%s: %s", where, what);
+    return status;
+  };
   try {
-    return body();
+    const forge_status status = body();
+    if (status == FORGE_OK) g_last_error[0] = '\0';
+    return status;
   } catch (const std::bad_alloc&) {
-    set_error("%s: out of memory", where);
-    return FORGE_OOM;
+    return report(FORGE_OOM, "out of memory");
+  } catch (const forge::formats::ParseError& e) {
+    return report(FORGE_BAD_MODEL, e.what());
+  } catch (const models::KvCacheOverflow& e) {
+    return report(FORGE_CAPACITY, e.what());
   } catch (const std::invalid_argument& e) {
-    // Contract violations raised by the shape helpers (negative dims, rank
-    // mismatch) and their arithmetic overflow are the caller's fault.
-    set_error("%s: %s", where, e.what());
-    return FORGE_INVALID_ARG;
+    return report(FORGE_INVALID_ARG, e.what());
   } catch (const std::overflow_error& e) {
-    set_error("%s: %s", where, e.what());
-    return FORGE_INVALID_ARG;
+    return report(FORGE_INVALID_ARG, e.what());
   } catch (const std::exception& e) {
-    set_error("%s: %s", where, e.what());
-    return FORGE_RUNTIME;
+    return report(FORGE_RUNTIME, e.what());
   } catch (...) {
-    set_error("%s: unknown exception", where);
-    return FORGE_RUNTIME;
+    return report(FORGE_RUNTIME, "unknown exception");
   }
+}
+
+forge_status refuse(forge_status status, const char* where, const char* why) {
+  set_error("%s: %s", where, why);
+  return status;
+}
+
+forge_status null_argument(const char* where) {
+  return refuse(FORGE_INVALID_ARG, where, "null argument");
 }
 
 // dtype table: F32 = 1 (ADR 0007 §3). Additive per the surface-growth rule.
@@ -72,11 +137,9 @@ constexpr uint64_t kF32Bytes = 4;
 constexpr uint32_t kMaxRank = 8;
 
 // Validates a view against ADR 0007 §7b: required_elements(shape, strides)
-// must fit in byte_len / 4. Returns FORGE_OK or FORGE_INVALID_ARG with
-// last_error set, every message prefixed with `where` (the exported function's
-// name, as guard() does). It allocates the shape/stride vectors (bad_alloc maps
-// to FORGE_OOM in guard()) and lets the shape helper's overflow_error through
-// (guard() maps it to FORGE_INVALID_ARG).
+// must fit in byte_len / 4. It allocates the shape/stride vectors (bad_alloc
+// maps to FORGE_OOM in guard()) and lets the shape helper's overflow_error
+// through (guard() maps it to FORGE_INVALID_ARG).
 forge_status check_view(const char* where, const forge_view_t& v) {
   if (v.dtype_code != kDtypeF32) {
     set_error("%s: unsupported dtype_code %u (F32 = 1)", where, v.dtype_code);
@@ -87,8 +150,7 @@ forge_status check_view(const char* where, const forge_view_t& v) {
     return FORGE_INVALID_ARG;
   }
   if (v.data == nullptr || v.shape == nullptr || v.strides == nullptr) {
-    set_error("%s: view pointers must be non-null", where);
-    return FORGE_INVALID_ARG;
+    return refuse(FORGE_INVALID_ARG, where, "view pointers must be non-null");
   }
   const std::vector<forge::Dim> sizes(v.shape, v.shape + v.rank);
   const std::vector<forge::Dim> strides(v.strides, v.strides + v.rank);
@@ -118,27 +180,155 @@ forge_status check_view(const char* where, const forge_view_t& v) {
   return FORGE_OK;
 }
 
-struct SessionState;
+forge_sampling_t to_c(const sampling::SamplingParams& p) {
+  return forge_sampling_t{
+      p.temperature,      p.top_k, p.top_p, p.repetition_penalty,
+      p.greedy ? 1u : 0u, 0,       0};
+}
 
-struct Loan {
-  SessionState* session;  // borrowed: valid while the session is alive
-  uint64_t generation;
-  bool consumed;
-};
+// The sampler checks the ranges; the two integer fields are checked here.
+sampling::Sampler make_sampler(forge::Dim vocab, const forge_sampling_t& s) {
+  if (s.greedy > 1) throw std::invalid_argument("sampling: greedy must be 0/1");
+  if (s.reserved != 0) {
+    throw std::invalid_argument("sampling: reserved must be 0");
+  }
+  // load_model keeps the vocabulary within int32.
+  return sampling::Sampler(
+      static_cast<std::int32_t>(vocab),
+      {s.temperature, s.top_k, s.top_p, s.repetition_penalty, s.greedy == 1},
+      s.seed);
+}
 
-struct SessionState {
-  // Stub: the proof exercises loan generations and view validation only.
-  uint64_t generation = 1;
-  // Loan objects live for the session's lifetime: a stale handle must stay
-  // dereferenceable so consume() can return the stale-loan status instead
-  // of reading freed memory (ASan-over-FFI finding, R-5).
-  std::vector<std::unique_ptr<Loan>> loans;
-};
-
+// Everything of a loaded model; immutable, shared by the handle and sessions.
 struct ModelState {
-  // Stub: Phase 5 replaces this with the real loader (formats layer).
-  int unused = 0;
+  explicit ModelState(models::LoadedModel&& m) : loaded(std::move(m)) {
+    const forge::Dim vocab = loaded.config.vocab;
+    for (const std::int64_t id : models::generation_stop_ids(loaded)) {
+      if (id >= 0 && id < vocab) {
+        stop_ids.push_back(static_cast<std::int32_t>(id));
+      }
+    }
+  }
+
+  models::LoadedModel loaded;
+  std::vector<std::int32_t> stop_ids;  // those inside the vocabulary
 };
+
+models::CachedDecoderOptions decoder_options(const forge_session_options_t& o) {
+  if (o.max_chunk < 0) {
+    throw std::invalid_argument("options: max_chunk must not be negative");
+  }
+  models::CachedDecoderOptions out;
+  out.capacity = o.capacity;
+  if (o.max_chunk > 0) out.max_chunk = o.max_chunk;
+  return out;
+}
+
+std::atomic<std::uint64_t> g_next_session_id{1};
+
+}  // namespace
+
+struct forge_model_t {
+  std::shared_ptr<const ModelState> state;
+};
+
+struct forge_cancel_t {
+  std::atomic<bool> flag{false};
+};
+
+struct forge_session_t {
+  forge_session_t(std::shared_ptr<const ModelState> m,
+                  const forge_session_options_t& o)
+      : model(std::move(m)),
+        cache(model->loaded.config, o.capacity),
+        decoder(model->loaded.config, model->loaded.weights,
+                decoder_options(o)),
+        sampler(make_sampler(model->loaded.config.vocab, o.sampling)) {
+    ids.reserve(static_cast<std::size_t>(o.capacity));
+  }
+
+  std::shared_ptr<const ModelState> model;  // the decoder borrows its weights
+  models::KvCache cache;
+  models::CachedDecoder decoder;
+  sampling::Sampler sampler;
+  std::vector<std::int32_t> ids;  // as long as the cache between calls
+  const float* logits = nullptr;  // in the decoder; nullptr: none
+  const std::int64_t shape[1] = {model->loaded.config.vocab};
+  const std::int64_t strides[1] = {1};
+  const std::uint64_t id = g_next_session_id.fetch_add(1);
+  std::uint64_t next_generation = 1;
+  std::uint64_t outstanding = 0;  // generation of the live loan; 0: none
+  std::uint64_t consumed = 0;     // generation consumed last; 0: none
+};
+
+namespace {
+
+forge_status check_loan(const char* where, const forge_session_t& s,
+                        forge_loan_t loan) {
+  const auto u = [](std::uint64_t x) {
+    return static_cast<unsigned long long>(x);
+  };
+  if (loan.session_id != s.id) {
+    set_error(
+        "%s: stale loan: generation %llu of session %llu is not from this "
+        "session (%llu)",
+        where, u(loan.generation), u(loan.session_id), u(s.id));
+    return FORGE_STALE_LOAN;
+  }
+  if (loan.generation != 0 && loan.generation == s.outstanding) return FORGE_OK;
+  if (loan.generation != 0 && loan.generation == s.consumed) {
+    set_error("%s: stale loan: already consumed (generation %llu)", where,
+              u(loan.generation));
+  } else {
+    set_error(
+        "%s: stale loan: generation %llu invalidated (session generation %llu)",
+        where, u(loan.generation), u(s.next_generation - 1));
+  }
+  return FORGE_STALE_LOAN;
+}
+
+forge_status append(const char* where, forge_session_t* s,
+                    const std::int32_t* ids, std::uint64_t count,
+                    const forge_cancel_t* cancel) {
+  if (s == nullptr || ids == nullptr) return null_argument(where);
+  if (count == 0) return refuse(FORGE_INVALID_ARG, where, "no ids");
+  const forge::Dim length = s->cache.length();
+  const forge::Dim room = s->cache.capacity() - length;
+  if (count > static_cast<std::uint64_t>(room)) {
+    set_error("%s: %llu ids do not fit: %lld of %lld positions are used", where,
+              static_cast<unsigned long long>(count),
+              static_cast<long long>(length),
+              static_cast<long long>(s->cache.capacity()));
+    return FORGE_CAPACITY;
+  }
+  const forge::Dim vocab = s->model->loaded.config.vocab;
+  for (std::uint64_t i = 0; i < count; ++i) {
+    if (ids[i] < 0 || ids[i] >= vocab) {
+      set_error("%s: ids[%llu] = %d is outside the vocabulary", where,
+                static_cast<unsigned long long>(i), ids[i]);
+      return FORGE_INVALID_ARG;
+    }
+  }
+
+  s->logits = nullptr;
+  s->outstanding = 0;
+  // However the decoder leaves, the ids follow what the cache kept. They were
+  // reserved for the whole capacity, so this cannot fail.
+  struct Follow {
+    forge_session_t& s;
+    const std::int32_t* ids;
+    forge::Dim before;
+    ~Follow() {
+      s.ids.insert(s.ids.end(), ids, ids + (s.cache.length() - before));
+    }
+  } follow{*s, ids, length};
+  const std::span<const float> logits =
+      s->decoder.prefill(s->cache, {ids, static_cast<std::size_t>(count)},
+                         cancel == nullptr ? nullptr : &cancel->flag);
+  if (logits.empty()) return refuse(FORGE_CANCELLED, where, "cancelled");
+  s->logits = logits.data();
+  return FORGE_OK;
+}
 
 }  // namespace
 
@@ -146,123 +336,242 @@ extern "C" {
 
 const char* forge_last_error(void) { return g_last_error; }
 
-forge_status forge_model_open(forge_model_t** out) {
-  return guard("forge_model_open", [&]() -> forge_status {
-    if (out == nullptr) {
-      set_error("out must be non-null");
-      return FORGE_INVALID_ARG;
+forge_status forge_view_check(const forge_view_t* view) {
+  const char* const where = "forge_view_check";
+  return guard(where, [&] {
+    if (view == nullptr) return null_argument(where);
+    return check_view(where, *view);
+  });
+}
+
+forge_status forge_model_load(const char* dir, forge_model_t** out) {
+  const char* const where = "forge_model_load";
+  return guard(where, [&] {
+    if (dir == nullptr || out == nullptr) return null_argument(where);
+    // An empty path would read the current directory.
+    if (*dir == '\0') {
+      return refuse(FORGE_BAD_MODEL, where, "no model directory given");
     }
-    // `new` may throw; *out is written only once the object exists.
-    *out = reinterpret_cast<forge_model_t*>(new ModelState());
-    clear_error();
+    auto handle = std::make_unique<forge_model_t>();
+    try {
+      handle->state = std::make_shared<const ModelState>(
+          models::load_model(std::filesystem::path(dir)));
+    } catch (const std::invalid_argument& e) {
+      // A shape the decoder cannot run: the files are at fault.
+      return refuse(FORGE_BAD_MODEL, where, e.what());
+    }
+    *out = handle.release();
+    return FORGE_OK;
+  });
+}
+
+forge_status forge_model_info(const forge_model_t* model,
+                              forge_model_info_t* out) {
+  const char* const where = "forge_model_info";
+  return guard(where, [&] {
+    if (model == nullptr || out == nullptr) return null_argument(where);
+    const ModelState& m = *model->state;
+    static constexpr std::int32_t kNoIds = 0;
+    forge_model_info_t info{};
+    info.vocab_size = m.loaded.config.vocab;
+    info.max_positions = m.loaded.config.max_positions;
+    // Every weight is F32; tied embeddings are counted once.
+    info.weight_bytes =
+        static_cast<std::uint64_t>(m.loaded.model_config.parameter_count) *
+        sizeof(float);
+    info.stop_ids = m.stop_ids.empty() ? &kNoIds : m.stop_ids.data();
+    info.stop_id_count = m.stop_ids.size();
+    info.sampling =
+        to_c(models::generation_sampling_defaults(m.loaded.generation));
+    *out = info;
     return FORGE_OK;
   });
 }
 
 forge_status forge_model_free(forge_model_t* model) {
-  return guard("forge_model_free", [&]() -> forge_status {
-    if (model == nullptr) {
-      set_error("forge_model_free: null handle");
-      return FORGE_INVALID_ARG;
-    }
-    delete reinterpret_cast<ModelState*>(model);
-    clear_error();
+  const char* const where = "forge_model_free";
+  return guard(where, [&] {
+    if (model == nullptr) return null_argument(where);
+    delete model;
     return FORGE_OK;
   });
 }
 
-forge_status forge_session_create(forge_model_t* model, forge_session_t** out) {
-  return guard("forge_session_create", [&]() -> forge_status {
-    if (model == nullptr || out == nullptr) {
-      set_error("forge_session_create: model and out must be non-null");
-      return FORGE_INVALID_ARG;
+forge_status forge_session_bytes(const forge_model_t* model,
+                                 const forge_session_options_t* options,
+                                 uint64_t* out) {
+  const char* const where = "forge_session_bytes";
+  return guard(where, [&] {
+    if (model == nullptr || options == nullptr || out == nullptr) {
+      return null_argument(where);
     }
-    *out = reinterpret_cast<forge_session_t*>(new SessionState());
-    clear_error();
+    const models::DecoderConfig& config = model->state->loaded.config;
+    const std::size_t cache =
+        models::KvCache::bytes_required(config, options->capacity);
+    const std::size_t scratch = models::CachedDecoder::bytes_required(
+        config, decoder_options(*options));
+    *out = static_cast<std::uint64_t>(cache) + scratch;
+    return FORGE_OK;
+  });
+}
+
+forge_status forge_session_create(const forge_model_t* model,
+                                  const forge_session_options_t* options,
+                                  forge_session_t** out) {
+  const char* const where = "forge_session_create";
+  return guard(where, [&] {
+    if (model == nullptr || options == nullptr || out == nullptr) {
+      return null_argument(where);
+    }
+    *out = new forge_session_t(model->state, *options);
     return FORGE_OK;
   });
 }
 
 forge_status forge_session_free(forge_session_t* session) {
-  return guard("forge_session_free", [&]() -> forge_status {
-    if (session == nullptr) {
-      set_error("forge_session_free: null handle");
-      return FORGE_INVALID_ARG;
-    }
-    delete reinterpret_cast<SessionState*>(session);
-    clear_error();
+  const char* const where = "forge_session_free";
+  return guard(where, [&] {
+    if (session == nullptr) return null_argument(where);
+    delete session;
     return FORGE_OK;
   });
 }
 
-forge_status forge_loan_take(forge_session_t* session, const forge_view_t* view,
-                             forge_loan_t** out) {
-  return guard("forge_loan_take", [&]() -> forge_status {
-    if (session == nullptr || view == nullptr || out == nullptr) {
-      set_error("forge_loan_take: session, view, out must be non-null");
-      return FORGE_INVALID_ARG;
+forge_status forge_session_length(const forge_session_t* session,
+                                  int64_t* out) {
+  const char* const where = "forge_session_length";
+  return guard(where, [&] {
+    if (session == nullptr || out == nullptr) return null_argument(where);
+    *out = session->cache.length();
+    return FORGE_OK;
+  });
+}
+
+forge_status forge_session_truncate(forge_session_t* session, int64_t length) {
+  const char* const where = "forge_session_truncate";
+  return guard(where, [&] {
+    if (session == nullptr) return null_argument(where);
+    // Throws, changing nothing, for a length it cannot keep.
+    session->cache.truncate(length);
+    session->ids.resize(static_cast<std::size_t>(length));
+    session->logits = nullptr;
+    session->outstanding = 0;
+    return FORGE_OK;
+  });
+}
+
+forge_status forge_session_set_sampling(forge_session_t* session,
+                                        const forge_sampling_t* params) {
+  const char* const where = "forge_session_set_sampling";
+  return guard(where, [&] {
+    if (session == nullptr || params == nullptr) return null_argument(where);
+    session->sampler =
+        make_sampler(session->model->loaded.config.vocab, *params);
+    return FORGE_OK;
+  });
+}
+
+forge_status forge_session_prefill(forge_session_t* session, const int32_t* ids,
+                                   uint64_t count,
+                                   const forge_cancel_t* cancel) {
+  const char* const where = "forge_session_prefill";
+  return guard(where,
+               [&] { return append(where, session, ids, count, cancel); });
+}
+
+forge_status forge_session_decode(forge_session_t* session, int32_t id,
+                                  const forge_cancel_t* cancel) {
+  const char* const where = "forge_session_decode";
+  return guard(where, [&] { return append(where, session, &id, 1, cancel); });
+}
+
+forge_status forge_session_logits(forge_session_t* session, forge_loan_t* loan,
+                                  forge_view_t* view) {
+  const char* const where = "forge_session_logits";
+  return guard(where, [&] {
+    if (session == nullptr || loan == nullptr || view == nullptr) {
+      return null_argument(where);
     }
-    SessionState* s = reinterpret_cast<SessionState*>(session);
-    // Validate BEFORE any state change: an invalid view must leave the
-    // previous loan untouched (the boundary analogue of
-    // throw-leaves-out-unchanged).
-    if (const forge_status st = check_view("forge_loan_take", *view);
+    if (session->logits == nullptr) {
+      return refuse(FORGE_INVALID_ARG, where, "the session has no logits");
+    }
+    const std::uint64_t generation = session->next_generation++;
+    session->outstanding = generation;
+    *loan = forge_loan_t{session->id, generation};
+    *view =
+        forge_view_t{session->logits,
+                     session->shape,
+                     session->strides,
+                     kDtypeF32,
+                     1,
+                     static_cast<std::uint64_t>(session->shape[0]) * kF32Bytes};
+    return FORGE_OK;
+  });
+}
+
+forge_status forge_loan_consume(forge_session_t* session, forge_loan_t loan) {
+  const char* const where = "forge_loan_consume";
+  return guard(where, [&] {
+    if (session == nullptr) return null_argument(where);
+    if (const forge_status st = check_loan(where, *session, loan);
         st != FORGE_OK) {
       return st;
     }
-    // Everything that can allocate runs first. Bumping the generation is the
-    // point of no return: it invalidates the previous loan, so nothing after
-    // it may throw. Capacity is reserved and the Loan is built beforehand.
-    if (s->loans.size() == s->loans.capacity()) {
-      s->loans.reserve(s->loans.capacity() == 0 ? 4 : 2 * s->loans.capacity());
-    }
-    auto loan = std::make_unique<Loan>();
-
-    s->generation += 1;  // invalidates the previous loan
-    loan->session = s;
-    loan->generation = s->generation;
-    loan->consumed = false;
-    s->loans.push_back(std::move(loan));  // capacity reserved: no reallocation
-    *out = reinterpret_cast<forge_loan_t*>(s->loans.back().get());
-    clear_error();
+    session->consumed = loan.generation;
+    session->outstanding = 0;
     return FORGE_OK;
   });
 }
 
-forge_status forge_loan_consume(forge_loan_t* loan) {
-  return guard("forge_loan_consume", [&]() -> forge_status {
-    if (loan == nullptr) {
-      set_error("forge_loan_consume: null loan");
-      return FORGE_INVALID_ARG;
+forge_status forge_session_sample(forge_session_t* session, forge_loan_t loan,
+                                  int32_t* out_id) {
+  const char* const where = "forge_session_sample";
+  return guard(where, [&] {
+    if (session == nullptr || out_id == nullptr) return null_argument(where);
+    if (const forge_status st = check_loan(where, *session, loan);
+        st != FORGE_OK) {
+      return st;
     }
-    Loan* l = reinterpret_cast<Loan*>(loan);
-    if (l->consumed) {
-      set_error("stale loan: already consumed (generation %llu)",
-                static_cast<unsigned long long>(l->generation));
-      return FORGE_STALE_LOAN;
+    std::int32_t id = 0;
+    try {
+      id = session->sampler.sample(
+          {session->logits, static_cast<std::size_t>(session->shape[0])},
+          session->ids);
+    } catch (const std::invalid_argument& e) {
+      // Sizes and ids are the session's own: only the logits can be at fault
+      // (NaN, or nothing but -Inf), and that is not the caller's doing.
+      return refuse(FORGE_RUNTIME, where, e.what());
     }
-    if (l->generation != l->session->generation) {
-      set_error(
-          "stale loan: generation %llu invalidated (session generation %llu)",
-          static_cast<unsigned long long>(l->generation),
-          static_cast<unsigned long long>(l->session->generation));
-      return FORGE_STALE_LOAN;
-    }
-    l->consumed = true;
-    clear_error();
+    session->consumed = loan.generation;
+    session->outstanding = 0;
+    *out_id = id;
     return FORGE_OK;
   });
 }
 
-forge_status forge_session_step(forge_session_t* session) {
-  return guard("forge_session_step", [&]() -> forge_status {
-    if (session == nullptr) {
-      set_error("forge_session_step: null session");
-      return FORGE_INVALID_ARG;
-    }
-    // Any outstanding loan is now invalid (not freed).
-    reinterpret_cast<SessionState*>(session)->generation += 1;
-    clear_error();
+forge_status forge_cancel_create(forge_cancel_t** out) {
+  const char* const where = "forge_cancel_create";
+  return guard(where, [&] {
+    if (out == nullptr) return null_argument(where);
+    *out = new forge_cancel_t;
+    return FORGE_OK;
+  });
+}
+
+forge_status forge_cancel_set(forge_cancel_t* cancel, uint32_t cancelled) {
+  const char* const where = "forge_cancel_set";
+  return guard(where, [&] {
+    if (cancel == nullptr) return null_argument(where);
+    cancel->flag.store(cancelled != 0);
+    return FORGE_OK;
+  });
+}
+
+forge_status forge_cancel_free(forge_cancel_t* cancel) {
+  const char* const where = "forge_cancel_free";
+  return guard(where, [&] {
+    if (cancel == nullptr) return null_argument(where);
+    delete cancel;
     return FORGE_OK;
   });
 }

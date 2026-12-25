@@ -262,6 +262,7 @@ add_library(forge_formats STATIC
   formats/src/model_config.cpp
   formats/src/printable.cpp
   formats/src/safetensors.cpp
+  formats/src/tensor_files.cpp
 )
 target_include_directories(forge_formats PUBLIC formats/include)
 # Shape and Dim only (forge/shape.hpp).
@@ -276,6 +277,7 @@ if(FORGE_BUILD_TESTS)
     tests/formats/printable_test.cpp
     tests/formats/real_model_test.cpp
     tests/formats/safetensors_test.cpp
+    tests/formats/tensor_files_test.cpp
   )
   target_link_libraries(forge_formats_tests
     PRIVATE forge::formats GTest::gtest_main)

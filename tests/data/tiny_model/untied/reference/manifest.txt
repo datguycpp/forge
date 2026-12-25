@@ -1,0 +1,6 @@
+forge-reference 1
+dtype f64
+model 257 12 2
+prompt one 1 256
+prompt short 3 3 0 200
+prompt mixed 8 1 72 250 16 5 5 2 40

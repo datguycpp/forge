@@ -1,0 +1,8 @@
+{
+  "bos_token_id": 1969,
+  "eos_token_id": [
+    1971,
+    1969
+  ],
+  "do_sample": false
+}

@@ -300,6 +300,18 @@ endif()
 # --- Model loading (F-19, ADR 0014) ------------------------------------------
 target_sources(forge_models PRIVATE models/src/loader.cpp)
 target_link_libraries(forge_models PUBLIC forge::formats)
+if(FORGE_BUILD_TESTS)
+  add_executable(forge_loader_tests
+    tests/models/loader_test.cpp
+    tests/models/loader_real_test.cpp
+  )
+  target_link_libraries(forge_loader_tests
+    PRIVATE forge::models GTest::gtest_main)
+  target_include_directories(forge_loader_tests PRIVATE tests)
+  target_compile_definitions(forge_loader_tests
+    PRIVATE FORGE_TINY_MODEL_DIR="${CMAKE_SOURCE_DIR}/tests/data/tiny_model")
+  gtest_discover_tests(forge_loader_tests)
+endif()
 
 # --- Benchmarks (I-4) --------------------------------------------------------
 # M1 baseline: the naive kernels measured as the permanent "before" for
@@ -359,6 +371,10 @@ if(FORGE_BUILD_BENCHMARKS)
   # I-5: time share of the explicit layout copies in models::block().
   add_executable(forge_layout_copies lab/layout_copies.cpp)
   target_link_libraries(forge_layout_copies PRIVATE forge::models)
+
+  # F-19: FORGE's hidden states and logits, for tools/compare_reference.py.
+  add_executable(forge_model_dump lab/model_dump.cpp)
+  target_link_libraries(forge_model_dump PRIVATE forge::models)
 
   add_executable(forge_bench lab/ops_bench.cpp)
   target_link_libraries(forge_bench PRIVATE forge::models benchmark::benchmark)

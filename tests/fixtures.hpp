@@ -101,6 +101,16 @@ inline constexpr ToleranceRow kToleranceRows[] = {
      NonFinitePolicy::Undeclared,
      "random weights N(0,1)/sqrt(fan_in), N(0,1) token matrix, gains near 1; "
      "layers <= 24, d <= 896, S <= 256"},
+    // Trained weights (ADR 0003 §2 amendment, ADR 0014): both rows apply to
+    // ONE position's vector at a time, so scale is that position's largest
+    // value. model_hidden is applied to the whole vector and, because a few
+    // huge channels would set the scale, again without the 16 largest.
+    {"model_hidden", 5e-4, 1e-5, ReductionClass::Deep,
+     NonFinitePolicy::Undeclared,
+     "Qwen2.5-0.5B-Instruct hidden states per position, S <= 2048, vs F64"},
+    {"model_logits", 2e-4, 1e-5, ReductionClass::Deep,
+     NonFinitePolicy::Undeclared,
+     "Qwen2.5-0.5B-Instruct logits per position, S <= 2048, vs F64"},
 };
 
 // Unknown row tuple is a hard error (ADR 0003 §4 reader step 1/5).

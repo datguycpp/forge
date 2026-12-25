@@ -12,8 +12,10 @@ inference-capable release.
 - Models layer: `models::attention` (F-11, ADR 0006) and `models::block`
   (F-13), with grouped-query K/V heads and optional q/k/v biases (ADR 0008).
 - Vector cases for the new ops, the attention pipeline and the two-layer block.
-- C interface `forge_ffi.h` and a Rust crate over it (R-2, R-5, ADR 0007),
-  against a stub backend.
+- C interface `forge_ffi.h` and a Rust crate over it (R-2, R-5, ADR 0007). It
+  loads a model and runs sessions: prefill, decode, sampling, logits by loan, and
+  cancellation from another thread (R-6, ADR 0017). The crate's `generate` example
+  runs a whole generation.
 - Matmul reference and thread controls: `ops::matmul_naive`,
   `ops::matmul_rounding`, `ops::set_num_threads` and `ops::num_threads` (F-15,
   ADR 0009).
@@ -51,6 +53,9 @@ inference-capable release.
 ### Changed
 - The `forge` program uses the KV cache, and a chat turn only computes what is new
   in it (F-22). `--no-cache` recomputes everything, with the same output.
+- A `generation_config.json` whose temperature, top-p or repetition penalty is so
+  small that it becomes zero as a float is refused (R-6).
+- An undefined-behaviour report now fails the sanitizer build's tests (F-22).
 - CI uses `actions/checkout` v7 (I-7), and runs the sanitized C++ tests four at a
   time (F-18).
 - F-15: `matmul` uses blocked kernels for SME2, NEON, AVX2+FMA, SSE2 or portable

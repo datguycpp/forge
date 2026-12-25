@@ -78,18 +78,24 @@ greedy decoding its token ids equal those of transformers 5.27.1 for 26 prompts
 at two repetition penalties, up to 64 new tokens each (Apple M4). Every token
 still recomputes the whole sequence; the KV cache is Phase 5.
 
-## Phase 5: Runtime optimization — IN PROGRESS
+## Phase 5: Runtime optimization — DONE (2026-12-25)
 
 KV caching, prefill/decode separation, memory optimization, reusable buffers.
 
 - [x] KV cache, prefill and decode, bit-identical to the uncached decoder (F-22,
   ADR 0016)
-- [ ] C interface and Rust wrappers over it, and the measurements (R-6, ADR 0017)
+- [x] C interface and Rust wrappers over it, and the measurements (R-6, ADR 0017)
 
 Runtime language: Rust (ADR 0007). Blood was checked again at the start of the
 phase and is not ready. See "Runtime language" in [TASKS.md](TASKS.md).
 
-**Exit criteria:** Correct cached inference with measured improvements.
+**Exit criteria:** ~~Correct cached inference with measured improvements.~~ Met:
+cached logits have the same bits as uncached ones, and greedy ids equal those of
+transformers 5.27.1 in 16 long runs (up to 320 new tokens, prompts up to 3519
+tokens, two repetition penalties), from the CLI and from Rust. On an Apple M4,
+decoding after a 901-token prompt went from 1.1 to 37 tokens per second
+([report](docs/benchmarks/2026-12-25-kv-cache.md)). Prefill is as fast as before.
+Scheduling, batching and serving are later phases.
 
 ## Phase 6: Hardware acceleration — PLANNED
 

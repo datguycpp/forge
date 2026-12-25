@@ -128,14 +128,18 @@ through backend interfaces, never called directly by model logic.
   `UncachedDecoderSource` (`--no-cache`) runs `decoder_forward` over the whole
   sequence for every token, for comparison.
 
-### C interface and Rust crate (`ffi/`, ADR 0007)
+### C interface and Rust crate (`ffi/`, ADRs 0007 and 0017)
 
 - `ffi/include/forge_ffi.h`: a small C interface with opaque handles, status
-  codes and per-step loans. No C++ exception or type crosses it.
-- `ffi/rust/forge-ffi`: Rust wrappers. `Model` and `Session` free their handles
-  on drop; loan records are freed with their session.
-- The backend behind it is still a stub. The runtime that will use it is
-  Phase 5 work.
+  codes and per-step loans. No C++ exception or type crosses it. Token ids and
+  logits cross, text does not.
+- A session owns a `KvCache`, a `CachedDecoder`, a `Sampler` and its ids, and
+  shares the model, which lives until its last session is gone. A session
+  allocates only when it is created.
+- A loan is a value checked against the session's counters. Cancellation is a
+  handle of its own, so a thread that cancels never touches a session.
+- `ffi/rust/forge-ffi`: safe wrappers `Model`, `Session`, `Logits` and
+  `CancelToken`. The scheduler and server that will use them do not exist yet.
 
 ## 4. Numerical validation strategy
 
@@ -163,8 +167,8 @@ through backend interfaces, never called directly by model logic.
   `ops::rope`)
 - ADR 0006 — Attention composition (accepted; implemented in `models/`)
 - ADR 0007 — Rust integration and the C interface (its header still says
-  "proposed"; a proof of the C interface, Rust crate and CI parts exists, the
-  runtime does not)
+  "proposed"; the C interface, Rust crate and CI parts are implemented, the
+  scheduler and server are not)
 - ADR 0008 — Block interface for grouped-query attention and q/k/v biases
   (accepted; implemented in `models/`)
 - ADR 0009 — CPU kernels and threading (accepted; implemented in
@@ -180,6 +184,8 @@ through backend interfaces, never called directly by model logic.
 - ADR 0015 — Chat template, generation loop and command-line program (accepted;
   implemented in `text/` and `cli/`)
 - ADR 0016 — KV cache and cached decoder (accepted; implemented in `models/`)
+- ADR 0017 — Runtime surface of the C interface, amends ADR 0007 (accepted;
+  implemented in `ffi/`)
 - Research notes: `docs/research/tensor-core-alternatives-vs-adr-0002.md`
   (PyTorch/ggml comparison), `docs/research/rust-cpp-boundary-ecosystem.md`
   (language splits in other engines); benchmarks under `docs/benchmarks/`.

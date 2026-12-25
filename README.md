@@ -7,10 +7,10 @@ computation and transformer execution engine — no third-party inference engine
 
 ## Status
 
-Phases 1 to 4 are complete: the tensor library, the transformer, loading a
-pretrained model, and generating text. FORGE runs Qwen2.5-0.5B-Instruct on the
-CPU, with a KV cache. The rest of the runtime work (Phase 5) is in progress, and
-there is no GPU backend yet (Phase 6).
+Phases 1 to 5 are complete: the tensor library, the transformer, loading a
+pretrained model, generating text, and cached inference. FORGE runs
+Qwen2.5-0.5B-Instruct on the CPU, from the command line or from Rust. There is no
+GPU backend yet (Phase 6).
 
 What works today:
 
@@ -30,8 +30,8 @@ What works today:
 - **`text/`**: the Qwen2.5 tokenizer, read from the model's `tokenizer.json`, with
   the same ids as the reference (ADR 0012).
 - **`cli/`**: the `forge` program, for single prompts and chat (ADR 0015).
-- **`ffi/`**: a C interface and a Rust crate that uses it. This is a proof of
-  the boundary against a stub backend, not a runtime.
+- **`ffi/`**: a C interface and a Rust crate that load a model and run sessions
+  on it (ADR 0017). It works on token ids; there is no scheduler or server yet.
 - **Validation**: every op and every stage of the decoder is compared with F64
   references (ADR 0003).
 - **CI**: Linux and macOS builds, address, undefined-behaviour and thread
@@ -90,6 +90,14 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel --target forge_ffi
 FORGE_CORE_LIB_DIR=$PWD/build cargo test --locked \
   --manifest-path ffi/rust/forge-ffi/Cargo.toml
+```
+
+A whole generation from Rust, on token ids (`forge --print-ids` shows a prompt's):
+
+```sh
+FORGE_CORE_LIB_DIR=$PWD/build cargo run --release --locked \
+  --manifest-path ffi/rust/forge-ffi/Cargo.toml --example generate -- \
+  /path/to/qwen2.5-0.5b-instruct --ids 9707,11,1879 --greedy --max-new 32
 ```
 
 ## Run

@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <forge/accelerators/backend.hpp>
 #include <optional>
 #include <span>
 #include <string>
@@ -28,6 +29,8 @@ struct Options {
   bool stats = false;
   bool print_ids = false;
   bool no_cache = false;
+  // Auto unless --backend is given. --no-cache runs on the CPU only.
+  accelerators::BackendChoice backend = accelerators::BackendChoice::Auto;
 };
 
 // Parses argv without its first element. Returns a message for the user when

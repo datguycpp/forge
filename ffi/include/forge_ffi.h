@@ -38,7 +38,16 @@ typedef enum forge_status {
   FORGE_CANCELLED = 5,  // the cancel flag stopped prefill or decode
   FORGE_CAPACITY = 6,   // the ids do not fit in the session
   FORGE_BAD_MODEL = 7,  // the model files are missing, malformed or unsupported
+  FORGE_UNAVAILABLE = 8,  // the backend asked for cannot be used here
 } forge_status;
+
+// Where a model runs (ADR 0004). A uint32_t in every signature.
+enum {
+  // Metal if it can be used, else the CPU; forge_model_info says which and why.
+  FORGE_BACKEND_AUTO = 0,
+  FORGE_BACKEND_CPU = 1,
+  FORGE_BACKEND_METAL = 2,  // or FORGE_UNAVAILABLE: never the CPU instead
+};
 
 typedef struct forge_model_t forge_model_t;
 typedef struct forge_session_t forge_session_t;
@@ -89,7 +98,24 @@ typedef struct forge_model_info_t {
   // The defaults of generation_config.json: greedy when it says do_sample is
   // false, neutral values for absent keys. The seed is 0.
   forge_sampling_t sampling;
+  uint32_t backend;   // FORGE_BACKEND_CPU or FORGE_BACKEND_METAL
+  uint32_t reserved;  // 0
+  // NUL-terminated, never null, borrowed like stop_ids. The GPU's name, "" on
+  // the CPU; and why FORGE_BACKEND_AUTO fell back to the CPU, else "".
+  const char* device_name;
+  const char* fallback_reason;
 } forge_model_info_t;
+
+// What a session uses and what the GPU did for it.
+typedef struct forge_session_stats_t {
+  uint64_t state_bytes;          // KV cache and scratch
+  uint64_t weight_bytes_shared;  // weights read where the model holds them
+  uint64_t weight_bytes_copied;  // weights the session had to copy
+  // From command buffers that Metal reported as completed; 0 on the CPU.
+  uint64_t gpu_command_buffers;
+  uint64_t gpu_dispatches;
+  double gpu_seconds;
+} forge_session_stats_t;
 
 typedef struct forge_session_options_t {
   int64_t capacity;   // longest sequence, 1 .. max_positions
@@ -122,9 +148,12 @@ const char* forge_last_error(void);
 forge_status forge_view_check(const forge_view_t* view);
 
 // --- model -------------------------------------------------------------------
-// Loads the model directory `dir` (NUL-terminated path). FORGE_BAD_MODEL when
-// its files are at fault.
-forge_status forge_model_load(const char* dir, forge_model_t** out);
+// Loads the model directory `dir` (NUL-terminated path) for a FORGE_BACKEND_*;
+// every session on the model runs there. FORGE_BAD_MODEL when its files are at
+// fault. FORGE_UNAVAILABLE, before any file is read, when FORGE_BACKEND_METAL
+// cannot be used.
+forge_status forge_model_load(const char* dir, uint32_t backend,
+                              forge_model_t** out);
 forge_status forge_model_info(const forge_model_t* model,
                               forge_model_info_t* out);
 // Releases the handle. Sessions keep the weights they use: the memory is
@@ -139,11 +168,13 @@ forge_status forge_session_bytes(const forge_model_t* model,
                                  uint64_t* out);
 // Allocates everything the session will ever need. Afterwards prefill, decode,
 // logits, sample, consume, truncate and length allocate nothing unless they
-// fail.
+// fail; on Metal, prefill and decode still make small command objects.
 forge_status forge_session_create(const forge_model_t* model,
                                   const forge_session_options_t* options,
                                   forge_session_t** out);
 forge_status forge_session_free(forge_session_t* session);
+forge_status forge_session_stats(const forge_session_t* session,
+                                 forge_session_stats_t* out);
 // The number of ids the session holds.
 forge_status forge_session_length(const forge_session_t* session, int64_t* out);
 // Keeps the first `length` ids (0 .. the current length) and forgets the rest.
@@ -163,7 +194,9 @@ forge_status forge_session_set_sampling(forge_session_t* session,
 // valid. FORGE_CANCELLED may leave a prefix of `ids` appended, in whole chunks;
 // forge_session_length tells how many, and continuing with the rest gives the
 // same result as an uninterrupted call. After FORGE_CANCELLED and after any
-// other failure the session has no logits and earlier loans are stale.
+// other failure the session has no logits and earlier loans are stale. A GPU
+// failure is FORGE_RUNTIME; the session keeps the chunks finished before it and
+// can go on.
 forge_status forge_session_prefill(forge_session_t* session, const int32_t* ids,
                                    uint64_t count,
                                    const forge_cancel_t* cancel);

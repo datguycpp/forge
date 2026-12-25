@@ -122,6 +122,7 @@ add_library(forge::models ALIAS forge_models)
 target_sources(forge_models PRIVATE
   models/src/kv_cache.cpp
   models/src/cached_decoder.cpp
+  models/src/cpu_runner.cpp
 )
 # core/src/raw_ops.hpp: the ops on raw pointers, internal to the two libraries.
 target_include_directories(forge_models PRIVATE core/src)
@@ -139,7 +140,7 @@ endif()
 # lists this library and everything it links).
 add_library(forge_ffi STATIC ffi/forge_ffi.cpp)
 target_include_directories(forge_ffi PUBLIC ffi/include)
-target_link_libraries(forge_ffi PUBLIC forge::models)
+target_link_libraries(forge_ffi PUBLIC forge::accelerators)
 
 # --- Tests (I-2) ------------------------------------------------------------
 if(FORGE_BUILD_TESTS)
@@ -342,7 +343,7 @@ add_library(forge_cli_core STATIC
   cli/src/options.cpp
 )
 target_include_directories(forge_cli_core PUBLIC cli/include)
-target_link_libraries(forge_cli_core PUBLIC forge::models forge::text)
+target_link_libraries(forge_cli_core PUBLIC forge::accelerators forge::text)
 target_compile_definitions(forge_cli_core
   PRIVATE FORGE_VERSION="${PROJECT_VERSION}")
 add_executable(forge_cli cli/main.cpp)
@@ -405,9 +406,14 @@ endif()
 # --- Metal backend (ADR 0004) -------------------------------------------------
 # On other platforms the same interface is built and reports that there is no
 # Metal. The kernels are compiled at run time from the embedded source.
-add_library(forge_metal STATIC)
-target_include_directories(forge_metal PUBLIC accelerators/include)
-target_link_libraries(forge_metal PUBLIC forge::models)
+add_library(forge_accelerators STATIC
+  accelerators/src/backend.cpp
+  accelerators/metal/decoder.cpp
+)
+target_include_directories(forge_accelerators PUBLIC accelerators/include)
+target_link_libraries(forge_accelerators PUBLIC forge::models)
+# models/src/rope_tables.hpp: one definition of the RoPE tables.
+target_include_directories(forge_accelerators PRIVATE models/src)
 if(APPLE)
   enable_language(OBJCXX)
   set(CMAKE_OBJCXX_STANDARD 20)
@@ -423,22 +429,24 @@ if(APPLE)
   endforeach()
   file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/forge_metal_source.inc
     CONTENT "R\"FORGEMSL(@forge_metal_source@)FORGEMSL\"\n" @ONLY)
-  target_sources(forge_metal PRIVATE
+  target_sources(forge_accelerators PRIVATE
     accelerators/metal/context.mm
     accelerators/metal/commands.mm
   )
-  target_include_directories(forge_metal PRIVATE ${CMAKE_BINARY_DIR}/generated)
-  target_compile_options(forge_metal PRIVATE -fobjc-arc)
-  target_link_libraries(forge_metal PUBLIC "-framework Foundation"
-                                           "-framework Metal")
+  target_include_directories(forge_accelerators
+    PRIVATE ${CMAKE_BINARY_DIR}/generated)
+  target_compile_options(forge_accelerators
+    PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+  target_link_libraries(forge_accelerators PUBLIC "-framework Foundation"
+                                                  "-framework Metal")
 else()
-  target_sources(forge_metal PRIVATE accelerators/metal/unavailable.cpp)
+  target_sources(forge_accelerators PRIVATE accelerators/metal/unavailable.cpp)
 endif()
-add_library(forge::metal ALIAS forge_metal)
+add_library(forge::accelerators ALIAS forge_accelerators)
 
 # Prints what the GPU can do and tries every kernel; CI runs it.
 add_executable(forge_metal_info lab/metal_info.cpp)
-target_link_libraries(forge_metal_info PRIVATE forge::metal)
+target_link_libraries(forge_metal_info PRIVATE forge::accelerators)
 target_include_directories(forge_metal_info PRIVATE accelerators/metal)
 
 if(FORGE_BUILD_TESTS)
@@ -446,7 +454,7 @@ if(FORGE_BUILD_TESTS)
     tests/metal/context_test.cpp
     tests/metal/matmul_test.cpp
   )
-  target_link_libraries(forge_metal_tests PRIVATE forge::metal GTest::gtest_main)
+  target_link_libraries(forge_metal_tests PRIVATE forge::accelerators GTest::gtest_main)
   target_include_directories(forge_metal_tests PRIVATE tests accelerators/metal)
   # A hanging GPU must not hold up a run.
   gtest_discover_tests(forge_metal_tests PROPERTIES TIMEOUT 120)

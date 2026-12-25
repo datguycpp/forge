@@ -109,7 +109,7 @@ same text and the same ids as `apply_chat_template`. 28 with it had the same
 text, and the ids of the content encoded as plain text; all 28 differ from
 transformers' ids, as intended.
 
-**Greedy generation** (`greedy`): see the table in
+**Speed** of the uncached loop:
 `docs/benchmarks/2026-12-25-uncached-generation.md`.
 
 **CI** has no model. `tests/data/cli/` holds conversations rendered by

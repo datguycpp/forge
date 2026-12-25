@@ -6,7 +6,8 @@
         --forge BUILD/forge --work SCRATCH [--only NAME,...]
     python -I tools/compare_generation.py fixtures --tiny TINY_DIR/tied
 
-`fixtures` rewrites tests/data/cli/{chat_cases,tiny_expected}.json from the
+`bench --model DIR --forge BUILD/forge` times uncached generation (standard
+library only). `fixtures` rewrites tests/data/cli/{chat_cases,tiny_expected}.json from the
 committed tiny tokenizer, chat template and tiny model: the CI references.
 Needs torch, transformers and tokenizers. Runs offline.
 """
@@ -398,6 +399,35 @@ def run_greedy(args):
     return bool(bad)
 
 
+# --- speed baseline ------------------------------------------------------------
+
+BENCH_SENTENCE = "The history of the printing press is long. "
+
+
+def run_bench(args):
+    """Uncached generation speed through the CLI, as rows for docs/benchmarks/."""
+    print("| repeats | prompt tokens | trial | load average | load s | first token s "
+          "| tokens/s after the first | generation s | peak MiB |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    for repeats in map(int, args.repeats.split(",")):
+        for trial in range(1, args.trials + 1):
+            before = os.getloadavg()[0]
+            done = subprocess.run(
+                [args.forge, "--model", args.model, "--raw", "--prompt", "-", "--greedy",
+                 "--repetition-penalty", "1.1", "--max-tokens", "32", "--stats"],
+                input=(BENCH_SENTENCE * repeats).encode(), capture_output=True, check=True)
+            stats = {}
+            for line in done.stderr.decode().splitlines():
+                if line.startswith("stats: "):
+                    key, value = line[7:].rsplit(" ", 2 if line.endswith((" s", " MiB")) else 1)[:2]
+                    stats[key] = value
+            print(f"| {repeats} | {stats['prompt tokens']} | {trial} | {before:.1f} "
+                  f"| {stats['load time']} | {stats['time to first token']} "
+                  f"| {stats['tokens/s after the first']} | {stats['generation time']} "
+                  f"| {stats['peak memory']} |", flush=True)
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -416,8 +446,14 @@ def main():
     greedy.add_argument("--only")
     fixtures = commands.add_parser("fixtures")
     fixtures.add_argument("--tiny", required=True)
+    bench = commands.add_parser("bench")
+    bench.add_argument("--model", required=True)
+    bench.add_argument("--forge", required=True)
+    bench.add_argument("--repeats", default="1,25,100")
+    bench.add_argument("--trials", type=int, default=3)
     args = parser.parse_args()
-    run = {"chat": run_chat, "greedy": run_greedy, "fixtures": write_fixtures}[args.command]
+    run = {"chat": run_chat, "greedy": run_greedy, "fixtures": write_fixtures,
+           "bench": run_bench}[args.command]
     return 1 if run(args) else 0
 
 

@@ -141,6 +141,12 @@ def emit(letters, numbers, spaces, ccc, decompositions, pairs, unsafe):
         "// Source: the behaviour of tokenizers %s over all code points." % tokenizers.__version__,
         "// \\p{L}, \\p{N}, \\s: Unicode %s (its regex engine, Oniguruma)." % REGEX_UNICODE,
         "// NFC data: Unicode %s (its normalization code)." % NFC_UNICODE,
+        "//",
+        "// The data derive from the Unicode Character Database.",
+        "// Copyright (C) 1991-2024 Unicode, Inc.",
+        "// Used under the Unicode License v3; its copyright and permission notice is",
+        "// at https://www.unicode.org/license.txt and in LICENSE-UNICODE beside this",
+        "// file.",
         "// clang-format off",
         "",
     ]

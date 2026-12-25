@@ -2,6 +2,12 @@
 // Source: the behaviour of tokenizers 0.23.3 over all code points.
 // \p{L}, \p{N}, \s: Unicode 16.0.0 (its regex engine, Oniguruma).
 // NFC data: Unicode 9.0.0 (its normalization code).
+//
+// The data derive from the Unicode Character Database.
+// Copyright (C) 1991-2024 Unicode, Inc.
+// Used under the Unicode License v3; its copyright and permission notice is
+// at https://www.unicode.org/license.txt and in LICENSE-UNICODE beside this
+// file.
 // clang-format off
 
 inline constexpr Range kLetter[] = {

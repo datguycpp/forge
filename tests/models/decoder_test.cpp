@@ -233,6 +233,53 @@ TEST(Decoder, AMovedFromWorkspaceThrows) {
   EXPECT_TRUE(same_bits(run(m, ids, ws, kS), run_fresh(m, ids)));
 }
 
+// Each buffer fits by itself; only their sum does not.
+TEST(Decoder, BytesRequiredRejectsASumThatDoesNotFit) {
+  constexpr Dim kMaxFloats =
+      std::numeric_limits<std::ptrdiff_t>::max() / sizeof(float);
+  DecoderConfig c = kTied;
+  // The three [4, ffn] buffers take half of the limit each.
+  c.ffn = kMaxFloats / 8;
+  EXPECT_THROW(DecoderWorkspace::bytes_required(c, 4), std::invalid_argument);
+}
+
+// ADR 0010 section 5: every buffer starts on a 64-byte boundary, so the arena
+// is the sum of the 30 sizes, each rounded up to 16 floats. For kTied at
+// capacity 9 no size is a multiple of 16 before rounding.
+TEST(Decoder, EveryBufferIsPaddedTo64Bytes) {
+  const DecoderConfig& c = kTied;
+  const Dim s = 9, half = c.d_head / 2;
+  const std::pair<Dim, Dim> kinds[] = {// {floats, buffers of that size}
+                                       {s * c.d_model, 9},
+                                       {s * s, 3},
+                                       {s * half, 7},
+                                       {s * c.d_head, 2},
+                                       {c.heads * s * c.d_head, 3},
+                                       {c.kv_heads * s * c.d_head, 3},
+                                       {s * c.ffn, 3}};
+  Dim floats = 0, buffers = 0;
+  for (const auto& [n, count] : kinds) {
+    EXPECT_NE(n % 16, 0);
+    floats += (n + 15) / 16 * 16 * count;
+    buffers += count;
+  }
+  EXPECT_EQ(buffers, 30);
+  EXPECT_EQ(DecoderWorkspace::bytes_required(c, s),
+            static_cast<std::size_t>(floats) * sizeof(float));
+
+  const auto aligned = [](const Tensor& t) {
+    return reinterpret_cast<std::uintptr_t>(t.data()) % kTensorAlignment == 0;
+  };
+  const Model m = make_model(c, 45, true);
+  DecoderWorkspace ws(c, s);
+  EXPECT_TRUE(aligned(ws.rope_cos()));
+  EXPECT_TRUE(aligned(ws.rope_sin()));
+  Tensor logits = new_f32({1, c.vocab});
+  models::decoder_forward(
+      c, m.weights, make_ids(c, s, 46), ws, logits,
+      [&](DecoderStage, Dim, const Tensor& out) { EXPECT_TRUE(aligned(out)); });
+}
+
 TEST(Decoder, BytesRequiredRejectsSizesThatDoNotFit) {
   DecoderConfig huge = kTied;
   huge.max_positions = std::numeric_limits<Dim>::max();
@@ -291,6 +338,15 @@ TEST(Decoder, RopeTablesFollowTheF64Contract) {
   // Position 1, pair 1: theta = base^(-2/d_head).
   const double theta = std::pow(1e6, -2.0 / 4.0);
   EXPECT_EQ(f32(ws.rope_cos())[3], static_cast<float>(std::cos(theta)));
+}
+
+// Many positions and pairs: an error that starts late in either shows here.
+TEST(Decoder, RopeTablesFollowTheF64ContractAtLongContexts) {
+  constexpr DecoderConfig c{8, 128, 1, 2, 1, 64, 8, 1024, 1e-6f, 1e6, true};
+  const DecoderWorkspace ws(c, c.max_positions);
+  const auto [cos, sin] = rope_tables_for(c, c.max_positions);
+  EXPECT_TRUE(same_bits(ws.rope_cos(), cos));
+  EXPECT_TRUE(same_bits(ws.rope_sin(), sin));
 }
 
 // --- out-contract -----------------------------------------------------------
@@ -385,16 +441,106 @@ TEST_F(Contract, LogitsOverlappingAWeightOrTheIds) {
                   "overlaps ids");
 }
 
+// Every field differs in at least one case. Each case is a valid model with
+// matching weights and logits, so only the config comparison can reject it.
+// d_model == heads * d_head, so those three only change in pairs.
 TEST_F(Contract, ConfigMustMatchTheWorkspace) {
-  for (int field = 0; field < 4; ++field) {
+  using Change = void (*)(DecoderConfig&);
+  const std::pair<const char*, Change> changes[] = {
+      {"vocab", [](DecoderConfig& c) { c.vocab = 32; }},
+      {"d_model, heads",
+       [](DecoderConfig& c) {
+         c.d_model = 32;
+         c.heads = 8;
+       }},
+      {"d_model, d_head",
+       [](DecoderConfig& c) {
+         c.d_model = 36;
+         c.d_head = 6;
+       }},
+      {"heads, d_head",
+       [](DecoderConfig& c) {
+         c.heads = 4;
+         c.d_head = 6;
+       }},
+      {"layers", [](DecoderConfig& c) { c.layers = 2; }},
+      {"kv_heads", [](DecoderConfig& c) { c.kv_heads = 3; }},
+      {"ffn", [](DecoderConfig& c) { c.ffn = 11; }},
+      {"max_positions", [](DecoderConfig& c) { c.max_positions = 63; }},
+      {"rms_eps", [](DecoderConfig& c) { c.rms_eps = 1e-5f; }},
+      {"rope_base", [](DecoderConfig& c) { c.rope_base = 1e4; }},
+      {"tied_embeddings", [](DecoderConfig& c) { c.tied_embeddings = false; }}};
+  for (const auto& [name, change] : changes) {
+    SCOPED_TRACE(name);
     DecoderConfig other = kTied;
-    if (field == 0) other.rms_eps = 1e-5f;
-    if (field == 1) other.rope_base = 1e4;
-    if (field == 2) other.max_positions = 63;
-    if (field == 3) other.ffn = 11;
-    Model o = make_model(other, 71, true);
+    change(other);
+    const Model o = make_model(other, 71, true);
+    logits = sentinel_tensor({2, other.vocab});
     expect_rejected(other, o.weights, ids, ws, logits, "workspace");
     expect_sentinel(logits);
+  }
+}
+
+// Remembers the one allocation, so that a test can alias the arena.
+class ArenaAllocator final : public Allocator {
+ public:
+  float* arena = nullptr;
+  void* allocate(std::size_t n, std::size_t alignment) override {
+    void* p = default_cpu_allocator().allocate(n, alignment);
+    arena = static_cast<float*>(p);
+    return p;
+  }
+  void deallocate(void* p, std::size_t n,
+                  std::size_t alignment) noexcept override {
+    default_cpu_allocator().deallocate(p, n, alignment);
+  }
+};
+
+TEST_F(Contract, LogitsOverlappingTheWorkspace) {
+  ArenaAllocator alloc;
+  DecoderWorkspace exposed(kTied, 8, &alloc);
+  Tensor alias = Tensor::view(static_cast<void*>(alloc.arena), {1, kTied.vocab},
+                              DType::F32);
+  expect_rejected(m.config, m.weights, ids, exposed, alias,
+                  "logits overlaps the workspace");
+}
+
+TEST_F(Contract, TheWorkspaceOverlappingAnyWeight) {
+  ArenaAllocator alloc;
+  for (const DecoderConfig& c : {kTied, kUntied}) {
+    Model model = make_model(c, 75, true);
+    DecoderWorkspace exposed(c, 8, &alloc);
+    const auto prompt = make_ids(c, 3, 76);
+    Tensor out = sentinel_tensor({1, c.vocab});
+    const auto check = [&](Tensor& weight, const std::string& name) {
+      const Tensor good = weight;
+      const auto sizes = good.sizes();
+      weight = Tensor::view(static_cast<void*>(alloc.arena),
+                            {sizes.begin(), sizes.end()}, DType::F32);
+      expect_rejected(c, model.weights, prompt, exposed, out,
+                      "the workspace overlaps weights." + name);
+      weight = good;
+    };
+    check(model.weights.embedding, "embedding");
+    check(model.weights.final_gain, "final_gain");
+    if (model.weights.head) check(*model.weights.head, "head");
+    for (std::size_t l = 0; l < model.weights.layers.size(); ++l) {
+      models::DecoderLayerWeights& w = model.weights.layers[l];
+      const std::string p = "layers[" + std::to_string(l) + "].";
+      check(w.wq, p + "wq");
+      check(w.wk, p + "wk");
+      check(w.wv, p + "wv");
+      check(w.wo, p + "wo");
+      check(w.w_gate, p + "w_gate");
+      check(w.w_up, p + "w_up");
+      check(w.w_down, p + "w_down");
+      check(w.g1, p + "g1");
+      check(w.g2, p + "g2");
+      check(*w.bq, p + "bq");
+      check(*w.bk, p + "bk");
+      check(*w.bv, p + "bv");
+    }
+    expect_sentinel(out);
   }
 }
 

@@ -4,12 +4,15 @@
 //   forge_quality --model DIR --weights int8 --backend metal
 //       --text FILE [--windows N] [--window 1024]
 //       --f64 DIR            reference logits of tools/reference_qwen2.py
+//       --ids DIR            only that reference's token ids, for a model
+//                            that has no F64 logits
 //       --prompts FILE [--tokens N]   one prompt a line, \n written as \\n
 //
 // --text: consecutive windows of the file's tokens, each from an empty cache;
 // KL divergence, agreement and perplexity against the same model with
 // --reference-weights (f32) on --reference-backend (that of --backend).
 // --f64: the same statistics, except perplexity, against the F64 logits.
+// --ids: those statistics against the reference model of --text.
 // --prompts: where greedy output first differs from the reference's.
 
 #include <algorithm>
@@ -24,6 +27,8 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -94,58 +99,70 @@ std::vector<float> all_logits(Model& m, std::span<const std::int32_t> ids) {
   return out;
 }
 
-void compare_text(Model& reference, Model& other,
-                  const std::vector<std::int32_t>& ids, std::size_t windows,
-                  std::size_t width) {
+// Every part from an empty cache. The last position of each has no next token
+// to predict.
+void compare_parts(const char* what, Model& reference, Model& other,
+                   const std::vector<std::span<const std::int32_t>>& parts) {
   forge::lab::LogitStats s;
   const auto vocab = static_cast<std::size_t>(other.loaded.config.vocab);
-  if (ids.size() / width < windows) windows = ids.size() / width;
-  std::printf("text: %zu tokens, %zu windows of %zu\n", ids.size(), windows,
-              width);
-  for (std::size_t w = 0; w < windows; ++w) {
-    const auto part = std::span(ids).subspan(w * width, width);
+  for (const auto part : parts) {
     const std::vector<float> want = all_logits(reference, part);
     const std::vector<float> got = all_logits(other, part);
-    for (std::size_t i = 0; i < width; ++i) {
+    for (std::size_t i = 0; i < part.size(); ++i) {
       forge::lab::add_position<float>(s,
                                       std::span(want).subspan(i * vocab, vocab),
                                       std::span(got).subspan(i * vocab, vocab),
-                                      i + 1 < width ? part[i + 1] : -1);
+                                      i + 1 < part.size() ? part[i + 1] : -1);
     }
   }
-  print("text", s);
+  print(what, s);
 }
+
+struct Prompt {
+  std::string name;
+  std::vector<std::int32_t> ids;
+};
 
 // The directory's format is checked by tests/models/loader_reference.hpp; here
 // a wrong size is enough to stop.
-void compare_f64(Model& other, const std::filesystem::path& dir) {
+std::vector<Prompt> read_prompts(const std::filesystem::path& dir) {
   std::ifstream manifest(dir / "manifest.txt");
+  std::vector<Prompt> out;
   std::string line;
-  forge::lab::LogitStats all;
-  const auto vocab = static_cast<std::size_t>(other.loaded.config.vocab);
   while (std::getline(manifest, line)) {
     std::istringstream in(line);
-    std::string word, name;
+    std::string word;
+    Prompt p;
     std::size_t n = 0;
-    if (!(in >> word >> name >> n) || word != "prompt") continue;
-    std::vector<std::int32_t> ids(n);
-    for (std::int32_t& id : ids) in >> id;
-    const auto path = dir / (name + ".logits");
-    if (!in || std::filesystem::file_size(path) != n * vocab * 8) {
-      throw std::runtime_error("bad reference '" + name + "'");
+    if (!(in >> word >> p.name >> n) || word != "prompt") continue;
+    p.ids.resize(n);
+    for (std::int32_t& id : p.ids) in >> id;
+    if (!in) throw std::runtime_error("bad reference '" + p.name + "'");
+    out.push_back(std::move(p));
+  }
+  if (out.empty()) throw std::runtime_error("no reference prompts");
+  return out;
+}
+
+void compare_f64(Model& other, const std::filesystem::path& dir) {
+  forge::lab::LogitStats all;
+  const auto vocab = static_cast<std::size_t>(other.loaded.config.vocab);
+  for (const Prompt& p : read_prompts(dir)) {
+    const auto path = dir / (p.name + ".logits");
+    if (std::filesystem::file_size(path) != p.ids.size() * vocab * 8) {
+      throw std::runtime_error("bad reference '" + p.name + "'");
     }
     std::ifstream rows(path, std::ios::binary);
     std::vector<double> want(vocab);
-    const std::vector<float> got = all_logits(other, ids);
-    for (std::size_t i = 0; i < n; ++i) {
+    const std::vector<float> got = all_logits(other, p.ids);
+    for (std::size_t i = 0; i < p.ids.size(); ++i) {
       rows.read(reinterpret_cast<char*>(want.data()),
                 static_cast<std::streamsize>(vocab * 8));
-      if (!rows) throw std::runtime_error("cannot read '" + name + "'");
+      if (!rows) throw std::runtime_error("cannot read '" + p.name + "'");
       forge::lab::add_position<double>(
           all, want, std::span(got).subspan(i * vocab, vocab), -1);
     }
   }
-  if (all.positions == 0) throw std::runtime_error("no reference prompts");
   print("f64", all);
 }
 
@@ -200,7 +217,7 @@ int run(int argc, char** argv) {
       {"--windows", "12"},   {"--window", "1024"},
       {"--tokens", "200"},   {"--model", ""},
       {"--text", ""},        {"--f64", ""},
-      {"--prompts", ""}};
+      {"--ids", ""},         {"--prompts", ""}};
   for (int i = 1; i < argc; i += 2) {
     const auto it = o.find(argv[i]);
     if (it == o.end() || i + 1 >= argc) {
@@ -215,7 +232,9 @@ int run(int argc, char** argv) {
   };
   Model other = open_model(dir, o["--backend"], o["--weights"]);
   if (!o["--f64"].empty()) compare_f64(other, o["--f64"]);
-  if (o["--text"].empty() && o["--prompts"].empty()) return 0;
+  if (o["--text"].empty() && o["--ids"].empty() && o["--prompts"].empty()) {
+    return 0;
+  }
   const std::string backend = o["--reference-backend"].empty()
                                   ? o["--backend"]
                                   : o["--reference-backend"];
@@ -223,8 +242,23 @@ int run(int argc, char** argv) {
   if (!o["--text"].empty()) {
     const auto tokenizer =
         forge::text::Tokenizer::from_file(dir + "/tokenizer.json");
-    compare_text(reference, other, tokenizer.encode(read_file(o["--text"])),
-                 number("--windows"), number("--window"));
+    const auto ids = tokenizer.encode(read_file(o["--text"]));
+    const std::size_t width = number("--window");
+    if (width == 0) throw std::invalid_argument("--window must be positive");
+    std::vector<std::span<const std::int32_t>> parts;
+    for (std::size_t w = 0;
+         w < number("--windows") && (w + 1) * width <= ids.size(); ++w) {
+      parts.push_back(std::span(ids).subspan(w * width, width));
+    }
+    std::printf("text: %zu tokens, %zu windows of %zu\n", ids.size(),
+                parts.size(), width);
+    compare_parts("text", reference, other, parts);
+  }
+  if (!o["--ids"].empty()) {
+    const std::vector<Prompt> prompts = read_prompts(o["--ids"]);
+    std::vector<std::span<const std::int32_t>> parts;
+    for (const Prompt& p : prompts) parts.push_back(p.ids);
+    compare_parts("ids", reference, other, parts);
   }
   if (!o["--prompts"].empty()) {
     compare_greedy(reference, other, dir, o["--prompts"], number("--tokens"));

@@ -1,0 +1,16 @@
+Why is the sky blue?
+Write a short poem about the sea.
+Explain how a hash table works.
+What is the capital of Australia, and why is it not Sydney?
+Write a Python function that returns the n-th Fibonacci number.
+A train leaves at 14:35 and arrives at 17:10. How long is the journey?
+Translate to French: "The library closes at six, but the garden stays open."
+List five healthy breakfast ideas.
+What is 17 times 23? Show the steps.
+Summarise the plot of Romeo and Juliet in three sentences.
+How do vaccines work?
+Give me a recipe for tomato soup.
+What are the differences between TCP and UDP?
+Write a polite email asking for a deadline extension.
+Name three rivers in Europe and the countries they flow through.
+用中文解释什么是机器学习。

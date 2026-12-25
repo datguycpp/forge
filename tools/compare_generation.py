@@ -356,7 +356,8 @@ def run_greedy(args):
             if system:
                 command += ["--system", system]
             began = time.time()
-            done = subprocess.run(command + ["--backend", args.backend], input=text.encode(),
+            done = subprocess.run(command + ["--backend", args.backend, "--weights", args.weights],
+                                  input=text.encode(),
                                   capture_output=True, check=True)
             log = done.stderr.decode()
             lines = dict(line.split(":", 1) for line in log.splitlines()
@@ -425,7 +426,8 @@ def run_bench(args):
             done = subprocess.run(
                 [args.forge, "--model", args.model, "--raw", "--prompt", "-", "--greedy",
                  "--repetition-penalty", "1.1", "--max-tokens", "32", "--stats"]
-                + (["--no-cache"] if args.no_cache else ["--backend", args.backend]),
+                + (["--no-cache"] if args.no_cache
+                   else ["--backend", args.backend, "--weights", args.weights]),
                 input=(BENCH_SENTENCE * repeats).encode(), capture_output=True, check=True)
             stats = {}
             for line in done.stderr.decode().splitlines():
@@ -456,6 +458,7 @@ def main():
     greedy.add_argument("--threads", type=int, default=4)
     greedy.add_argument("--only")
     greedy.add_argument("--backend", default="auto", choices=("auto", "cpu", "metal"))
+    greedy.add_argument("--weights", default="auto", choices=("auto", "f32", "bf16"))
     fixtures = commands.add_parser("fixtures")
     fixtures.add_argument("--tiny", required=True)
     bench = commands.add_parser("bench")
@@ -465,6 +468,8 @@ def main():
     bench.add_argument("--trials", type=int, default=3)
     bench.add_argument("--no-cache", action="store_true")
     bench.add_argument("--backend", default="auto", choices=("auto", "cpu", "metal"))
+    bench.add_argument("--weights", default="auto",
+                       choices=("auto", "f32", "bf16", "int8", "int4"))
     args = parser.parse_args()
     run = {"chat": run_chat, "greedy": run_greedy, "fixtures": write_fixtures,
            "bench": run_bench}[args.command]

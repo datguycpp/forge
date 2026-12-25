@@ -417,7 +417,8 @@ if(FORGE_BUILD_TESTS)
   target_sources(forge_core_tests PRIVATE tests/core/ops_matmul_strided_test.cpp)
   target_sources(forge_models_tests PRIVATE tests/models/cached_decoder_test.cpp)
   target_sources(forge_loader_tests
-    PRIVATE tests/models/cached_decoder_real_test.cpp)
+    PRIVATE tests/models/cached_decoder_real_test.cpp
+            tests/models/weight_types_real_test.cpp)
   # The references in these files repeat or compare the kernels' arithmetic.
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(tests/models/cached_decoder_test.cpp

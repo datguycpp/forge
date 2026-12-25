@@ -203,7 +203,10 @@ std::int32_t Sampler::sample(std::span<const float> logits,
     mass += weight_[static_cast<std::size_t>(kept_[j])];
     if (target < mass) return kept_[j];
   }
-  return kept_[count - 1];  // the product above rounded up to `total`
+  // Unreachable, kept as a guard. u <= 1 - 2^-53 and total >= 1 (the best
+  // token weighs 1), so u * total rounds to less than total, and `mass` ends
+  // equal to total: the same values added in the same order.
+  return kept_[count - 1];
 }
 
 std::vector<Candidate> Sampler::distribution(

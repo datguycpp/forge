@@ -143,6 +143,19 @@ TEST(SamplingInputs, ThrowingCallsLeaveTheSamplerUnchanged) {
   }
 }
 
+// The history is checked even when no penalty would read it.
+TEST(SamplingInputs, HistoryIsCheckedWithoutAPenaltyAndInGreedy) {
+  const std::vector<float> x{0, 1, 2, 3};
+  for (const SamplingParams& p :
+       {params(1.0f), greedy(), greedy(1.1f), params(0.0f)}) {
+    Sampler s(4, p, 1);
+    for (const std::int32_t id : {4, -1}) {
+      EXPECT_THROW(s.sample(x, Ids{0, id}), std::invalid_argument) << id;
+      EXPECT_THROW(s.distribution(x, Ids{id}), std::invalid_argument) << id;
+    }
+  }
+}
+
 TEST(SamplingInputs, Infinities) {
   EXPECT_EQ(ids(dist({1, -kInf, 2}, params(1.0f))), (Ids{2, 0}));
   // +Inf: the tokens at +Inf share all the mass.
@@ -297,6 +310,35 @@ TEST(SamplingDraw, InverseCdfInIdOrder) {
       ASSERT_EQ(s.sample(x, history), want) << step;
     }
   }
+}
+
+// A draw with one token left still takes its number: otherwise every later
+// token of a generation would move.
+TEST(SamplingDraw, OneSurvivorStillTakesANumber) {
+  const std::vector<float> one{-kInf, -kInf, 0, -kInf};
+  const std::vector<float> flat(4, 0.0f);
+  Sampler s(4, params(1.0f), 77);
+  Rng rng(77);
+  for (int i = 0; i < 200; ++i) {
+    ASSERT_EQ(s.sample(one, {}), 2);
+    rng.next_double();
+    ASSERT_EQ(s.sample(flat, {}),
+              static_cast<std::int32_t>(rng.next_double() * 4))
+        << i;
+  }
+}
+
+// Seeds found by inverting SplitMix64, for a chosen first number u. A token is
+// taken when u times the total is strictly below its running sum.
+TEST(SamplingDraw, EdgesOfTheUnitInterval) {
+  const std::vector<float> flat(4, 0.0f);
+  const auto draw = [&](std::uint64_t seed, double u) {
+    EXPECT_EQ(Rng(seed).next_double(), u);
+    return Sampler(4, params(1.0f), seed).sample(flat, {});
+  };
+  EXPECT_EQ(draw(0 - 0x9e3779b97f4a7c15ULL, 0.0), 0);
+  EXPECT_EQ(draw(0x7d6c2e9076b45a87ULL, 0.25), 1);  // on the boundary
+  EXPECT_EQ(draw(0x31628af67b2131abULL, 1.0 - 0x1p-53), 3);
 }
 
 TEST(SamplingDraw, SeedsAgreeAndDiffer) {

@@ -33,8 +33,10 @@ parameters and the RNG state. Parameters are F32 and are widened to F64, so
 7. **Softmax.** Drop weights equal to 0; the probability of a kept token is
    `w / (sum of the kept w)`.
 8. **Draw.** `u = next_double()`; walk the kept tokens in **ascending id**
-   order, adding weights, and take the first with `u * sum < running sum` (the
-   last one if rounding leaves none).
+   order, adding weights, and take the first with `u * sum < running sum`.
+   There always is one: `u <= 1 - 2⁻⁵³` and `sum >= 1`, so `u * sum` rounds to
+   less than `sum`, which the running sum reaches. The code keeps "else the
+   last one" as an unreachable guard.
 
 transformers orders its filters penalty, temperature, top-k, top-p. Dividing by
 a positive `T` does not change the order of the values, so top-k selects the
